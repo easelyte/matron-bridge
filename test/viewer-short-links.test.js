@@ -236,6 +236,44 @@ describe('GET /l/<code> for a secret request', () => {
     expect(sub.status).toBe(200);
     expect(secretSubmits).toEqual([{ id: 'sec-9', body: { value: 'dummy-not-a-secret' } }]);
   });
+
+  it('answers the apps in JSON, and takes their submission posted back to the short link', async () => {
+    const token = signed({ secretId: 'sec-10', label: 'Deploy key', multiline: true });
+    const short = await shorten(`${base}/secret?token=${token}`);
+    const res = await fetch(short, { headers: { Accept: 'application/json' } });
+    expect(res.status).toBe(200);
+    const meta = await res.json();
+    expect(meta).toMatchObject({ token, label: 'Deploy key', multiline: true });
+    const sub = await fetch(short, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: meta.token, value: 'dummy-not-a-secret' }),
+    });
+    expect(sub.status).toBe(200);
+    expect(await sub.json()).toEqual({ ok: true });
+    expect(secretSubmits).toEqual([{ id: 'sec-10', body: { value: 'dummy-not-a-secret' } }]);
+  });
+
+  it('refuses a POST to a short link that is not a secret request', async () => {
+    const filePath = path.join(tmpDir, 'post.html');
+    writeFileSync(filePath, PAGE);
+    const { generatePageUrl } = await import('../lib/viewer-tokens.js');
+    const short = await shorten(generatePageUrl(base, filePath, SECRET, 600, tmpDir));
+    const res = await fetch(short, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    expect(res.status).toBe(403);
+    const unknown = await fetch(`${base}/l/AAAAAAAAAAAA`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    expect(unknown.status).toBe(403);
+    // The apps get the expiry in JSON, as the long link gives it.
+    for (const method of ['GET', 'POST']) {
+      const res = await fetch(`${base}/l/AAAAAAAAAAAA`, {
+        method, headers: { Accept: 'application/json', ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
+        ...(method === 'POST' ? { body: '{}' } : {}),
+      });
+      expect(res.status).toBe(403);
+      expect((await res.json()).code).toBe('expired');
+    }
+    expect(secretSubmits).toEqual([]);
+  });
 });
 
 describe('restart persistence', () => {

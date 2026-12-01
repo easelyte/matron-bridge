@@ -61,10 +61,17 @@ app.set('trust proxy', resolveTrustProxy());
 // whichever parser runs first wins, and a 413 from this one could not be
 // undone downstream.
 const appFormParser = express.urlencoded({ extended: false });
-app.use((req, res, next) => (
-  req.method === 'POST' && req.path === '/secret' ? next() : appFormParser(req, res, next)
-));
-app.use(express.json());
+const appJsonParser = express.json();
+// POST /secret also takes JSON (the Matron apps' native input), and the same
+// ceiling argument applies: skip BOTH app-wide parsers there so the route's
+// own, bigger ones are the ones that run.
+// Express matches routes case-insensitively and ignores a trailing slash, so
+// `/SECRET` and `/secret/` reach the same handler and must get the same
+// parsers and error handling.
+const routePath = (req) => String(req.path || '').toLowerCase().replace(/\/+$/, '');
+const isSecretPost = (req) => req.method === 'POST' && (routePath(req) === '/secret' || routePath(req).startsWith('/l/'));
+app.use((req, res, next) => (isSecretPost(req) ? next() : appFormParser(req, res, next)));
+app.use((req, res, next) => (isSecretPost(req) ? next() : appJsonParser(req, res, next)));
 
 // Escape a value for interpolation into HTML text or attribute context.
 function escapeHtml(value) {
@@ -448,15 +455,74 @@ const bridgeAuth = () => {
   return key ? { [VIEWER_KEY_HEADER_NAME]: key } : {};
 };
 
-app.get('/secret', (req, res) => {
+// The Matron apps answer a secret request with a native input instead of this
+// page. They ask for JSON (`Accept: application/json`) on the same routes, the
+// short link included, so every check on the token applies unchanged. A
+// browser never sends that header first, so the form is untouched.
+const wantsJson = (req) => /^application\/json\b/i.test(String(req.get('accept') || ''));
+
+function secretJsonError(res, status, code, error) {
+  return res.status(status).json({ code, error });
+}
+
+// Is the request still open on the bridge? true / false, or null when the
+// bridge cannot be asked (the app then lets the user try, and the submit
+// gives the definite answer).
+async function secretStillPending(secretId) {
+  try {
+    const resp = await fetch(`http://127.0.0.1:${BRIDGE_API_PORT}/secret/${encodeURIComponent(String(secretId))}/state`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...bridgeAuth() },
+      body: '{}',
+    });
+    if (!resp.ok) return null;
+    const body = await resp.json().catch(() => null);
+    return typeof body?.pending === 'boolean' ? body.pending : null;
+  } catch {
+    return null;
+  }
+}
+
+// Opening the request (the form, or its JSON for the apps) has its own
+// budget, apart from the submit's: the JSON answer asks the bridge whether
+// the request is still open, and a reload loop must not spend the budget
+// the Send button needs.
+const secretReadLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: parseInt(process.env.SECRET_READ_RATE_LIMIT || '60', 10),
+  standardHeaders: false,
+  legacyHeaders: false,
+  validate: { xForwardedForHeader: false },
+});
+
+app.get('/secret', secretReadLimiter, async (req, res) => {
+  const json = wantsJson(req);
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
   const { token } = req.query;
-  if (!token) return res.status(400).send('Missing token');
+  if (!token) return json ? secretJsonError(res, 400, 'missing_token', 'Missing token') : res.status(400).send('Missing token');
 
   const data = verifyToken(token);
-  if (!data) return res.status(403).send('Invalid or expired token');
-  if (!data.secretId || !data.label) return res.status(400).send('Invalid secret token');
+  if (!data) return json ? secretJsonError(res, 403, 'expired', 'This link has expired or is not valid') : res.status(403).send('Invalid or expired token');
+  if (!data.secretId || !data.label) return json ? secretJsonError(res, 400, 'invalid_token', 'Invalid secret token') : res.status(400).send('Invalid secret token');
 
-  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  if (json) {
+    // Already answered (here, in a browser, or on another device): say so
+    // before the user types anything.
+    if (await secretStillPending(data.secretId) === false) {
+      return secretJsonError(res, 409, 'answered', 'This secret has already been submitted');
+    }
+    // The token is what the app posts back. The HTML form carries it in its
+    // body the same way: whoever can read this response already holds the
+    // link, and the link grants exactly what the token does.
+    return res.json({
+      token,
+      label: data.label,
+      multiline: data.multiline === true,
+      context: typeof data.context === 'string' ? data.context : null,
+      conversation_url: secretConversationUrl(data.convoId) || null,
+      expires_at: Number.isFinite(data.exp) ? data.exp * 1000 : null,
+    });
+  }
   res.type('html').send(renderSecretForm(data.label, token, data.multiline === true, data.context, data.convoId));
 });
 
@@ -475,24 +541,43 @@ const secretLimiter = rateLimit({
   validate: { xForwardedForHeader: false },
 });
 const secretFormParser = express.urlencoded({ extended: false, limit: '512kb' });
+const secretJsonParser = express.json({ limit: '512kb' });
 
-app.post('/secret', secretLimiter, secretFormParser, async (req, res) => {
-  const { token, value } = req.body;
+app.post('/secret', secretLimiter, secretFormParser, secretJsonParser, async (req, res) => {
+  const json = wantsJson(req);
+  const { token, value } = req.body || {};
   // An empty submission is the only rejected value: everything else — leading
   // spaces, a trailing newline, CRLF — is forwarded byte-for-byte, because a
   // credential is not text to be tidied up.
-  if (!token || typeof value !== 'string' || value === '') return res.status(400).send('Missing token or value');
+  if (!token || typeof value !== 'string' || value === '') {
+    return json ? secretJsonError(res, 400, 'missing_value', 'Missing token or value') : res.status(400).send('Missing token or value');
+  }
 
   const data = verifyToken(token);
-  if (!data) return res.status(403).send('Invalid or expired token');
-  if (!data.secretId) return res.status(400).send('Invalid secret token');
+  if (!data) return json ? secretJsonError(res, 403, 'expired', 'This link has expired or is not valid') : res.status(403).send('Invalid or expired token');
+  if (!data.secretId) return json ? secretJsonError(res, 400, 'invalid_token', 'Invalid secret token') : res.status(400).send('Invalid secret token');
 
   try {
-    const resp = await fetch(`http://127.0.0.1:${BRIDGE_API_PORT}/secret/${data.secretId}/submit`, {
+    const resp = await fetch(`http://127.0.0.1:${BRIDGE_API_PORT}/secret/${encodeURIComponent(String(data.secretId))}/submit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...bridgeAuth() },
       body: JSON.stringify({ value }),
     });
+
+    if (json) {
+      // Never forward the bridge's body: on success it names the file the
+      // value was written to, which the app has no use for.
+      if (resp.ok) return res.json({ ok: true });
+      // 404 from the bridge: not pending any more. The token is valid (checked
+      // above), so it was answered already, here or on another device.
+      if (resp.status === 404) return secretJsonError(res, 409, 'answered', 'This secret has already been submitted');
+      // Pass on a client error's reason. A server error's message is the
+      // bridge's own exception text, which can name where secrets are kept.
+      const bridgeError = resp.status < 500
+        ? await resp.json().then((b) => (typeof b?.error === 'string' ? b.error : null)).catch(() => null)
+        : null;
+      return secretJsonError(res, resp.status >= 400 && resp.status < 600 ? resp.status : 502, 'failed', bridgeError || 'The bridge could not save the secret. Try again.');
+    }
 
     if (!resp.ok) {
       const err = await resp.text();
@@ -504,7 +589,8 @@ app.post('/secret', secretLimiter, secretFormParser, async (req, res) => {
 
     res.type('html').send(renderSecretSuccess());
   } catch (err) {
-    console.error('Secret submit proxy error:', err);
+    console.error('Secret submit proxy error:', err?.message ?? err);
+    if (json) return secretJsonError(res, 502, 'unreachable', 'Failed to reach bridge API');
     res.status(500).send('Failed to reach bridge API');
   }
 });
@@ -513,12 +599,22 @@ app.post('/secret', secretLimiter, secretFormParser, async (req, res) => {
 // default error page — a stack trace, and no hint that the value was simply
 // too big. Scoped to /secret so no other route's error handling changes.
 // The error carries no part of the body, so nothing sensitive is logged.
-app.use('/secret', (err, req, res, next) => {
+app.use((err, req, res, next) => {
+  if (!isSecretPost(req)) return next(err);
   if (err && (err.type === 'entity.too.large' || err.status === 413)) {
     console.warn('[viewer] secret submission rejected: body too large');
+    if (wantsJson(req)) return secretJsonError(res, 413, 'too_large', 'That value is bigger than the bridge accepts');
     return res.status(413).type('html').send(
       '<!DOCTYPE html><html><body style="background:#0d1117;color:#e6edf3;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;"><div><h2>Too large</h2><p>That value is bigger than this form accepts. Go back and submit a smaller one, or hand the agent a file path instead.</p></div></body></html>'
     );
+  }
+  // Malformed JSON. Node's parse error quotes the start of the body, and the
+  // body is the secret, so this must never reach Express's default handler
+  // (which logs the error) or the response.
+  if (err && (err.type === 'entity.parse.failed' || err.status === 400)) {
+    console.warn('[viewer] secret submission rejected: unreadable body');
+    if (wantsJson(req)) return secretJsonError(res, 400, 'bad_body', 'The submission could not be read');
+    return res.status(400).send('Missing token or value');
   }
   return next(err);
 });
@@ -642,8 +738,27 @@ const shortLinkLimiter = rateLimit({
 app.get('/l/:code', shortLinkLimiter, (req, res, next) => {
   res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
   const entry = shortLinks.resolve(req.params.code);
-  if (!entry) return res.status(403).send('Invalid or expired token');
+  if (!entry) {
+    // The apps ask for JSON, and the long link answers them in JSON.
+    if (wantsJson(req)) return secretJsonError(res, 403, 'expired', 'This link has expired or is not valid');
+    return res.status(403).send('Invalid or expired token');
+  }
   req.url = `/${entry.route}?token=${encodeURIComponent(entry.token)}`;
+  return app.router.handle(req, res, next);
+});
+
+// The Matron apps post a secret back to the link they opened, short or long.
+// Only a secret-request code takes a POST; anything else gets the same
+// answer as an unknown code. The route then checks the token in the body
+// exactly as it does for the long link.
+app.post('/l/:code', shortLinkLimiter, (req, res, next) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  const entry = shortLinks.resolve(req.params.code);
+  if (!entry || entry.route !== 'secret') {
+    if (wantsJson(req)) return secretJsonError(res, 403, 'expired', 'This link has expired or is not valid');
+    return res.status(403).send('Invalid or expired token');
+  }
+  req.url = '/secret';
   return app.router.handle(req, res, next);
 });
 

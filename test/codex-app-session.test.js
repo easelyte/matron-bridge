@@ -255,4 +255,122 @@ describe('native Codex session lifecycle', () => {
     h.clients[0].notify('thread/tokenUsage/updated', { threadId: 'saved', turnId: h.session.turnId, tokenUsage: { total: { inputTokens: 50100 } } });
     h.complete(); expect(h.events.at(-1).usage.input_tokens).toBe(100); h.session.kill();
   });
+
+  it('reports the fresh thread’s own usage after a cross-provider switch, not zero', async () => {
+    const h = setup({ model: 'gpt-5-codex' });
+    h.send(); await settle();
+    h.clients[0].notify('thread/tokenUsage/updated', { threadId: h.session.threadId, turnId: h.session.turnId, tokenUsage: { total: { inputTokens: 50000 } } });
+    h.complete();
+    // Switch to DeepSeek: the next turn builds a fresh thread on a new client.
+    h.session.model = 'deepseek-ai/DeepSeek-V4.1-Flash';
+    h.send(); await settle();
+    h.clients.at(-1).notify('thread/tokenUsage/updated', { threadId: h.session.threadId, turnId: h.session.turnId, tokenUsage: { total: { inputTokens: 3000 } } });
+    h.complete();
+    // Diffed against the fresh thread's zero baseline, not the old 50000.
+    expect(h.events.at(-1).usage.input_tokens).toBe(3000);
+    h.session.kill();
+  });
+});
+
+describe('DeepSeek provider selection (ensureThread)', () => {
+  const allCalls = clients => clients.flatMap(c => c.request.mock.calls);
+  const threadBuilds = (clients, method) => allCalls(clients).filter(([m]) => m === method);
+
+  it('routes a DeepSeek model to the DeepInfra provider at thread start', async () => {
+    const h = setup({ model: 'deepseek-ai/DeepSeek-V4.1-Flash' });
+    h.send(); await settle();
+    const params = threadBuilds(h.clients, 'thread/start')[0][1];
+    expect(params.model).toBe('deepseek-ai/DeepSeek-V4.1-Flash');
+    expect(params.config.model_provider).toBe('deepinfra');
+    expect(params.config.model_providers.deepinfra).toMatchObject({
+      base_url: expect.stringContaining('deepinfra'), env_key: 'DEEPINFRA_API_KEY', wire_api: 'responses',
+    });
+    h.complete(); h.session.kill();
+  });
+
+  it('leaves a normal Codex model on the default provider', async () => {
+    const h = setup({ model: 'gpt-5-codex' });
+    h.send(); await settle();
+    const params = threadBuilds(h.clients, 'thread/start')[0][1];
+    expect(params.config).not.toHaveProperty('model_provider');
+    expect(params.config).not.toHaveProperty('model_providers');
+    h.complete(); h.session.kill();
+  });
+
+  it('starts a fresh thread when a model switch changes provider', async () => {
+    const h = setup({ model: 'gpt-5-codex' });
+    h.send(); await settle(); h.complete();
+    h.session.model = 'deepseek-ai/DeepSeek-V4.1-Flash';
+    h.send(); await settle();
+    const starts = threadBuilds(h.clients, 'thread/start');
+    expect(starts).toHaveLength(2); // one at start, one fresh after the provider change
+    const switched = starts[1][1];
+    expect(switched.config.model_provider).toBe('deepinfra');
+    expect(switched).not.toHaveProperty('threadId'); // fresh start, not a cross-provider resume
+    h.complete(); h.session.kill();
+  });
+
+  it('resumes the same thread when a model switch keeps the provider', async () => {
+    const h = setup({ model: 'gpt-5-codex' });
+    h.send(); await settle(); h.complete();
+    h.session.model = 'gpt-5.1-codex';
+    h.send(); await settle();
+    expect(threadBuilds(h.clients, 'thread/start')).toHaveLength(1);
+    expect(threadBuilds(h.clients, 'thread/resume')).toHaveLength(1);
+    h.complete(); h.session.kill();
+  });
+
+  it('resumes a persisted DeepSeek thread without starting fresh', async () => {
+    const h = setup({ model: 'deepseek-ai/DeepSeek-V4.1-Flash', threadId: 'saved' });
+    h.send(); await settle();
+    expect(threadBuilds(h.clients, 'thread/start')).toHaveLength(0);
+    const resume = threadBuilds(h.clients, 'thread/resume')[0][1];
+    expect(resume.config.model_provider).toBe('deepinfra');
+    h.complete(); h.session.kill();
+  });
+
+  it('starts fresh when a resumed thread is switched to another provider before the first turn', async () => {
+    const h = setup({ model: 'deepseek-ai/DeepSeek-V4.1-Flash', threadId: 'saved' });
+    h.session.model = 'gpt-5-codex'; // provider change before any turn runs
+    h.send(); await settle();
+    expect(threadBuilds(h.clients, 'thread/resume')).toHaveLength(0);
+    const start = threadBuilds(h.clients, 'thread/start')[0][1];
+    expect(start).not.toHaveProperty('threadId'); // fresh, not a cross-provider resume
+    expect(start.config).not.toHaveProperty('model_provider'); // back to the default provider
+    h.complete(); h.session.kill();
+  });
+
+  // Switch-then-restart (Option A): a cross-provider /model persists the new
+  // model against the old thread before it rebuilds, so on resume the model no
+  // longer implies the thread's real provider. The bridge restores the stored
+  // provider, which must win over inference from the model.
+  it('starts fresh when the persisted provider differs from the resumed model (new model, old thread)', async () => {
+    const h = setup({ model: 'deepseek-ai/DeepSeek-V4.1-Flash', threadId: 'saved', threadProvider: 'default' });
+    h.send(); await settle();
+    expect(threadBuilds(h.clients, 'thread/resume')).toHaveLength(0); // not a cross-provider resume
+    const start = threadBuilds(h.clients, 'thread/start')[0][1];
+    expect(start).not.toHaveProperty('threadId'); // fresh thread on the switched-to provider
+    expect(start.config.model_provider).toBe('deepinfra');
+    h.complete(); h.session.kill();
+  });
+
+  it('starts fresh when a DeepSeek thread was switched to a Codex model across a restart', async () => {
+    const h = setup({ model: 'gpt-5-codex', threadId: 'saved', threadProvider: 'deepinfra' });
+    h.send(); await settle();
+    expect(threadBuilds(h.clients, 'thread/resume')).toHaveLength(0);
+    const start = threadBuilds(h.clients, 'thread/start')[0][1];
+    expect(start).not.toHaveProperty('threadId');
+    expect(start.config).not.toHaveProperty('model_provider'); // back to the default provider
+    h.complete(); h.session.kill();
+  });
+
+  it('resumes when the persisted provider matches the resumed model', async () => {
+    const h = setup({ model: 'deepseek-ai/DeepSeek-V4.1-Flash', threadId: 'saved', threadProvider: 'deepinfra' });
+    h.send(); await settle();
+    expect(threadBuilds(h.clients, 'thread/start')).toHaveLength(0);
+    const resume = threadBuilds(h.clients, 'thread/resume')[0][1];
+    expect(resume.threadId).toBe('saved');
+    expect(resume.config.model_provider).toBe('deepinfra');
+    h.complete(); h.session.kill();
+  });
 });

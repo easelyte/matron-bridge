@@ -87,6 +87,20 @@ describe('items handlers', () => {
     }
   });
 
+  it('create: the secret label is reserved for the bridge, in any case or spacing', async () => {
+    const { h, client, uploadLocalFile } = fixture();
+    for (const label of ['secret', 'Secret', ' SECRET ']) {
+      const r = await h.create({ roomId: '!r:s', kind: 'question', title: 'Need a key', attachments: ['shot.png'], labels: ['ui', label] });
+      expect(r.status).toBe(400);
+      expect(r.body.error).toMatch(/reserved/);
+      expect(r.body.error).toMatch(/request_secret/);
+    }
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+    expect(client.create).not.toHaveBeenCalled();
+    // A label that merely contains the word is fine.
+    expect((await h.create({ roomId: '!r:s', kind: 'task', title: 'Rotate', labels: ['secret-rotation'] })).status).toBe(201);
+  });
+
   it('create: invalid links are rejected before any upload', async () => {
     const { h, client, uploadLocalFile } = fixture();
     const base = { roomId: '!r:s', kind: 'task', title: 'T' };
@@ -527,6 +541,15 @@ describe('items handlers', () => {
 
 describe('item_comment add_labels', () => {
   const make = (labels) => fixture({ get: vi.fn(async () => ({ status: 200, data: { item: { id: 'it_1', labels } } })) });
+
+  it('refuses to add the reserved secret label', async () => {
+    const { h, client } = fixture();
+    const r = await h.comment({ roomId: '!r:s', id: 'it_1', body: 'x', add_labels: ['dispatched', 'Secret'] });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/reserved/);
+    expect(client.comment).not.toHaveBeenCalled();
+    expect(client.update).not.toHaveBeenCalled();
+  });
 
   it('adds to the labels the item has, never replacing them', async () => {
     const { h, client } = make(['spare-allowance']);

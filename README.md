@@ -208,6 +208,8 @@ The viewer origin also serves the secret-request and sensitive-data pages, so pa
 
 ### Short links
 
+The Matron iPhone and Mac apps answer a secret request in the app as well as in the browser. The bridge puts the request's link on its tracker item, and the `secret` label is reserved for those items: an agent cannot file or relabel an item as `secret`. The app opens the same link with `Accept: application/json` and gets the label, whether the value is multi-line, and whether the request is still open. It then posts `{token, value}` as JSON back to that link (long or short). The checks are the same as the browser form's: the signed token, its expiry, the rate limit, and the bridge taking only the first answer. A second device gets `409` with `code: "answered"`. The value goes from the app to this box only, never through the journal.
+
 Page, sensitive-data and secret-request links go out short, as `<viewer>/l/<code>`, instead of carrying the whole signed token. The code is 12 random letters and digits (about 71 bits) and stands for exactly one token: the bridge stores the pair in `~/.matron-bridge-short-links.json` (owner-only, pruned as codes expire; no code may outlive the longest link, 30 days, and a store found corrupt is set aside and deleted once that long has passed), and the viewer looks the code up and serves the same response the long link would, in place rather than by redirect, so the long token never reaches the address bar, the browser history or a Referer. A code expires with its token, a one-time sensitive link is still consumed once, and an unknown, expired or malformed code gets the same answer as an expired token. Long links keep working. File links in diff cards stay long. Set `MATRON_SHORT_LINKS=off` to hand out long links only. The bridge and the viewer must run as the same user, since the bridge rewrites the store owner-only on every save. If their home directories differ, give both the same `MATRON_SHORT_LINKS_FILE`.
 
 ### Live command output rides the journal protocol
@@ -447,6 +449,7 @@ as `failed` and delivered again at the next boot.
 | `BRIDGE_COORDINATOR_DIR` | Directory of the Coordinator's procedures and routines | `coordinator/` |
 | `BRIDGE_COORDINATOR_OVERLAY_DIR` | Optional second directory with `procedures/` and `routines/`, outside the checkout. A file there replaces the built-in file of the same name; any other `.md` file is added. Use it to keep a few procedures of your own and still get updates to the rest | unset |
 | `SECRET_RATE_LIMIT` | Viewer requests per minute for secret-request forms | `30` |
+| `SECRET_READ_RATE_LIMIT` | Viewer requests per minute for opening a secret request (the form, or the apps' JSON) | `60` |
 | `MATRON_REDACT_OVERSIZE_POLICY` | What the Codex output redactor does with text too large to scan: `truncate`, `drop` or `skip` | `truncate` |
 | `LIMITS_REFRESH_MS` | Shortest gap between two refreshes of the account usage meters | `300000` (5 minutes) |
 | `HOST_VITALS_SAMPLE_MS` | How often the box's CPU, memory and disk are sampled (at least 5 s) | `10000` |
