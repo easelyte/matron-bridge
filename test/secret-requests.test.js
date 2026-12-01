@@ -254,6 +254,24 @@ describe('createSecretRequests.create', () => {
     expect(body.body).toContain('[Enter secret](https://viewer.example/secret?token=t-sec-1)');
     // Owner-only: the link must never reach anyone the mission is shared with.
     expect(body.private).toBe(true);
+    // The same link, structured, for the apps' native input.
+    expect(body.links).toEqual([{ title: 'Enter secret', url: 'https://viewer.example/secret?token=t-sec-1' }]);
+  });
+
+  it('files no link when the viewer is not configured', async () => {
+    const h = makeHarness({ generateLink: () => null });
+    await h.store.create({ context: CONTEXT, label: 'AWS access key', roomId: '!room', convoId: 'convo-1' });
+    expect(h.items.calls.create[0].links).toBeUndefined();
+  });
+
+  it('says whether a request can still be answered, and only that', async () => {
+    const h = makeHarness();
+    await h.store.create({ context: CONTEXT, label: 'AWS access key', roomId: '!room', convoId: 'convo-1' });
+    expect(h.store.isPending('sec-1')).toBe(true);
+    expect(h.store.isPending('sec-unknown')).toBe(false);
+    const sub = await h.store.submit('sec-1', 'dummy-value-not-a-secret');
+    expect(sub.ok).toBe(true);
+    expect(h.store.isPending('sec-1')).toBe(false);
   });
 
   it('posts the chat notice with the link and the item number', async () => {

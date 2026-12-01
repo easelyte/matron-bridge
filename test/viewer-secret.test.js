@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import http from 'node:http';
 import crypto from 'node:crypto';
 
@@ -14,6 +14,7 @@ const DUMMY = 'dummy-value-not-a-secret';
 
 let server, port, apiServer, apiPort;
 let apiResponse; // set per-test: { status, body }
+let stateResponse; // what the bridge says to /secret/:id/state
 let apiRequests; // [{ url, body }] — what the viewer forwarded
 
 function secretToken(payload, { secret = 'test-secret', expIn = 60 } = {}) {
@@ -30,9 +31,10 @@ beforeAll(async () => {
     let raw = '';
     req.on('data', (c) => { raw += c; });
     req.on('end', () => {
-      apiRequests.push({ url: req.url, body: raw });
-      res.writeHead(apiResponse.status, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(apiResponse.body));
+      apiRequests.push({ url: req.url, body: raw, viewerKey: req.headers['x-matron-viewer-key'] ?? null });
+      const reply = req.url.endsWith('/state') ? stateResponse : apiResponse;
+      res.writeHead(reply.status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(reply.body));
     });
   });
   await new Promise(r => apiServer.listen(0, '127.0.0.1', r));
@@ -54,6 +56,7 @@ afterAll(() => {
 beforeEach(() => {
   apiRequests = [];
   apiResponse = { status: 200, body: { ok: true, path: '/home/u/.secrets/sec-1.txt' } };
+  stateResponse = { status: 200, body: { pending: true } };
 });
 
 const getForm = (payload, opts) =>
@@ -254,6 +257,164 @@ describe('POST /secret', () => {
     const token = secretToken({ secretId: 'sec-1', label: 'k' });
     const res = await postValue(token, '');
     expect(res.status).toBe(400);
+    expect(apiRequests.length).toBe(0);
+  });
+});
+
+// The Matron apps' native input: the same two routes, asked for JSON.
+const JSON_HEADERS = { Accept: 'application/json' };
+
+const getJson = (token) =>
+  fetch(`http://127.0.0.1:${port}/secret?token=${encodeURIComponent(token)}`, { headers: JSON_HEADERS });
+
+const postJson = (body, raw = false) => fetch(`http://127.0.0.1:${port}/secret`, {
+  method: 'POST',
+  headers: { ...JSON_HEADERS, 'Content-Type': 'application/json' },
+  body: raw ? body : JSON.stringify(body),
+});
+
+describe('GET /secret as JSON', () => {
+  it('describes the request for a native input, and keeps the no-store headers', async () => {
+    const token = secretToken({ secretId: 'sec-1', label: 'Deploy key', multiline: true, context: 'Scope: staging only.', convoId: 'source-conversation' });
+    const res = await getJson(token);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toMatch(/application\/json/);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    const body = await res.json();
+    expect(body).toMatchObject({ token, label: 'Deploy key', multiline: true, context: 'Scope: staging only.', conversation_url: 'matron://convo/source-conversation' });
+    expect(body.expires_at).toBeGreaterThan(Date.now());
+    // It asked the bridge whether the request is still open, as the viewer.
+    expect(apiRequests.map((r) => r.url)).toEqual(['/secret/sec-1/state']);
+    expect(apiRequests[0].viewerKey).toBeTruthy();
+  });
+
+  it('says a request that was already answered is answered', async () => {
+    stateResponse = { status: 200, body: { pending: false } };
+    const res = await getJson(secretToken({ secretId: 'sec-1', label: 'k' }));
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe('answered');
+  });
+
+  it('still answers when the bridge cannot be asked; the submit decides', async () => {
+    stateResponse = { status: 500, body: {} };
+    const res = await getJson(secretToken({ secretId: 'sec-1', label: 'k' }));
+    expect(res.status).toBe(200);
+    expect((await res.json()).multiline).toBe(false);
+  });
+
+  it('answers an expired or forged token in JSON, without asking the bridge', async () => {
+    const res = await getJson(secretToken({ secretId: 'sec-1', label: 'k' }, { expIn: -10 }));
+    expect(res.status).toBe(403);
+    expect((await res.json()).code).toBe('expired');
+    const forged = await getJson(secretToken({ secretId: 'sec-1', label: 'k' }, { secret: 'wrong' }));
+    expect(forged.status).toBe(403);
+    expect(apiRequests.length).toBe(0);
+  });
+
+  it('still serves the HTML form to a browser', async () => {
+    const res = await getForm({ secretId: 'sec-1', label: 'k' });
+    expect(res.headers.get('content-type')).toMatch(/text\/html/);
+    expect(apiRequests.length).toBe(0);
+  });
+});
+
+describe('POST /secret as JSON', () => {
+  it('forwards the value byte-for-byte and answers ok without the file path', async () => {
+    const token = secretToken({ secretId: 'sec-1', label: 'deploy key', multiline: true });
+    const value = `-----BEGIN KEY-----\nline one\n  ${DUMMY}  \n-----END KEY-----\n`;
+    const res = await postJson({ token, value });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(JSON.parse(text)).toEqual({ ok: true });
+    expect(text).not.toContain('.secrets');
+    expect(apiRequests[0].url).toBe('/secret/sec-1/submit');
+    expect(JSON.parse(apiRequests[0].body).value).toBe(value);
+  });
+
+  it('tells the second device the secret was already submitted', async () => {
+    apiResponse = { status: 404, body: { error: 'Secret request not found or already submitted' } };
+    const res = await postJson({ token: secretToken({ secretId: 'sec-1', label: 'k' }), value: DUMMY });
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe('answered');
+  });
+
+  it('reports a bridge failure without claiming success, and without its internal message', async () => {
+    apiResponse = { status: 500, body: { error: 'Failed to write secret: EACCES /home/u/.secrets/sec-1.txt' } };
+    const res = await postJson({ token: secretToken({ secretId: 'sec-1', label: 'k' }), value: DUMMY });
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(body.code).toBe('failed');
+    expect(body.error).not.toContain('.secrets');
+  });
+
+  it('treats other spellings of the route the same: bigger body, no body in the logs', async () => {
+    const token = secretToken({ secretId: 'sec-1', label: 'kubeconfig', multiline: true });
+    const big = 'k'.repeat(200 * 1024);
+    for (const path of ['/secret/', '/SECRET']) {
+      apiRequests = [];
+      const ok = await fetch(`http://127.0.0.1:${port}${path}`, {
+        method: 'POST', headers: { ...JSON_HEADERS, 'Content-Type': 'application/json' }, body: JSON.stringify({ token, value: big }),
+      });
+      expect(ok.status).toBe(200);
+      expect(JSON.parse(apiRequests[0].body).value).toBe(big);
+    }
+    const logged = [];
+    const spies = ['error', 'warn', 'log'].map((m) => vi.spyOn(console, m).mockImplementation((...a) => logged.push(a.map(String).join(' '))));
+    try {
+      const bad = await fetch(`http://127.0.0.1:${port}/L/AAAAAAAAAAAA`, {
+        method: 'POST', headers: { ...JSON_HEADERS, 'Content-Type': 'application/json' }, body: `{"token":"x","value":"${DUMMY}`,
+      });
+      expect(bad.status).toBe(403);
+      expect(await bad.text()).not.toContain(DUMMY);
+      const bad2 = await fetch(`http://127.0.0.1:${port}/SECRET/`, {
+        method: 'POST', headers: { ...JSON_HEADERS, 'Content-Type': 'application/json' }, body: `{"token":"x","value":"${DUMMY}`,
+      });
+      expect(bad2.status).toBe(400);
+      expect(await bad2.text()).not.toContain(DUMMY);
+    } finally {
+      spies.forEach((sp) => sp.mockRestore());
+    }
+    expect(logged.join('\n')).not.toContain(DUMMY);
+  });
+
+  it('rejects an expired token or an empty value and forwards nothing', async () => {
+    const expired = await postJson({ token: secretToken({ secretId: 'sec-1', label: 'k' }, { expIn: -10 }), value: DUMMY });
+    expect(expired.status).toBe(403);
+    expect((await expired.json()).code).toBe('expired');
+    const empty = await postJson({ token: secretToken({ secretId: 'sec-1', label: 'k' }), value: '' });
+    expect(empty.status).toBe(400);
+    const notString = await postJson({ token: secretToken({ secretId: 'sec-1', label: 'k' }), value: 12345 });
+    expect(notString.status).toBe(400);
+    expect(apiRequests.length).toBe(0);
+  });
+
+  it('accepts a JSON body past the app-wide 100 KB ceiling', async () => {
+    const token = secretToken({ secretId: 'sec-1', label: 'kubeconfig', multiline: true });
+    const big = 'k'.repeat(200 * 1024);
+    expect((await postJson({ token, value: big })).status).toBe(200);
+    expect(JSON.parse(apiRequests[0].body).value).toBe(big);
+  });
+
+  it('answers a body past the ceiling with a JSON 413', async () => {
+    const res = await postJson({ token: 'x', value: 'k'.repeat(600 * 1024) });
+    expect(res.status).toBe(413);
+    expect((await res.json()).code).toBe('too_large');
+    expect(apiRequests.length).toBe(0);
+  });
+
+  it('never echoes or logs any part of a malformed body', async () => {
+    const errors = [];
+    const spies = ['error', 'warn', 'log'].map((m) => vi.spyOn(console, m).mockImplementation((...a) => errors.push(a.map(String).join(' '))));
+    try {
+      const res = await postJson(`{"token":"x","value":"${DUMMY}`, true);
+      expect(res.status).toBe(400);
+      const text = await res.text();
+      expect(text).not.toContain(DUMMY);
+      expect(JSON.parse(text).code).toBe('bad_body');
+    } finally {
+      spies.forEach((s) => s.mockRestore());
+    }
+    expect(errors.join('\n')).not.toContain(DUMMY);
     expect(apiRequests.length).toBe(0);
   });
 });

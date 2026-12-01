@@ -115,6 +115,29 @@ describe('agent handoff persistence', () => {
     });
   });
 
+  it('carries a Codex thread provider through snapshot, merge and read-back', () => {
+    const codex = snapshotAgentState({
+      agent: 'codex',
+      claudeSessionId: 'thread-1',
+      codex: { model: 'deepseek-ai/DeepSeek-V4.1-Flash', effort: 'medium', threadProvider: 'deepinfra' },
+      chatHistory: [{}, {}],
+    });
+    expect(codex.threadProvider).toBe('deepinfra');
+
+    const merged = mergeAgentStates({}, { codex });
+    expect(merged.codex.threadProvider).toBe('deepinfra');
+    expect(getPersistedAgentState({ agentSessions: merged }, 'codex', 2).threadProvider).toBe('deepinfra');
+  });
+
+  it('stores no thread provider for a Claude session or a thread-less Codex session', () => {
+    const claude = snapshotAgentState({ agent: 'claude', claudeSessionId: 'c1', currentModel: 'sonnet' });
+    expect(claude).not.toHaveProperty('threadProvider');
+    // A Codex session with no thread yet persists a null provider, which the
+    // adapter reads as "infer from the model" rather than a bound provider.
+    const freshCodex = snapshotAgentState({ agent: 'codex', claudeSessionId: null, codex: { model: 'gpt-5-codex' } });
+    expect(freshCodex.threadProvider).toBeNull();
+  });
+
   it('normalizes invalid cursors', () => {
     expect(normalizeHistoryCursor(-5, 3)).toBe(0);
     expect(normalizeHistoryCursor(9, 3)).toBe(3);

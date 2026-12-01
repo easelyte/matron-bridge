@@ -121,6 +121,11 @@ describe('contributor writes', () => {
     expect((await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'task', title: 't', attachments: ['a.png'] })).body.error).toMatch(/files do not cross/);
     expect((await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'question', title: 't', actions: ['Go'] })).body.error).toMatch(/buttons/);
     expect((await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'notice', title: 't' })).body.error).toMatch(/notice is the owner's/);
+    // The secret label is the bridge's own, on another person's mission too.
+    const spoof = await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'question', title: 'Key', labels: ['Secret'], links: [{ url: 'https://example.com/x', title: 'Enter secret' }] });
+    expect(spoof.status).toBe(400);
+    expect(spoof.body.error).toMatch(/reserved/);
+    expect(client.contribItem).not.toHaveBeenCalled();
     await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'task', title: 'Book the band', labels: ['music'] });
     expect(client.contribItem).toHaveBeenCalledWith('ms_9', { kind: 'task', title: 'Book the band', convo_id: 'c-1', labels: ['music'] });
   });
