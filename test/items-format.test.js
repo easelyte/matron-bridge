@@ -103,6 +103,17 @@ describe('formatItemDetail', () => {
     ].join('\n'));
   });
 
+  it('says when an attachment has expired', () => {
+    const text = formatItemDetail({
+      item: { ...open, body: '' },
+      comments: [{
+        id: 'ic_1', author: 'user', kind: 'comment', body: '', created_at: 1757328000000,
+        attachments: [{ blob_ref: 'b2', name: 'shot.png', mime: 'image/png', size: 20, expired: true }],
+      }],
+    });
+    expect(text).toContain('  · shot.png (image/png) — expired: the journal deleted the file to free space');
+  });
+
   it('names the saved path of a downloaded file attachment', () => {
     const text = formatItemDetail({
       item: { ...open, body: '' },

@@ -6,7 +6,7 @@ const coordMem = { id: 'me_2', name: 'compact-at-40', description: 'Compact at 4
 const appMem = { id: 'me_3', name: 'merge-train', description: 'The train merges.', type: 'project', scope: 'repo:acme-app' };
 const infraMem = { id: 'me_4', name: 'infra-rule', description: 'Infra.', type: 'project', scope: 'repo:acme-infra' };
 
-function fixture(clientOverrides = {}, { isCoordinator, repoFor } = {}) {
+function fixture(clientOverrides = {}, { isCoordinator, repoFor, boxName } = {}) {
   const session = { roomId: '!r:s', workdir: '/w', journalConvoId: 'c1' };
   const sessions = new Map([['!r:s', session], ['!noconvo', { roomId: '!noconvo' }]]);
   const client = {
@@ -16,7 +16,7 @@ function fixture(clientOverrides = {}, { isCoordinator, repoFor } = {}) {
     remove: vi.fn(async () => ({ status: 200, data: { memory: mem } })),
     ...clientOverrides,
   };
-  const h = createMemoryHandlers({ sessions, journalConvoIdFor: (s) => s?.journalConvoId ?? null, client, isCoordinator, repoFor });
+  const h = createMemoryHandlers({ sessions, journalConvoIdFor: (s) => s?.journalConvoId ?? null, client, isCoordinator, repoFor, boxName });
   return { h, client, session };
 }
 const fourList = () => vi.fn(async () => ({ status: 200, data: { memories: [mem, coordMem, appMem, infraMem] } }));
@@ -47,7 +47,7 @@ describe('memory handlers', () => {
       [{ name: 'ok', description: 'd', body: 'é'.repeat(4096) + 'a' }, /8192 bytes/],
       [{ name: 'ok', description: 'd', body: 42 }, /8192 bytes/],
       [{ name: 'ok', description: 'd', type: 'rule' }, /type must be one of/],
-      [{ name: 'ok', description: 'd', scope: 'team:ops' }, /scope must be global, coordinator, or repo:<name>/],
+      [{ name: 'ok', description: 'd', scope: 'team:ops' }, /scope must be global, coordinator, repo:<name>.* or box:<name>/],
       [{ name: 'ok', description: 'd', scope: 'repo:a/b' }, /scope must be/],
       [{ name: 'ok', description: 'd', scope: '' }, /scope must be/],
       [{ name: 'ok' }, /one non-empty line/],
@@ -197,6 +197,36 @@ describe('memory handlers', () => {
     expect(recall.mock.calls[0][1]).toEqual({ timeoutMs: 2500 });
     await h.recallTurn({ roomId: '!r:s', text: 'and another courier on friday' });
     expect(recall.mock.calls[1][0].exclude).toEqual(['avoid-box-a']);
+  });
+
+  it('save: a list of scopes, as a string or an array, is stored in its plain form; a bad one is refused here', async () => {
+    const { h, client } = fixture();
+    await h.save({ roomId: '!r:s', name: 'two-repos', description: 'd', scope: 'repo:acme-app, box:desk-a' });
+    await h.save({ roomId: '!r:s', name: 'two-repos', description: 'd', scope: ['repo:acme-app', 'repo:acme-infra'] });
+    expect(client.save.mock.calls.map((c) => c[1].scope)).toEqual(['repo:acme-app,box:desk-a', 'repo:acme-app,repo:acme-infra']);
+    for (const scope of ['global,repo:x', ['box:a b'], 'team:ops']) {
+      const r = await h.save({ roomId: '!r:s', name: 'two-repos', description: 'd', scope });
+      expect(r.status).toBe(400);
+      expect(r.body.error).toMatch(/box:<name>.*a list of up to 8/);
+    }
+    expect(client.save).toHaveBeenCalledTimes(2);
+  });
+
+  it('a session on a named box is given that box\'s scope in list and recall; an older journal\'s 400 is retried without it', async () => {
+    const boxMem = { ...mem, id: 'me_5', name: 'desk-rule', scope: 'box:desk-a' };
+    const otherBox = { ...mem, id: 'me_6', name: 'other-desk', scope: 'repo:acme-infra,box:desk-b' };
+    const { h } = fixture({ list: vi.fn(async () => ({ status: 200, data: { memories: [mem, boxMem, otherBox] } })) }, { boxName: () => 'desk-a' });
+    expect((await h.list({ roomId: '!r:s' })).body).toEqual({ memories: [mem, boxMem], scopes: ['global', 'box:desk-a'], omitted: 1, omitted_scopes: ['box:desk-b', 'repo:acme-infra'] });
+    const recall = vi.fn()
+      .mockResolvedValueOnce({ status: 400, data: { error: 'bad_request' } })
+      .mockResolvedValueOnce({ status: 200, data: { memories: [mem] } });
+    const old = fixture({ recall }, { repoFor: () => 'acme-app', boxName: () => 'desk-a' });
+    expect((await old.h.recall({ roomId: '!r:s', query: 'x' })).status).toBe(200);
+    expect(recall.mock.calls.map((c) => c[0].scopes)).toEqual([['global', 'repo:acme-app', 'box:desk-a'], ['global', 'repo:acme-app']]);
+    // A 400 without a box form in the filter is the answer, not retried.
+    const plain = vi.fn(async () => ({ status: 400, data: { error: 'bad_request' } }));
+    expect((await fixture({ recall: plain }).h.recall({ roomId: '!r:s', query: 'x' })).status).toBe(400);
+    expect(plain).toHaveBeenCalledTimes(1);
   });
 
   it('recallTurn: nothing for short text, a turn another person started, or a journal failure — never an error', async () => {

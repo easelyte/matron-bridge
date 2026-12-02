@@ -240,6 +240,12 @@ describe('attribution of another person\'s writes', () => {
     expect(t).toMatch(/contribute access can you comment/);
   });
 
+  it('a shared item says when an attachment has expired', () => {
+    const t = formatSharedItemDetail({ item: { id: 'it_1', num: 12, title: 'T', owner: { name: 'alice' }, shared_via: 'grant' },
+      comments: [{ author: 'user', body: '', created_at: 1, attachments: [{ blob_ref: 'b1', name: 'shot.png', mime: 'image/png', size: 2, expired: true }] }] });
+    expect(t).toContain('shot.png (image/png) — expired: the journal deleted the file to free space');
+  });
+
   it('grant lines show a done hand-over, a project and a raise', () => {
     const g = formatGrantList({ grants: [
       { id: 'gr_1', direction: 'out', level: 'owner', state: 'active', subject_kind: 'project', grantee: { address: 'bob' }, project: { num: 2, title: 'Spring' } },

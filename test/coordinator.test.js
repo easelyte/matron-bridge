@@ -428,6 +428,19 @@ describe('renderMemoryBlock', () => {
     expect(none).toMatch(/1 in other scopes \(coordinator\) is left out.*\n\nNone of them applies to this session\.$/s);
     expect(none).not.toMatch(/no memories yet/);
   });
+  it('a session on a named box gets that box\'s memories and listed scopes that name it', () => {
+    const memories = [m('desk-rule', 'Desk.', 'feedback', 'box:desk-a'), m('both', 'Both.', 'feedback', 'repo:acme-app,repo:desk'), m('other', 'Other.', 'feedback', 'box:desk-b'), m('g-rule')];
+    const out = renderMemoryBlock({ known: true, memories }, { repo: 'desk', box: 'desk-a' });
+    expect(out).toContain("Listed here: the global memories and the memories for repo:desk (this session's repo) and box:desk-a (this session's box). 1 in other scopes (box:desk-b) is left out;");
+    expect(out.endsWith('\n- both (feedback, repo:acme-app,repo:desk): Both.\n- desk-rule (feedback, box:desk-a): Desk.\n- g-rule (feedback, global): Rule g-rule.')).toBe(true);
+  });
+  it('names at most 20 left-out scopes, then a count', () => {
+    const memories = Array.from({ length: 30 }, (_, i) => m(`r${i}`, 'R.', 'feedback', `repo:r${String(i).padStart(2, '0')}`));
+    const out = renderMemoryBlock({ known: true, memories }, { repo: 'x' });
+    expect(out).toContain('30 in other scopes (repo:r00, repo:r01, ');
+    expect(out).toContain('repo:r19 and 10 more) are left out; memory_list with all: true shows every memory.');
+    expect(out).not.toContain('repo:r20');
+  });
   it('the Coordinator gets every memory with its scope and is told so', () => {
     const memories = [m('c-rule', 'Compact.', 'feedback', 'coordinator'), m('app-rule', 'Train.', 'project', 'repo:acme-app'), m('g-rule')];
     const out = renderMemoryBlock({ known: true, memories }, { coordinator: true, repo: 'developer' });

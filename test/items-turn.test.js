@@ -31,6 +31,21 @@ describe('formatItemTurn', () => {
     expect(t).toContain('[voice note v.m4a — transcript: hello there]');
     expect(t).toContain('[attachment p.png (image/png) — not downloaded; item_get retries it]');
   });
+  it('says an expired attachment is gone rather than offering a retry', () => {
+    const t = formatItemTurn({ ...base, action: 'commented', comment: { id: 'ic_1', body: '', attachments: [
+      { blob_ref: 'b2', mime: 'image/png', name: 'p.png', size: 1, expired: true },
+    ] } }, { username: 'alice' });
+    expect(t).toContain('[attachment p.png (image/png) — expired: the journal deleted the file to free space]');
+    expect(t).not.toContain('item_get retries it');
+  });
+  it('names a copy saved before the file expired, and says an expired recording is gone', () => {
+    const t = formatItemTurn({ ...base, action: 'commented', comment: { id: 'ic_1', body: '', attachments: [
+      { blob_ref: 'b2', mime: 'text/csv', name: 'audit.csv', size: 1, expired: true, path: '/home/u/matron-files/repo/audit.csv' },
+      { blob_ref: 'b3', mime: 'audio/mp4', name: 'v.m4a', size: 1, expired: true, transcript: 'hello there' },
+    ] } }, { username: 'alice' });
+    expect(t).toContain('[attachment audit.csv (text/csv) — saved to /home/u/matron-files/repo/audit.csv; expired since: the journal deleted its copy to free space]');
+    expect(t).toContain('[voice note v.m4a — transcript: hello there — the journal has deleted the recording]');
+  });
   it('names the saved path of a downloaded file attachment', () => {
     const t = formatItemTurn({ ...base, action: 'commented', comment: { id: 'ic_1', body: '', attachments: [
       { blob_ref: 'b2', mime: 'text/csv', name: 'audit.csv', size: 1, path: '/home/u/matron-files/repo/audit.csv' },
