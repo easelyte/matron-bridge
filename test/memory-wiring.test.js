@@ -31,8 +31,8 @@ describe('memory tools wiring (source inspection)', () => {
     expect(index).toMatch(/const memoryClient = createMemoryClient\(\{\s*baseUrl: journalHttpBase,\s*token: _journalToken,\s*\}\);/);
     expect(index).toMatch(/const memoryLookup = createMemoryLookup\(\{\s*baseUrl: journalHttpBase,\s*token: _journalToken,\s*\}\);/);
     expect(index).toContain('const repoNames = createRepoNameLookup();');
-    expect(index).toContain('const memoryBlockNow = ({ coordinator, workdir }) => renderMemoryBlock(memoryLookup.snapshot(), { coordinator: coordinator === true, repo: repoNames.nameFor(workdir) });');
-    expect(index).toMatch(/const memoryHandlers = createMemoryHandlers\(\{\s*sessions,\s*journalConvoIdFor,\s*client: memoryClient,\s*isCoordinator: \(session, convoId\) => session\?\.coordinator === true \|\| \(!!convoId && coordinatorLookup\.snapshot\(\)\.convoId === convoId\),\s*repoFor: \(session\) => repoNames\.nameFor\(session\?\.workdir\),\s*\}\);/);
+    expect(index).toContain('const memoryBlockNow = ({ coordinator, workdir }) => renderMemoryBlock(memoryLookup.snapshot(), { coordinator: coordinator === true, repo: repoNames.nameFor(workdir), box: journalPublisher.identity()?.name ?? null });');
+    expect(index).toMatch(/const memoryHandlers = createMemoryHandlers\(\{\s*sessions,\s*journalConvoIdFor,\s*client: memoryClient,\s*isCoordinator: \(session, convoId\) => session\?\.coordinator === true \|\| \(!!convoId && coordinatorLookup\.snapshot\(\)\.convoId === convoId\),\s*repoFor: \(session\) => repoNames\.nameFor\(session\?\.workdir\),\s*boxName: \(\) => journalPublisher\.identity\(\)\?\.name \?\? null,\s*\}\);/);
   });
 
   it('mounts the /memory routes (tools and the recall hook) through the shared handler map', () => {
@@ -91,8 +91,8 @@ describe('memory tools wiring (source inspection)', () => {
 
   it('memory_save takes a scope and memory_list an all flag, each explained (spec 2026-10-01 memory scopes)', () => {
     const save = askUser.slice(askUser.indexOf("'memory_save'"), askUser.indexOf("'memory_list'"));
-    expect(save).toMatch(/scope: z\.string\(\)\.optional\(\)/);
-    expect(save).toMatch(/'coordinator'.*'repo:<name>'/);
+    expect(save).toMatch(/scope: z\.union\(\[z\.string\(\), z\.array\(z\.string\(\)\)\.min\(1\)\.max\(8\)\]\)\.optional\(\)/);
+    expect(save).toMatch(/'coordinator'.*'repo:<name>'.*'box:<name>'.*comma-separated/);
     expect(save).toMatch(/Omitted on an update keeps the stored scope/);
     const list = askUser.slice(askUser.indexOf("'memory_list'"), askUser.indexOf("'memory_get'"));
     expect(list).toMatch(/all: z\.boolean\(\)\.optional\(\)/);
@@ -103,7 +103,7 @@ describe('memory tools wiring (source inspection)', () => {
   it('the instruction files explain the three scopes and when to pick each', () => {
     for (const file of ['BRIDGE_COORDINATOR.md', 'BRIDGE_CLAUDE.md', 'BRIDGE_CODEX.md']) {
       const md = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
-      expect(md, `${file} does not name the scopes`).toMatch(/`global`.*`coordinator`.*`repo:<name>`/s);
+      expect(md, `${file} does not name the scopes`).toMatch(/`global`.*`coordinator`.*`repo:<name>`.*`box:<name>`.*comma-separated list/s);
     }
     const coord = readFileSync(new URL('../BRIDGE_COORDINATOR.md', import.meta.url), 'utf8');
     expect(coord).toMatch(/you see every memory in every scope/);

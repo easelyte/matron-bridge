@@ -1112,7 +1112,7 @@ function codexDefaultEffortNow() {
   return boxEffortFor(AGENT_CODEX, { box: boxDefaults.snapshot(), defaultAgent: defaultAgentInfo().configured })
     ?? CODEX_ENV_DEFAULTS.effort;
 }
-const memoryBlockNow = ({ coordinator, workdir }) => renderMemoryBlock(memoryLookup.snapshot(), { coordinator: coordinator === true, repo: repoNames.nameFor(workdir) });
+const memoryBlockNow = ({ coordinator, workdir }) => renderMemoryBlock(memoryLookup.snapshot(), { coordinator: coordinator === true, repo: repoNames.nameFor(workdir), box: journalPublisher.identity()?.name ?? null });
 
 // The user's journal settings (lib/user-settings.js), pushed by the journal
 // on hello_ok and on every change (the publisher's onSettings). `notices`
@@ -13554,14 +13554,15 @@ function journalHandleUnseenFrame(frame) {
 
 // The four memory_* tool routes (lib/memory-tools.js), mounted below.
 // memory_list's audience (spec 2026-10-01 memory scopes): the same
-// Coordinator test as the consent and projects tools, and the repo name of
-// the session's workdir.
+// Coordinator test as the consent and projects tools, the repo name of
+// the session's workdir, and this box's own name.
 const memoryHandlers = createMemoryHandlers({
   sessions,
   journalConvoIdFor,
   client: memoryClient,
   isCoordinator: (session, convoId) => session?.coordinator === true || (!!convoId && coordinatorLookup.snapshot().convoId === convoId),
   repoFor: (session) => repoNames.nameFor(session?.workdir),
+  boxName: () => journalPublisher.identity()?.name ?? null,
 });
 
 // Plan approvals mirrored into the tracker (lib/plan-approval-items.js,

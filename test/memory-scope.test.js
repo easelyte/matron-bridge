@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { validScope, scopeOf, audienceScopes, memoryApplies, splitByAudience } from '../lib/memory-scope.js';
+import { validScope, normaliseScope, scopeOf, audienceScopes, memoryApplies, splitByAudience } from '../lib/memory-scope.js';
 
 const m = (name, scope) => ({ id: `me_${name}`, name, description: name, ...(scope === undefined ? {} : { scope }) });
 
@@ -40,6 +40,35 @@ describe('memory scopes', () => {
     for (const scope of ['global', 'coordinator', 'repo:anything', 'team:ops', undefined]) {
       expect(memoryApplies(m('x', scope), { coordinator: true }), String(scope)).toBe(true);
     }
+  });
+
+  it('validScope: box:<name>, and lists of up to 8 forms without global or repeats', () => {
+    for (const ok of ['box:desk-a', 'repo:a,repo:b', 'box:desk-a,repo:a,coordinator', Array.from({ length: 8 }, (_, i) => `box:b${i}`).join(',')]) expect(validScope(ok), ok).toBe(true);
+    for (const bad of ['box:', 'box:a b', 'global,repo:a', 'repo:a,repo:a', 'repo:A,repo:a', 'repo:a, repo:b', 'repo:a,', ',repo:a', Array.from({ length: 9 }, (_, i) => `box:b${i}`).join(',')]) expect(validScope(bad), bad).toBe(false);
+  });
+
+  it('normaliseScope: takes a string, spaces after commas, or an array; null when not a scope', () => {
+    expect(normaliseScope('repo:a')).toBe('repo:a');
+    expect(normaliseScope('repo:a, box:b')).toBe('repo:a,box:b');
+    expect(normaliseScope(['repo:a', ' box:b '])).toBe('repo:a,box:b');
+    for (const bad of ['', 'team:x', ['global', 'repo:a'], [], [1], 7, null]) expect(normaliseScope(bad), JSON.stringify(bad)).toBe(null);
+  });
+
+  it('a session on a box gets that box\'s memories (case-insensitively), and a listed scope reaches every session any form names', () => {
+    expect(audienceScopes({ repo: 'app', box: 'desk-a' })).toEqual(['global', 'repo:app', 'box:desk-a']);
+    expect(audienceScopes({ box: 'Desk A' })).toEqual(['global']);
+    const desk = { repo: 'desk', box: 'desk-a' };
+    expect(memoryApplies(m('b', 'box:desk-a'), desk)).toBe(true);
+    expect(memoryApplies(m('b', 'box:DESK-A'), desk)).toBe(true);
+    expect(memoryApplies(m('b', 'box:desk-b'), desk)).toBe(false);
+    expect(memoryApplies(m('b', 'box:desk-a'), { repo: 'desk' })).toBe(false);
+    expect(memoryApplies(m('l', 'repo:app,repo:infra'), { repo: 'infra' })).toBe(true);
+    expect(memoryApplies(m('l', 'repo:app,box:desk-a'), desk)).toBe(true);
+    expect(memoryApplies(m('l', 'repo:app,repo:infra'), desk)).toBe(false);
+    expect(memoryApplies(m('l', 'coordinator,team:x'), desk)).toBe(false);
+    const r = splitByAudience([m('a', 'repo:app,box:desk-b'), m('b', 'box:desk-a')], desk);
+    expect(r.shown.map((x) => x.name)).toEqual(['b']);
+    expect(r.omittedScopes).toEqual(['box:desk-b', 'repo:app']);
   });
 
   it('splitByAudience: shown and omitted, with the omitted scopes sorted and unique; junk skipped', () => {
