@@ -7269,6 +7269,9 @@ function steerQueuedIntoOpenTurn(session) {
   const queued = session?.queuedMessages;
   if (!Array.isArray(queued) || !queued.length) return false;
   if (!claudeSteerEligible(session, queued)) return false;
+  // The front message is held for editing: nothing can go yet, and the Send
+  // path would answer with an "is being edited" reply nobody asked for.
+  if (!pendingFlushBatch(session).length) return false;
   const ctx = journalSessionCommandCtx(session);
   handleBusyQueueMagicWord(session, 'send', {
     sendReply: ctx.sendReply,

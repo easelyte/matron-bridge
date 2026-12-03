@@ -100,6 +100,7 @@ function setup({ session: overrides = {}, steerEnabled = true } = {}) {
     formatQueueSummary: vi.fn(), clearQueueNotifications: vi.fn(),
     emitRelease: vi.fn(),
     handleBusyQueueMagicWord: vi.fn(handleBusyQueueMagicWord),
+    pendingFlushBatch: (session) => session.queuedMessages || [],
   };
   // Every other function the lifted code calls becomes an inert stub; they
   // are output/journal side effects these tests do not assert on.
@@ -1096,6 +1097,15 @@ describe('queued messages when the turn opens', () => {
     expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
     expect(h.session.queuedMessages).toBe(queue);
     expect(h.stdinWrite).not.toHaveBeenCalled();
+  });
+
+  it('a queue whose front message is held for editing stays queued, with no reply', () => {
+    const h = setup({ session: { _turnInitSeen: false } });
+    h.session.queuedMessages = [queuedEntry('Toss', userCause)];
+    h.context.pendingFlushBatch = () => [];
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages).toHaveLength(1);
   });
 
   it('a queued command stays queued', () => {
