@@ -104,7 +104,8 @@ function Register-DelayedRestart([int]$seconds) {
   $user = "$env:USERDOMAIN\$env:USERNAME"
   $arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Self`" -Port $Port"
   if ($StopOnly) { $arguments += ' -StopOnly' }
-  $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments -WorkingDirectory $RepoDir
+  # Windowless, as setup\service.ps1 registers the bridge task.
+  $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe $arguments" -WorkingDirectory $RepoDir
   $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds($seconds)
   $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -193,7 +194,9 @@ if ($task) {
   if ($state -ne 'Running') { Write-Host 'ERROR: the task did not start.'; exit 1 }
 } else {
   $start = Join-Path $RepoDir 'start-bridge.ps1'
-  Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$start`"") | Out-Null
+  # Windowless (see setup\service.ps1): a plain Start-Process powershell.exe
+  # can open an empty Windows Terminal window, and closing it stops the bridge.
+  Start-Process -FilePath 'conhost.exe' -WindowStyle Hidden -ArgumentList @('--headless', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$start`"") | Out-Null
   Start-Sleep -Seconds 2
   $running = Get-BridgeProcess
   if ($running) {

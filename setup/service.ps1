@@ -8,7 +8,7 @@
   start-bridge.ps1 (bridge) and start-bridge.ps1 -Viewer (viewer) at logon
   of the current user, in that user's INTERACTIVE desktop session - a Windows
   service would run in Session 0 and could not drive desktop applications
-  from a Claude session. They restart on failure (one-minute floor), have no
+  from a Claude session. A one-minute watchdog trigger restarts them, they have no
   execution time limit, and are started immediately.
 
   Consequence: the bridge runs only while this user is logged on. On an
@@ -81,10 +81,12 @@ Write-Host ''
 
 $logon = New-ScheduledTaskTrigger -AtLogOn -User $user
 # Watchdog: with MultipleInstances=IgnoreNew this is a no-op while the bridge
-# runs and relaunches it within 5 minutes otherwise - RestartCount is a cap
-# per trigger start, not Restart=always. `restart.ps1 -StopOnly` disables the
-# task, which also silences the watchdog.
-$watchdog = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+# runs and relaunches it within a minute otherwise. It is the restart path:
+# the action runs under conhost.exe --headless (below), which reports exit
+# code 0 whatever the script returned, so RestartCount (restart on failure)
+# never fires. `restart.ps1 -StopOnly` disables the task, which also silences
+# the watchdog.
+$watchdog = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Days 3650)
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet `
   -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
@@ -93,7 +95,13 @@ $settings = New-ScheduledTaskSettingsSet `
   -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DontStopOnIdleEnd -StartWhenAvailable
 
 foreach ($t in $tasks) {
-  $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $t.Args -WorkingDirectory $RepoDir
+  # conhost.exe --headless hosts powershell's console with no window at all.
+  # Started directly, powershell.exe gets a console window that
+  # -WindowStyle Hidden hides only after it shows; where Windows Terminal is
+  # the default terminal (Windows 11), the console is handed to Terminal,
+  # which ignores -WindowStyle Hidden and keeps an empty window open. Closing
+  # that window ends the bridge and the viewer.
+  $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe $($t.Args)" -WorkingDirectory $RepoDir
   if (Get-ScheduledTask -TaskPath $TaskPath -TaskName $t.Name -ErrorAction SilentlyContinue) {
     Stop-ScheduledTask -TaskPath $TaskPath -TaskName $t.Name -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $t.Name -Confirm:$false
