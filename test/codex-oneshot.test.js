@@ -295,17 +295,37 @@ describe('codexOneShot', () => {
     await vi.waitFor(() => expect(fs.existsSync(env.HOME)).toBe(false));
   });
 
-  it('falls back to the OS home for CODEX_HOME when HOME and CODEX_HOME are unset', async () => {
-    vi.stubEnv('HOME', '');
+  it.each([['unset', undefined], ['empty', '']])(
+    'falls back to the OS home for CODEX_HOME when HOME is %s and CODEX_HOME is unset',
+    async (_label, homeValue) => {
+      if (homeValue === undefined) delete process.env.HOME;
+      else vi.stubEnv('HOME', homeValue);
+      delete process.env.CODEX_HOME;
+      const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(homeValue === '' ? '' : '/os/home');
+      const userInfoSpy = vi.spyOn(os, 'userInfo').mockReturnValue({ homedir: '/os/home' });
+      const child = fakeChild();
+      const spawnImpl = vi.fn(() => child);
+      const resultPromise = codexOneShot('prompt', { cwd: os.tmpdir(), spawnImpl });
+
+      const { env } = spawnImpl.mock.calls[0][2];
+      expect(env.CODEX_HOME).toBe(path.join('/os/home', '.codex'));
+
+      child.emit('close', 0, null);
+      await resultPromise;
+      homedirSpy.mockRestore();
+      userInfoSpy.mockRestore();
+    },
+  );
+
+  it('keeps an explicit CODEX_HOME even when OS home lookup throws', async () => {
     delete process.env.HOME;
-    delete process.env.CODEX_HOME;
-    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue('/os/home');
+    vi.stubEnv('CODEX_HOME', '/explicit/codex');
+    const homedirSpy = vi.spyOn(os, 'homedir').mockImplementation(() => { throw new Error('no home'); });
     const child = fakeChild();
     const spawnImpl = vi.fn(() => child);
     const resultPromise = codexOneShot('prompt', { cwd: os.tmpdir(), spawnImpl });
 
-    const { env } = spawnImpl.mock.calls[0][2];
-    expect(env.CODEX_HOME).toBe('/os/home/.codex');
+    expect(spawnImpl.mock.calls[0][2].env.CODEX_HOME).toBe('/explicit/codex');
 
     child.emit('close', 0, null);
     await resultPromise;
