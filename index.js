@@ -237,7 +237,7 @@ import { createRecentFolders } from './lib/recent-folders.js';
 import { atomicWriteFileSync } from './lib/atomic-write.js';
 import { shouldAnnounceOnline, recordOnlineAnnounced } from './lib/announce-once.js';
 import { createInflightMarker } from './lib/inflight-marker.js';
-import { cancelQueuedItem, countUserQueued, dispatchBusyQueueMagicWord, notifyQueuedMessage, resolveQueueReleaseTap, scopedQueueRelease } from './lib/busy-queue.js';
+import { cancelQueuedItem, countUserQueued, dispatchBusyQueueMagicWord, handleBusyQueueMagicWord, notifyQueuedMessage, resolveQueueReleaseTap, scopedQueueRelease } from './lib/busy-queue.js';
 import { DEFAULT_EDIT_HOLD_MS } from './lib/queue-edit-hold.js';
 import { handlePickerValue, isResumeConvoId } from './lib/picker-dispatch.js';
 import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardRootBypass, ROOT_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, foreignGateEntry, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
@@ -5969,6 +5969,7 @@ function handleClaudeEvent(session, event) {
         // steered message started even on a CLI that never reported it).
         session._turnInitSeen = true;
         noteSteerTurnOpened(session, { onStarted: (entry) => commitSteeredMessage(session, entry) });
+        steerQueuedIntoOpenTurn(session);
       } else if (event.subtype === 'compact' || event.subtype === 'context_compaction') {
         // Cooldown: don't send compaction messages more than once per 60s
         const now = Date.now();
@@ -7255,6 +7256,33 @@ function claudeSteerEligible(session, queued) {
     enabled: CLAUDE_STEER_ENABLED, origin: steerOriginFromCauses(queued), text,
     inputHeld: effortFlowHoldsInput(session), batch: queued,
   }).ok;
+}
+
+// A message that queued only because the turn was not open yet (a session
+// just woken by another message, or the moment between a turn's result and
+// the next turn's init) would otherwise wait out the whole turn. Once the CLI
+// opens the turn, the queue goes into it when every entry could have steered
+// on its own, through the same path as tapping Send on the queued card. A
+// queue holding anything that cannot steer (a command, media, a bridge-made
+// turn) stays queued, in order, as before.
+function steerQueuedIntoOpenTurn(session) {
+  const queued = session?.queuedMessages;
+  if (!Array.isArray(queued) || !queued.length) return false;
+  if (!claudeSteerEligible(session, queued)) return false;
+  // The front message is held for editing: nothing can go yet, and the Send
+  // path would answer with an "is being edited" reply nobody asked for.
+  if (!pendingFlushBatch(session).length) return false;
+  const ctx = journalSessionCommandCtx(session);
+  handleBusyQueueMagicWord(session, 'send', {
+    sendReply: ctx.sendReply,
+    formatQueueSummary,
+    flushQueue,
+    stripQueueNotificationLinks: clearQueueNotifications,
+    queueRelease: queueReleaseForBatch(session, pendingFlushBatch(session)),
+    convoId: journalConvoIdFor(session),
+    emitRelease,
+  }).catch((e) => console.warn(`[steer] queued messages could not go into the opened turn (room ${session.roomId}): ${e?.message ?? e}`));
+  return true;
 }
 
 // A message typed (or an item reply) while a turn runs: steer it into the
