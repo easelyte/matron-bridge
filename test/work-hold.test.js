@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   WORK_HOLD_MAX_MS, WORK_HOLD_LEASE_MS, liveWorkChildren, workHold, keepAwakeUntil, parseProcessTable,
-  mcpServerSignatures, isMcpServerProcess, createTransferHold,
+  mcpServerSignatures, isMcpServerProcess, isConsoleHostProcess, createTransferHold,
 } from '../lib/work-hold.js';
 
 // A session with work in flight is not idle (a colleague's
@@ -112,6 +112,22 @@ describe('liveWorkChildren', () => {
 
   it('with no signatures every descendant is work: an unknown config never hides a job', () => {
     expect(liveWorkChildren(200, table).map((p) => p.pid).sort((a, b) => a - b)).toEqual([201, 202, 203, 204, 205, 206, 207, 300, 301, 302]);
+  });
+
+  it('never counts the console host Windows gives a console program, but counts a conhost started as a job', () => {
+    const win = [
+      { pid: 10, ppid: 1, args: 'C:\\Program Files\\nodejs\\node.exe index.js' },
+      { pid: 20, ppid: 10, args: 'C:\\Users\\u\\.local\\bin\\claude.exe --print --verbose' },
+      { pid: 21, ppid: 20, args: '\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4' },
+      { pid: 22, ppid: 20, args: 'C:\\WINDOWS\\system32\\conhost.exe 0xffffffff -ForceV1' },
+      { pid: 23, ppid: 20, args: 'conhost.exe --headless powershell.exe -File build.ps1' },
+      { pid: 24, ppid: 23, args: 'powershell.exe -File build.ps1' },
+    ];
+    expect(liveWorkChildren(20, win.slice(0, 4), SIGNATURES)).toEqual([]);
+    expect(liveWorkChildren(20, win, SIGNATURES).map((p) => p.pid).sort((a, b) => a - b)).toEqual([23, 24]);
+    expect(isConsoleHostProcess('"C:\\WINDOWS\\system32\\conhost.exe" 0x4')).toBe(true);
+    expect(isConsoleHostProcess('conhost.exe --headless cmd.exe')).toBe(false);
+    expect(isConsoleHostProcess(undefined)).toBe(false);
   });
 
   it('is scoped to the given pid — another session\'s children are not this session\'s work', () => {
