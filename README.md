@@ -180,7 +180,10 @@ setup\service.ps1       # registers two Scheduled Tasks at logon and starts them
 The tasks (`\Matron\matron-bridge` and `\Matron\matron-bridge-viewer`) run in
 your **desktop session**, so a Claude session on that box can drive GUI
 applications; the flip side is that the bridge only runs while you are logged
-on. For an unattended machine, configure auto-logon. After editing `.env`, run
+on. For an unattended machine, configure auto-logon. The tasks start
+PowerShell through `conhost.exe --headless`, so no console window opens, even
+where Windows Terminal is the default terminal; an install registered before
+this change picks it up when `setup\service.ps1` is run again. After editing `.env`, run
 `.\restart.ps1` for the bridge. It does not restart the viewer task, so restart
 that too:
 
@@ -258,10 +261,12 @@ For `SCOPE=system` setups, replace `gui/$UID` with `system` and `~/Library/Launc
 | Stop | `.\restart.ps1 -StopOnly` (graceful; disables the task until the next `.\restart.ps1`) |
 | Uninstall | `setup\service.ps1 -Uninstall` |
 
-The task restarts the bridge within a minute if it exits with a non-zero
-code, and a five-minute watchdog trigger relaunches it whenever it is not
-running (a no-op while it is). A plain `Stop-ScheduledTask` is therefore
-undone within five minutes; use `-StopOnly`, which disables the task.
+A one-minute watchdog trigger relaunches the bridge whenever it is not
+running (a no-op while it is), so a crash or a code-update exit is followed
+by a fresh start within a minute. Task Scheduler never sees the bridge's exit
+code, because `conhost.exe --headless` reports 0. A plain
+`Stop-ScheduledTask` is therefore undone within a minute; use `-StopOnly`,
+which disables the task.
 `restart.ps1` run from inside a bridge session (a Claude tool call,
 `deploy.ps1`) hands itself to a one-shot Scheduled Task a few seconds out,
 because Task Scheduler would otherwise stop it along with the bridge.
