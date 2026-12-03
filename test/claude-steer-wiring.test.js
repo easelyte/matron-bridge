@@ -10,6 +10,7 @@ import { sendPrintInterrupt, applyInterruptAck } from '../lib/print-interrupt.js
 import { markJournalOrigin, planQueueFlush } from '../lib/queue-flush.js';
 import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginOrJoinTurn } from '../lib/turn-cause.js';
 import { hasQueuedCompact, isCompactCommand } from '../lib/compact-priority.js';
+import { handleBusyQueueMagicWord } from '../lib/busy-queue.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 function sourceOf(name) {
@@ -25,7 +26,7 @@ const LIFTED = [
   'bumpTurnGeneration', 'printModeInterrupt', 'submitAnswer', 'approvePlanBuild', 'clearPendingInterrupt', 'sendToSession', 'dispatchMergedFlush', 'applyPendingAgentHandoff', 'sendAllQuestions', 'notifyUndeliveredQueue', 'steerableBatchText', 'claudeSteerEligible', 'trySteerEntry', 'flushQueue', 'restoreQueuedBatch', 'commitSteeredMessage',
   'requeueSteeredMessages', 'settleDroppedSteers', 'releaseSteersToCli', 'requeueCancelledSteer',
   'requeueFailedSteer', 'supersedePromptsForSteerHold', 'beginHeldSteerTurn', 'releaseStaleSteerHold',
-  'handleClaudeEvent', 'journalRouteTextToSession', 'killSession', 'recreateSession',
+  'steerQueuedIntoOpenTurn', 'handleClaudeEvent', 'journalRouteTextToSession', 'killSession', 'recreateSession',
 ];
 const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'new', 'await', 'async', 'super']);
 
@@ -98,6 +99,7 @@ function setup({ session: overrides = {}, steerEnabled = true } = {}) {
     // Passed by reference (not called) in the busy branch.
     formatQueueSummary: vi.fn(), clearQueueNotifications: vi.fn(),
     emitRelease: vi.fn(),
+    handleBusyQueueMagicWord: vi.fn(handleBusyQueueMagicWord),
   };
   // Every other function the lifted code calls becomes an inert stub; they
   // are output/journal side effects these tests do not assert on.
@@ -1069,5 +1071,45 @@ describe('print interrupt acknowledgment wiring', () => {
     });
     await h.context.approvePlanBuild(h.session, { sendReply: vi.fn() });
     expect(h.context.writePromptAnswer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('queued messages when the turn opens', () => {
+  const queuedEntry = (text, cause) => Object.assign(markJournalOrigin([{ type: 'text', text }]), { cause });
+
+  it('a reply queued before init goes into the turn once the CLI opens it', async () => {
+    const h = setup({ session: { _turnInitSeen: false } });
+    h.session.queuedMessages = [queuedEntry('Close as decided', [{ kind: 'item_tap', ref: 'item:3279@x', at: 1 }])];
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.context.handleBusyQueueMagicWord).toHaveBeenCalledWith(h.session, 'send', expect.any(Object));
+    await vi.waitFor(() => expect(h.stdinWrite).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(h.stdinWrite.mock.calls[0][0]).uuid).toBe('steer-uuid-1');
+    expect(h.session.queuedMessages).toBeNull();
+    expect(h.session.currentTurn.causes.map(c => c.kind)).toContain('item_tap');
+  });
+
+  it('a queue holding a bridge-made turn stays queued, in order', () => {
+    const h = setup({ session: { _turnInitSeen: false } });
+    const queue = [queuedEntry('Handover done', reminderCause), queuedEntry('Toss', userCause)];
+    h.session.queuedMessages = queue;
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages).toBe(queue);
+    expect(h.stdinWrite).not.toHaveBeenCalled();
+  });
+
+  it('a queued command stays queued', () => {
+    const h = setup({ session: { _turnInitSeen: false } });
+    h.session.queuedMessages = [queuedEntry('/compact', userCause)];
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
+  });
+
+  it('flag off: the queue waits for the turn end as before', () => {
+    const h = setup({ session: { _turnInitSeen: false }, steerEnabled: false });
+    h.session.queuedMessages = [queuedEntry('Toss', userCause)];
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages).toHaveLength(1);
   });
 });
