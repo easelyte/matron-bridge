@@ -8,6 +8,18 @@ import { codexOneShot, parseTimeout } from '../lib/codex-oneshot.js';
 const MAX_OUTPUT_BYTES = 256 * 1024;
 const DEFAULT_TIMEOUT_MS = 60_000;
 const KILL_GRACE_MS = 3_000;
+const NO_TOOLS_ARGS = [
+  '-c',
+  'web_search="disabled"',
+  '--disable', 'shell_tool',
+  '--disable', 'unified_exec',
+  '--disable', 'view_image',
+  '--disable', 'code_mode_host',
+  '--disable', 'apps',
+  '--disable', 'browser_use',
+  '--disable', 'browser_use_external',
+  '--disable', 'computer_use',
+];
 
 function fakeChild() {
   const child = new EventEmitter();
@@ -192,7 +204,9 @@ describe('codexOneShot', () => {
       'read-only',
       '-c',
       'approval_policy="never"',
+      ...NO_TOOLS_ARGS,
       '--ignore-user-config',
+      '--ignore-rules',
       '--ephemeral',
       '-m',
       'gpt-summary',
@@ -214,7 +228,9 @@ describe('codexOneShot', () => {
       'read-only',
       '-c',
       'approval_policy="never"',
+      ...NO_TOOLS_ARGS,
       '--ignore-user-config',
+      '--ignore-rules',
       '--ephemeral',
       '-',
     ]);
@@ -235,12 +251,85 @@ describe('codexOneShot', () => {
     const options = spawnImpl.mock.calls[0][2];
     expect(options.env).toEqual({
       PATH: '/test/bin',
-      HOME: '/test/home',
+      HOME: options.cwd,
       CODEX_HOME: '/test/codex-home',
     });
     expect(options.env).not.toHaveProperty('HMAC_SECRET');
     expect(options.stdio).toEqual(['pipe', 'pipe', 'pipe']);
     expect(options.detached).toBe(true);
+  });
+
+  it('turns off every tool that could read local files or reach the network', async () => {
+    const child = fakeChild();
+    const spawnImpl = vi.fn(() => child);
+    const resultPromise = codexOneShot('prompt', { spawnImpl });
+    child.emit('close', 0, null);
+    await resultPromise;
+
+    const args = spawnImpl.mock.calls[0][1];
+    for (const feature of ['shell_tool', 'unified_exec', 'view_image', 'code_mode_host']) {
+      const at = args.indexOf(feature);
+      expect(at, feature).toBeGreaterThan(0);
+      expect(args[at - 1]).toBe('--disable');
+    }
+    expect(args).toContain('web_search="disabled"');
+    expect(args).toContain('--ignore-rules');
+  });
+
+  it('points HOME at a private empty dir and keeps Codex auth reachable', async () => {
+    vi.stubEnv('HOME', '/test/home');
+    vi.stubEnv('CODEX_HOME', '');
+    delete process.env.CODEX_HOME;
+    const child = fakeChild();
+    const spawnImpl = vi.fn(() => child);
+    const resultPromise = codexOneShot('prompt', { cwd: os.tmpdir(), spawnImpl });
+
+    const { env } = spawnImpl.mock.calls[0][2];
+    expect(env.HOME).not.toBe('/test/home');
+    expect(path.basename(env.HOME).startsWith('codex-summary-')).toBe(true);
+    expect(fs.readdirSync(env.HOME)).toEqual([]);
+    expect(env.CODEX_HOME).toBe('/test/home/.codex');
+
+    child.emit('close', 0, null);
+    await resultPromise;
+    await vi.waitFor(() => expect(fs.existsSync(env.HOME)).toBe(false));
+  });
+
+  it.each([['unset', undefined], ['empty', '']])(
+    'falls back to the OS home for CODEX_HOME when HOME is %s and CODEX_HOME is unset',
+    async (_label, homeValue) => {
+      if (homeValue === undefined) delete process.env.HOME;
+      else vi.stubEnv('HOME', homeValue);
+      delete process.env.CODEX_HOME;
+      const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(homeValue === '' ? '' : '/os/home');
+      const userInfoSpy = vi.spyOn(os, 'userInfo').mockReturnValue({ homedir: '/os/home' });
+      const child = fakeChild();
+      const spawnImpl = vi.fn(() => child);
+      const resultPromise = codexOneShot('prompt', { cwd: os.tmpdir(), spawnImpl });
+
+      const { env } = spawnImpl.mock.calls[0][2];
+      expect(env.CODEX_HOME).toBe(path.join('/os/home', '.codex'));
+
+      child.emit('close', 0, null);
+      await resultPromise;
+      homedirSpy.mockRestore();
+      userInfoSpy.mockRestore();
+    },
+  );
+
+  it('keeps an explicit CODEX_HOME even when OS home lookup throws', async () => {
+    delete process.env.HOME;
+    vi.stubEnv('CODEX_HOME', '/explicit/codex');
+    const homedirSpy = vi.spyOn(os, 'homedir').mockImplementation(() => { throw new Error('no home'); });
+    const child = fakeChild();
+    const spawnImpl = vi.fn(() => child);
+    const resultPromise = codexOneShot('prompt', { cwd: os.tmpdir(), spawnImpl });
+
+    expect(spawnImpl.mock.calls[0][2].env.CODEX_HOME).toBe('/explicit/codex');
+
+    child.emit('close', 0, null);
+    await resultPromise;
+    homedirSpy.mockRestore();
   });
 
   it('uses and cleans up a fresh private cwd by default', async () => {
