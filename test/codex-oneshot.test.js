@@ -295,6 +295,23 @@ describe('codexOneShot', () => {
     await vi.waitFor(() => expect(fs.existsSync(env.HOME)).toBe(false));
   });
 
+  it('falls back to the OS home for CODEX_HOME when HOME and CODEX_HOME are unset', async () => {
+    vi.stubEnv('HOME', '');
+    delete process.env.HOME;
+    delete process.env.CODEX_HOME;
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue('/os/home');
+    const child = fakeChild();
+    const spawnImpl = vi.fn(() => child);
+    const resultPromise = codexOneShot('prompt', { cwd: os.tmpdir(), spawnImpl });
+
+    const { env } = spawnImpl.mock.calls[0][2];
+    expect(env.CODEX_HOME).toBe('/os/home/.codex');
+
+    child.emit('close', 0, null);
+    await resultPromise;
+    homedirSpy.mockRestore();
+  });
+
   it('uses and cleans up a fresh private cwd by default', async () => {
     const child = fakeChild();
     const spawnImpl = vi.fn(() => child);
