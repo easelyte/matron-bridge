@@ -2578,20 +2578,21 @@ const accountIdentityCache = { identity: null, stamp: null };
 
 function getAccountIdentity({ fresh = false } = {}) {
   const file = path.join(os.homedir(), '.claude.json');
-  let stamp;
+  let fd;
   try {
-    const st = fs.statSync(file);
-    stamp = `${st.mtimeMs}:${st.size}`;
-  } catch {
-    return accountIdentityCache.identity;
-  }
-  if (!fresh && stamp === accountIdentityCache.stamp) return accountIdentityCache.identity;
-  try {
-    const config = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    // stat and read through one descriptor, so the stamp describes the
+    // bytes that are parsed.
+    fd = fs.openSync(file, 'r');
+    const st = fs.fstatSync(fd);
+    const stamp = `${st.mtimeMs}:${st.size}`;
+    if (!fresh && stamp === accountIdentityCache.stamp) return accountIdentityCache.identity;
+    const config = JSON.parse(fs.readFileSync(fd, 'utf-8'));
     accountIdentityCache.identity = claudeIdentityFromConfig(config);
     accountIdentityCache.stamp = stamp;
   } catch (e) {
     debug(`Could not read account email from ~/.claude.json: ${e.message}`);
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch { /* ignore */ }
   }
   return accountIdentityCache.identity;
 }
