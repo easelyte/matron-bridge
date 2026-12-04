@@ -270,10 +270,8 @@ import { isCompactCommand, compactBatchSize, hasQueuedCompact, batchDeferralReas
 import { attachPendingMediaMirror, pendingMediaMirror } from './lib/media-mirror.js';
 import { seedJournalTitle, applyFallbackTitle, withSessionShort, titleMarkerFor, recordTitleEarned } from './lib/journal-title-seed.js';
 import { createSummaryModel, parseSummaryProviders } from './lib/summary-model.js';
-import { createCodexSummaryModel } from './lib/codex-summary-model.js';
 import { createSummaryModelNag } from './lib/summary-model-nag.js';
 import { createLoginExpiryNotice, isLoginExpiredText, loginExpiredFromAssistantEvent, loginExpiredMessage, loginExpiredCardText, loginButtons } from './lib/login-expiry.js';
-import { codexOneShot } from './lib/codex-oneshot.js';
 import { createTitleSummary } from './lib/title-summary.js';
 import { activityStateChanged, truncateActivityDetail, shouldResumeThinkingAfterTool } from './lib/journal-activity.js';
 import { streamRefFor, armReplyRef, settleReplyRef } from './lib/journal-stream.js';
@@ -863,7 +861,7 @@ const transferClient = createTransferClient({
 // Titles and rolling summaries (lib/summary-model.js). The journal is the
 // default summariser, reached with the same base URL and bearer token as the
 // clients here; local provider keys are optional fallbacks.
-const summaryModel = createCodexSummaryModel({ codexOneShot, available: () => detectCodexBinary() }) || createSummaryModel({
+const summaryModel = createSummaryModel({
   providers: process.env.SUMMARY_PROVIDERS || undefined,
   journalBaseUrl: journalHttpBase,
   journalToken: _journalToken,
@@ -2212,12 +2210,6 @@ const {
 } = createQueuedReleaseRetry({ releaseOutbox, journalPublisher });
 
 function journalUpsertConvo(session, opts, options) {
-  // SUMMARY_JOURNAL_PUBLISH=0 (fork kill switch): keep the roster summary text
-  // off the journal row. Read per call so a unit-environment change is enough.
-  if (opts.summary !== undefined && (process.env.SUMMARY_JOURNAL_PUBLISH ?? '1') === '0') {
-    const { summary: _dropped, ...rest } = opts;
-    opts = rest;
-  }
   if (opts.title !== undefined && opts.title !== session._journalTitleHint) {
     session._journalTitleHint = opts.title;
     // Mirror the hint into the session record: the in-memory carry
