@@ -21,15 +21,13 @@ describe('code-update self-restart wiring', () => {
     expect(main).toMatch(/publishRestartCarryOnCards\(\);[\s\S]*startCodeUpdateWatcher\(\);/);
   });
 
-  it('reads the restart gate from MATRON_RESTART_GATE_CMD, hands the watcher the fork gate, and only builds it once', () => {
-    expect(fn).toMatch(/gate: restartRequests\.gate,/);
-    expect(index).toMatch(/commandGate: createCommandGate\(process\.env\.MATRON_RESTART_GATE_CMD\),/);
-    expect(index.match(/process\.env\.MATRON_RESTART_GATE_CMD/g)).toHaveLength(1);
+  it('reads the restart gate from MATRON_RESTART_GATE_CMD and only inside the watcher', () => {
+    expect(fn).toMatch(/gate: createCommandGate\(process\.env\.MATRON_RESTART_GATE_CMD\)/);
+    expect(index.match(/MATRON_RESTART_GATE_CMD/g)).toHaveLength(1);
   });
 
   it('reads the opt-in authoritative gate settings from the environment', () => {
-    // The hold itself never lapses: MATRON_RESTART_GATE_MAX_HOLD_MS is not read (pinned).
-    expect(fn).not.toMatch(/MATRON_RESTART_GATE_MAX_HOLD_MS/);
+    expect(fn).toMatch(/\/\^\\d\+\$\/\.test\(String\(process\.env\.MATRON_RESTART_GATE_MAX_HOLD_MS/);
     expect(fn).toMatch(/notify: \(text\) =>/);
     expect(fn).toMatch(/gateNoticeAfterMs: \/\^\[1-9\]\\d\*\$\/\.test\(String\(process\.env\.MATRON_RESTART_GATE_NOTICE_AFTER_MS/);
     expect(fn).not.toMatch(/never by restart_session or the other operator restarts, which do not go through this watcher/);
@@ -45,51 +43,16 @@ describe('code-update self-restart wiring', () => {
     expect(index).toMatch(/const CODE_UPDATE_RESTART = codeUpdateRestartEnabled\(process\.env\.MATRON_CODE_UPDATE_RESTART\)/);
   });
 
-  it('never forces a mid-turn restart and never lets a gate hold lapse, whatever the env says', () => {
-    // The pinned options come last, so nothing in the call can override them.
+  it('never forces a mid-turn restart unless the box opts in (ship-1, 2026-10-03)', () => {
+    // 0 = never; the env is the only way to turn forcing on.
+    expect(index).toMatch(/const CODE_UPDATE_FORCE_AFTER_MS = parseCodeUpdateMsOrOff\(process\.env\.MATRON_CODE_UPDATE_FORCE_AFTER_MS, CODE_UPDATE_FORCE_AFTER_DEFAULT_MS\)/);
+    expect(fn).toMatch(/forceAfterMs: CODE_UPDATE_FORCE_AFTER_MS,/);
     expect(fn).toMatch(/warnEveryMs: CODE_UPDATE_WARN_EVERY_MS,/);
-    expect(fn).toMatch(/\.\.\.PINNED_WATCHER_OPTIONS,\n\s*\}\);/);
-    expect(fn).not.toMatch(/forceAfterMs|gateMaxMs/);
-    // The opt-in is ignored, loudly, not obeyed.
-    expect(index).not.toMatch(/CODE_UPDATE_FORCE_AFTER_MS =/);
-    expect(index).toMatch(/MATRON_CODE_UPDATE_FORCE_AFTER_MS is ignored/);
     expect(index).not.toMatch(/MAX_DEFER/);
   });
 
-  it('request-only mode: MATRON_CODE_UPDATE_AUTO=0 reaches the watcher, and gate mode validates it', () => {
-    expect(index).toMatch(/const CODE_UPDATE_AUTO = codeUpdateRestartEnabled\(process\.env\.MATRON_CODE_UPDATE_AUTO\);/);
-    expect(fn).toMatch(/autoUpdate: CODE_UPDATE_AUTO,/);
-    expect(index).toMatch(/for \(const name of \['MATRON_CODE_UPDATE_RESTART', 'MATRON_CODE_UPDATE_AUTO', 'MATRON_CODE_UPDATE_AUTO_CARRY_ON'\]\)/);
-  });
-
-  it('records the restart before the exit, restores a pending request after the watcher exists, and reconciles at boot first', () => {
-    expect(fn).toMatch(/beforeRestart: restartRequests\.commitRestart,/);
-    expect(fn.indexOf('createCodeUpdateWatcher(')).toBeLessThan(fn.indexOf('restartRequests.restore()'));
-    expect(fn.indexOf('restartRequests.restore()')).toBeLessThan(fn.indexOf('setInterval('));
-    const main = index.slice(index.indexOf('async function main()'), index.indexOf('main().catch'));
-    expect(main.indexOf('restartRequests.reconcileBoot()')).toBeGreaterThan(-1);
-    expect(main.indexOf('restartRequests.reconcileBoot()')).toBeLessThan(main.indexOf('publishRestartCarryOnCards()'));
-  });
-
-  it('has one /restart route, on the layer, and the old routes are gone', () => {
-    expect(index.match(/if \(url\.pathname === '\/restart'\) \{/g)).toHaveLength(1);
-    expect(index).toMatch(/restartRequests\.handle\(\{ method: req\.method, body: data/);
-    expect(index).not.toMatch(/\/restart\/dry-run|\/restart\/cancel/);
-    expect(index).not.toMatch(/plannedRestart|restartLatch/);
-  });
-
-  it('the restart token is checked by the route, before any session-token check', () => {
-    expect(index).toMatch(/url\.pathname === '\/restart' && req\.headers\['x-matron-restart-token'\] !== undefined/);
-    expect(index.indexOf("req.headers['x-matron-restart-token'] !== undefined")).toBeLessThan(index.indexOf('if (req.method === \'GET\' && refuseApiCall(null)) return;'));
-  });
-
-  it('every input path holds the restart through the counter', () => {
-    expect(index.match(/restartInputs\.begin\(\)/g).length).toBeGreaterThanOrEqual(15);
-    expect(index).toMatch(/inputsInFlight: \(\) => restartInputs\.count,/);
-  });
-
   it('counts a live session as holding when it is busy (the flag /sessions reports and restart_session parks on), has a background work child, or has a running subagent', () => {
-    expect(fn).toContain('busySessions: () => sessionsHoldingRestart().holders.length + restartRequests.occupiedNow().length,');
+    expect(fn).toContain('busySessions: () => sessionsHoldingRestart().holders.length,');
     const holdStart = index.indexOf('function sessionsHoldingRestart() {');
     const holdFn = index.slice(holdStart, index.indexOf('\n}\n', holdStart) + 3);
     expect(holdFn).toMatch(/filter\(s => s\.alive\)/);

@@ -294,9 +294,11 @@ background job cannot defer updates forever. If the process table cannot be
 read, running turns, subagents, pending answers and queued input still hold the
 update, with the cap applying to subagents, pending answers and queued input.
 While waiting,
-the bridge logs a warning every 30 minutes. This fork never forces a restart
-mid-turn: `MATRON_CODE_UPDATE_FORCE_AFTER_MS` is ignored (logged at boot), and
-a gate hold never expires. `MATRON_RESTART_GATE_CMD` adds an advisory hook for the
+the bridge logs a warning every 30 minutes. A box that would rather force
+the restart after a while sets
+`MATRON_CODE_UPDATE_FORCE_AFTER_MS`; the interrupted chats then carry on by
+themselves (`MATRON_CODE_UPDATE_AUTO_CARRY_ON=0` gives them the "Carry on"
+card instead). `MATRON_RESTART_GATE_CMD` adds an advisory hook for the
 quiet moment: a command (argv split on whitespace, no shell) run with a
 5 s timeout at each poll once no session holds work. Exit 0 means restart,
 exit 1 means hold, with the first line of stdout as the reason, which the
@@ -311,40 +313,9 @@ that goes on for 30 minutes (`MATRON_RESTART_GATE_NOTICE_AFTER_MS`, a gate
 that keeps failing included) is reported once as a notice in the bridge's own
 chat, along with how to get past it. A forced restart (`MATRON_CODE_UPDATE_FORCE_AFTER_MS`) never asks the
 gate, and neither does `POST /restart` with `{"force": true}` (sessions with
-work in flight still hold it). Unset, nothing changes. (Fork: a planned restart through `scripts/planned-restart.sh` never forces and its gate hold never lapses, whatever these settings say.)
-`MATRON_CODE_UPDATE_AUTO=0` makes the watcher request-only: a HEAD move alone
-restarts nothing, and only an explicit `POST /restart` does (everything else,
-the preflight, the holds and the gate, is the same). Sessions between turns resume with their history on their next turn,
+work in flight still hold it). Unset, nothing changes. Sessions between turns resume with their history on their next turn,
 as with any restart. The exit code is 75, non-zero on purpose: launchd only
 relaunches after a non-zero exit.
-
-**Planned restart client (Bash):** from the bridge checkout, request a restart
-with a reason and, optionally, a target commit and an idempotency key:
-
-```sh
-/bin/bash -p ./scripts/planned-restart.sh "Apply configuration update"
-/bin/bash -p ./scripts/planned-restart.sh "Apply code update" --sha <commit> --request-key <key>
-```
-
-Run as the bridge's service user so the client finds
-`$HOME/.matron-bridge-restart.env`. After binding its local API, the bridge
-writes that private file with `MATRON_RESTART_TOKEN=<64 lowercase hex digits>`
-on line 1 and `MATRON_BRIDGE_API_PORT=<port>` on line 2. The client reads it
-as data; do not source it. Malformed files exit with code 2.
-
-The port is, highest first: `MATRON_BRIDGE_API_PORT` in the environment (the
-configured port, always honoured, with or without an explicit token file); the
-port line of the token file (the bridge writes it when it binds its API, so it
-is the port the running bridge listens on); `9802`, the bridge's own default and
-the one `deploy.sh` uses. Nothing else is read to find a port. To select another
-bridge explicitly, set `MATRON_RESTART_ENV_FILE` to its token file. Exit codes: 0
-accepted (202) or already known (200 for a key seen before); 2 refused (the
-reason is printed: 400 bad request, 409 config-only request after HEAD moved or
-the watcher is off), or a malformed token file or port; 4 the bridge is down or
-restarting, with the port tried (repeating the same `--request-key` is safe);
-5 the token is stale (the bridge restarted; retry after back); 6 the bridge is
-already restarting (503). Execute the script directly or use `bash -p` as above
-to avoid loading ambient shell startup files and exported functions.
 
 The file viewer follows the same rule: it watches the same checkout and,
 once new code has settled and the viewer module loads from it, exits with
@@ -363,45 +334,19 @@ minutes and exits 75. The dry run's `gate` field is the gate's latest reason
 for holding a pending restart (null before it has been asked). With a restart
 gate configured, `{"force": true}` in the POST body skips the gate for that
 request; sessions with work in flight still hold it.
-The routes take the operator token (or the per-boot token that
-`scripts/planned-restart.sh` reads) only, even with `MATRON_BRIDGE_API_AUTH=off`
+The routes take the operator token only, even with `MATRON_BRIDGE_API_AUTH=off`
 (a session token or the viewer key is refused), and answer 409 when the
-watcher is not running (`MATRON_CODE_UPDATE_RESTART=0`). A POST answers 202.
-This fork's layer (`lib/restart-request.js`) adds three optional things to the
-body and to what the bridge remembers:
-
-- `sha`: the restart waits until HEAD is that commit or contains it, with a
-  clean tracked tree. A request without a `sha` is config-only: it is refused
-  with 409 once HEAD has moved since this process booted, and held if HEAD
-  moves later.
-- `request_key`: the same key always returns the same request (200 with
-  `idempotent: true`), also after the restart that request caused. A cancel
-  forgets the key.
-- the pending request is written to `~/.matron-bridge-restart-state.json`
-  before the 202, and asked for again after a crash. The file also records the
-  restart (`state`, `previous_sha`, `expected_sha`, `restarting_at`, then
-  `booted_at` at the next boot) for the crash-rollback tooling.
+watcher is not running:
 
 ```sh
 H=${XDG_STATE_HOME:-$HOME/.local/state}/matron-bridge/api-operator.header
 curl -s -H @"$H" http://127.0.0.1:9802/restart            # dry run: who holds it, and why
 curl -s -H @"$H" -X POST -d '{"reason":"new .env"}' http://127.0.0.1:9802/restart
-curl -s -H @"$H" -X POST -d '{"reason":"deploy","sha":"<commit>","request_key":"<key>"}' http://127.0.0.1:9802/restart
-curl -s -H @"$H" -X DELETE http://127.0.0.1:9802/restart   # cancel (200 {cancelled, id, state}; 409 once committed)
+curl -s -H @"$H" -X DELETE http://127.0.0.1:9802/restart   # cancel
 ```
 
 `./deploy.sh --when-quiet` does the pull, install and preflight, then sends
 that POST instead of restarting at once.
-
-**Resume notes.** A session leaves itself a note with `reminder_create
-restart_note: true`; it is delivered as that chat's first turn after the next
-restart (one note per chat, dropped after about 24 hours). A failed delivery
-is tried again after a minute, three times in all, and then the chat gets a
-"Carry on" card instead. Delivery is at-least-once: a note leaves the notes
-file only once it has been delivered or carded. What became of every note
-(`resumed`, `failed`, `stale`) is recorded in the restart's `results` (state
-file and history line); a note whose card could not be published is recorded
-as `failed` and delivered again at the next boot.
 
 ## Config (.env)
 
@@ -423,8 +368,7 @@ as `failed` and delivered again at the next boot.
 | `MATRON_CODE_UPDATE_POLL_MS` | How often the checkout's HEAD reflog is read for new code | `60000` (1 minute) |
 | `MATRON_CODE_UPDATE_SETTLE_MS` | How old a HEAD move must be before the new tree is preflighted and trusted (the deploy's `npm install` runs after the pull) | `300000` (5 minutes) |
 | `MATRON_CODE_UPDATE_WARN_EVERY_MS` | How often the bridge logs that it is still waiting for a running turn before it can restart onto new code | `1800000` (30 minutes) |
-| `MATRON_CODE_UPDATE_AUTO` | Fork: `0`/`false`/`off` makes the self-restart request-only. A HEAD move alone restarts nothing; only `POST /restart` does. Unset or on keeps upstream behaviour (restart on a HEAD move and on request). | on |
-| `MATRON_CODE_UPDATE_FORCE_AFTER_MS` | Ignored in this fork: a restart is never forced mid-turn and a gate hold never lapses (logged at boot when set). | `0` (never) |
+| `MATRON_CODE_UPDATE_FORCE_AFTER_MS` | Opt-in: after this long waiting for a running turn, restart anyway (the turn is cut off and carries on by itself, see the next row). `0` never forces. | `0` (never) |
 | `MATRON_CODE_UPDATE_AUTO_CARRY_ON` | After a forced self-restart (`MATRON_CODE_UPDATE_FORCE_AFTER_MS`) that cut turns off, resume those chats automatically with an `[auto-continue after bridge update]` turn instead of publishing a "Carry on" card. `0`/`false`/`off` keeps the card. | on |
 | `BASH_DEFAULT_TIMEOUT_MS` | Default timeout for a bridge-spawned Claude session's Bash tool call when the model sets none. Raises Claude Code's 120000 (2 min) built-in so long Codex reviews / test suites aren't SIGTERM'd mid-run. Positive integer ms; out-of-range (>`3600000` = 1h) is clamped, malformed is ignored. Applies at session spawn — restart to take effect. | `1200000` (20 min) |
 | `BASH_MAX_TIMEOUT_MS` | Ceiling for an explicit per-call Bash timeout in a bridge-spawned Claude session. Same parsing/clamping/restart semantics as `BASH_DEFAULT_TIMEOUT_MS`; raised to the resolved default if set lower. | `1800000` (30 min) |
