@@ -457,8 +457,7 @@ as `failed` and delivered again at the next boot.
 | `SECRET_READ_RATE_LIMIT` | Viewer requests per minute for opening a secret request (the form, or the apps' JSON) | `60` |
 | `MATRON_REDACT_OVERSIZE_POLICY` | What the Codex output redactor does with text too large to scan: `truncate`, `drop` or `skip` | `truncate` |
 | `LIMITS_REFRESH_MS` | Shortest gap between two refreshes of the account usage meters | `300000` (5 minutes) |
-| `LIMITS_IDLE_REFRESH_MS` | How often a box with no live session re-reads its Claude usage meters (each read starts a `claude` process). In the 30 minutes before a known weekly reset the box re-reads every `LIMITS_REFRESH_MS` instead, so the week's last reading is taken just before it resets. Never below `LIMITS_REFRESH_MS`. | `1800000` (30 minutes) |
-| `SHUTDOWN_LIMITS_WAIT_MS` | How long a stopping bridge waits for a fresh usage reading before its last report, when the cached one is older than `LIMITS_REFRESH_MS`. `0` sends the cached reading. Not used on a self-restart onto new code. At most `60000`. | `20000` |
+| `SHUTDOWN_LIMITS_WAIT_MS` | How long a stopping bridge waits for a fresh usage reading before its last report, when the cached one is older than `LIMITS_REFRESH_MS`; a read still running then is killed. `0` sends the cached reading. Not used on a self-restart onto new code. At most `60000`. | `20000` |
 | `HOST_VITALS_SAMPLE_MS` | How often the box's CPU, memory and disk are sampled (at least 5 s) | `10000` |
 | `HOST_VITALS_DELTA_PCT` | Change, in percentage points, that sends a new host-vitals report straight away | `8` |
 | `HOST_VITALS_HEARTBEAT_MS` | Longest gap between two host-vitals reports (at least 5 s) | `45000` |

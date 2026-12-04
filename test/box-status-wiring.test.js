@@ -69,7 +69,9 @@ describe('box status wiring', () => {
     const hb = index.slice(index.indexOf('function heartbeatClaudeLimits('), index.indexOf('function heartbeatClaudeLimits(') + 700);
     expect(hb).toMatch(/if \(!JOURNAL_ENABLED\) return null;/);
     expect(hb).toMatch(/syncClaudeIdentity\(\);/);
-    expect(hb).toMatch(/claudeLimitsHeartbeatDue\(\{\n?\s*cache: usageLimitsCache, now, liveSessions: live, refreshMs: LIMITS_REFRESH_MS, idleRefreshMs: LIMITS_IDLE_REFRESH_MS,/);
+    expect(hb).toMatch(/if \(live > 0\) lastLiveSessionAt = now;/);
+    expect(hb).toMatch(/claudeLimitsHeartbeatDue\(\{\n?\s*cache: usageLimitsCache, now, liveSessions: live, lastActiveAt: lastLiveSessionAt, refreshMs: LIMITS_REFRESH_MS,/);
+    expect(index).not.toMatch(/LIMITS_IDLE_REFRESH_MS/);
     expect(hb).toMatch(/return refreshUsageLimits\(DEFAULT_WORKDIR, \{ force: true \}\);/);
     const shutdownStart = index.indexOf('async function gracefulShutdown(');
     const shutdown = index.slice(shutdownStart, index.indexOf('\n}\n', shutdownStart) + 2);
@@ -88,6 +90,14 @@ describe('box status wiring', () => {
     expect(fn).toMatch(/refreshUsageLimits\(DEFAULT_WORKDIR, \{ force: true \}\)/);
     expect(fn).toMatch(/codexLimits\.refresh\(\{ force: true \}\)/);
     expect(fn).toMatch(/Promise\.race\(\[Promise\.all\(pending\), deadline\]\)/);
+    // A read still running when the wait runs out is killed, not orphaned.
+    expect(fn).toMatch(/if \(timedOut\) killUsageFetches\(\);/);
+    const killStart = index.indexOf('function killUsageFetches(');
+    expect(index.slice(killStart, index.indexOf('\n}\n', killStart))).toMatch(/for \(const proc of usageFetchProcs\)[\s\S]*?killProcessTree\(proc\.pid, 'SIGKILL'/);
+    const fetchStart = index.indexOf('function fetchUsageLimitsText(');
+    const fetchFn = index.slice(fetchStart, index.indexOf('\n}\n', fetchStart));
+    expect(fetchFn).toMatch(/usageFetchProcs\.add\(proc\);/);
+    expect(fetchFn).toMatch(/usageFetchProcs\.delete\(proc\);/);
   });
 
   it('ties the Claude reading to the login it was read under', () => {

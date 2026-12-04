@@ -322,7 +322,7 @@ import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
 import { deepseekKeyEnv } from './lib/deepseek-provider.js';
-import { createCodexLimitsRefresher, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, idleLimitsRefreshMs, shutdownLimitsWaitMs } from './lib/box-status.js';
+import { createCodexLimitsRefresher, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
 
 const DEFAULT_BRIDGE_CLAUDE_MD_PATH = path.join(__dirname, 'BRIDGE_CLAUDE.md');
@@ -2389,9 +2389,13 @@ const LIMITS_REFRESH_MS = parseInt(process.env.LIMITS_REFRESH_MS || '300000', 10
 // under (undefined until a read lands); reconcileLimitsIdentity drops the
 // lines when the current login differs.
 const usageLimitsCache = { lines: null, fetchedAt: 0, attemptedAt: 0, okAt: 0, inflight: null, identityKey: undefined };
-// Heartbeat cadence for a box with no live session (lib/box-status.js
-// claudeLimitsHeartbeatDue): never below the LIMITS_REFRESH_MS floor.
-const LIMITS_IDLE_REFRESH_MS = idleLimitsRefreshMs(process.env, LIMITS_REFRESH_MS);
+// When a session was last live on this box (heartbeat-sampled, or a
+// session's own lastActivityAt): the pre-reset read runs only within an
+// hour of it (lib/box-status.js claudeLimitsHeartbeatDue).
+let lastLiveSessionAt = 0;
+// The `claude -p /usage` one-shots in flight, so shutdown can kill one it
+// stopped waiting for instead of leaving it behind.
+const usageFetchProcs = new Set();
 // A refresh that yields no limits is logged once per streak, not only under
 // DEBUG: a box whose /usage never prints them otherwise just shows no limits.
 const usageMissLog = createUsageMissLogger((m) => console.warn(m));
@@ -2502,15 +2506,21 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
   return usageLimitsCache.inflight;
 }
 
-// The heartbeat's Claude read (see claudeLimitsHeartbeatDue). A re-login
-// clears the cache's throttle, so it also re-reads at once after one.
+// The heartbeat's Claude read (see claudeLimitsHeartbeatDue): only while a
+// session is live, or just before a weekly reset on a box used in the last
+// hour. An idle box never reads here. A re-login clears the cache's
+// throttle, so a busy box also re-reads at once after one.
 function heartbeatClaudeLimits(now = Date.now()) {
   if (!JOURNAL_ENABLED) return null;
   syncClaudeIdentity();
   let live = 0;
-  for (const [, s] of sessions) if (s?.alive && !s._autoStopped) live += 1;
+  for (const [, s] of sessions) {
+    if (s?.alive && !s._autoStopped) live += 1;
+    if (typeof s?.lastActivityAt === 'number' && s.lastActivityAt > lastLiveSessionAt) lastLiveSessionAt = s.lastActivityAt;
+  }
+  if (live > 0) lastLiveSessionAt = now;
   if (!claudeLimitsHeartbeatDue({
-    cache: usageLimitsCache, now, liveSessions: live, refreshMs: LIMITS_REFRESH_MS, idleRefreshMs: LIMITS_IDLE_REFRESH_MS,
+    cache: usageLimitsCache, now, liveSessions: live, lastActiveAt: lastLiveSessionAt, refreshMs: LIMITS_REFRESH_MS,
   })) return null;
   return refreshUsageLimits(DEFAULT_WORKDIR, { force: true });
 }
@@ -2538,9 +2548,20 @@ async function refreshLimitsBeforeShutdown(signal) {
   } catch { /* best-effort */ }
   if (pending.length === 0) return;
   let timer;
-  const deadline = new Promise((resolve) => { timer = setTimeout(resolve, waitMs); timer.unref?.(); });
+  let timedOut = false;
+  const deadline = new Promise((resolve) => { timer = setTimeout(() => { timedOut = true; resolve(); }, waitMs); timer.unref?.(); });
   await Promise.race([Promise.all(pending), deadline]);
   clearTimeout(timer);
+  // Out of time: kill the /usage one-shot rather than leave it running
+  // after this process (and the report) are gone.
+  if (timedOut) killUsageFetches();
+}
+
+function killUsageFetches() {
+  for (const proc of usageFetchProcs) {
+    try { void killProcessTree(proc.pid, 'SIGKILL', { kill: (sig) => { try { proc.kill(sig); } catch { /* already gone */ } }, log: debug }); } catch { /* best-effort */ }
+  }
+  usageFetchProcs.clear();
 }
 
 // The reading a no-model start decides its model on. A cache this fresh is
@@ -8022,10 +8043,11 @@ function fetchUsageLimitsText(cwd) {
       // no bridge-only secrets (lib/journal-cred-scope.js).
       env: stripJournalCreds({ ...process.env, CLAUDECODE: '' }),
     });
+    usageFetchProcs.add(proc);
     let stdout = '';
     let stderr = '';
     let settled = false;
-    const finish = (fn, arg) => { if (!settled) { settled = true; clearTimeout(timer); fn(arg); } };
+    const finish = (fn, arg) => { if (!settled) { settled = true; clearTimeout(timer); usageFetchProcs.delete(proc); fn(arg); } };
     const timer = setTimeout(() => {
       void killProcessTree(proc.pid, 'SIGKILL', { kill: (sig) => { try { proc.kill(sig); } catch { /* already gone */ } }, log: debug });
       finish(reject, new Error('timed out'));
@@ -16365,9 +16387,9 @@ async function main() {
   // box_status heartbeat, every box: the account meters (no session needed
   // to change them — the same login can be in use elsewhere) must not go
   // stale on an idle box. Codex lines refresh on their own throttle where
-  // Codex runs; Claude lines per claudeLimitsHeartbeatDue (the 5-minute
-  // floor, a longer idle cadence, every heartbeat just before a weekly
-  // reset, never while a read is in flight). Both re-publish on their own
+  // Codex runs; Claude lines per claudeLimitsHeartbeatDue (only while a
+  // session is live, or just before a weekly reset on a box used in the
+  // last hour — an idle box never boots a claude process here). Both re-publish on their own
   // when new lines land; the publish below carries whatever is cached so the
   // heartbeat itself stays cheap. publishBoxStatus is a no-op while
   // disconnected (sendRoomOp refuses), so this only reports while connected.

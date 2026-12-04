@@ -3,8 +3,7 @@ import { buildLimits } from '../lib/spawn-capacity.js';
 import {
   createCodexLimitsRefresher, isWireLimitLine, BOX_LIMIT_LINES_MAX, BOX_STATUS_REPUBLISH_MS,
   accountKey, reconcileLimitsIdentity, upcomingWeeklyReset, claudeLimitsHeartbeatDue,
-  idleLimitsRefreshMs, shutdownLimitsWaitMs, PRE_RESET_WINDOW_MS, DEFAULT_IDLE_LIMITS_REFRESH_MS,
-  DEFAULT_SHUTDOWN_LIMITS_WAIT_MS,
+  shutdownLimitsWaitMs, PRE_RESET_WINDOW_MS, PRE_RESET_RECENT_ACTIVITY_MS, DEFAULT_SHUTDOWN_LIMITS_WAIT_MS,
 } from '../lib/box-status.js';
 
 const claude = (n) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, label: `Claude ${i}`, percent: i }));
@@ -252,7 +251,6 @@ describe('Claude limits heartbeat schedule', () => {
   const MIN = 60_000;
   const now = Date.parse('2026-10-23T10:00:00.000Z');
   const week = (resetMs) => ({ id: 'week_all', label: 'Week (all models)', percent: 40, resets_at: new Date(resetMs).toISOString() });
-  const base = { refreshMs: 5 * MIN, idleRefreshMs: 30 * MIN };
 
   it('finds the earliest weekly reset inside the window, ignoring session lines and past resets', () => {
     const lines = [
@@ -267,36 +265,38 @@ describe('Claude limits heartbeat schedule', () => {
     expect(PRE_RESET_WINDOW_MS).toBe(30 * MIN);
   });
 
-  it('reads an idle box on the idle cadence, a busy one on the floor', () => {
-    const cache = { lines: [week(now + 3 * 24 * 60 * MIN)], attemptedAt: now - 10 * MIN, inflight: null };
+  const base = { refreshMs: 5 * MIN };
+
+  it('never reads an idle box, however old its reading', () => {
+    const cache = { lines: [week(now + 3 * 24 * 60 * MIN)], attemptedAt: now - 24 * 60 * MIN, inflight: null };
     expect(claudeLimitsHeartbeatDue({ cache, now, liveSessions: 0, ...base })).toBe(false);
+    expect(claudeLimitsHeartbeatDue({ cache: { lines: null, attemptedAt: 0, inflight: null }, now, ...base })).toBe(false);
+    // Recent activity alone is not a reason, away from a reset.
+    expect(claudeLimitsHeartbeatDue({ cache, now, liveSessions: 0, lastActiveAt: now - 10 * MIN, ...base })).toBe(false);
+  });
+
+  it('reads on the floor while a session is live', () => {
+    const cache = { lines: [week(now + 3 * 24 * 60 * MIN)], attemptedAt: now - 10 * MIN, inflight: null };
     expect(claudeLimitsHeartbeatDue({ cache, now, liveSessions: 1, ...base })).toBe(true);
-    expect(claudeLimitsHeartbeatDue({ cache: { ...cache, attemptedAt: now - 30 * MIN }, now, ...base })).toBe(true);
-  });
-
-  it('reads a never-read box at once', () => {
-    expect(claudeLimitsHeartbeatDue({ cache: { lines: null, attemptedAt: 0, inflight: null }, now, ...base })).toBe(true);
-  });
-
-  it('reads on every heartbeat past the floor in the half hour before a weekly reset, idle or not', () => {
-    const cache = { lines: [week(now + 25 * MIN)], attemptedAt: now - 5 * MIN, inflight: null };
-    expect(claudeLimitsHeartbeatDue({ cache, now, liveSessions: 0, ...base })).toBe(true);
     // A read that ended 4.5 min ago started about 5 min ago: the next tick may go...
-    expect(claudeLimitsHeartbeatDue({ cache: { ...cache, attemptedAt: now - 4.5 * MIN }, now, ...base })).toBe(true);
+    expect(claudeLimitsHeartbeatDue({ cache: { ...cache, attemptedAt: now - 4.5 * MIN }, now, liveSessions: 1, ...base })).toBe(true);
     // ...but never well inside the 5-minute floor.
-    expect(claudeLimitsHeartbeatDue({ cache: { ...cache, attemptedAt: now - 3 * MIN }, now, ...base })).toBe(false);
+    expect(claudeLimitsHeartbeatDue({ cache: { ...cache, attemptedAt: now - 3 * MIN }, now, liveSessions: 1, ...base })).toBe(false);
+  });
+
+  it('reads just before a weekly reset only on a box used in the last hour', () => {
+    const cache = { lines: [week(now + 25 * MIN)], attemptedAt: now - 5 * MIN, inflight: null };
+    expect(PRE_RESET_RECENT_ACTIVITY_MS).toBe(60 * MIN);
+    expect(claudeLimitsHeartbeatDue({ cache, now, liveSessions: 0, lastActiveAt: now - 50 * MIN, ...base })).toBe(true);
+    expect(claudeLimitsHeartbeatDue({ cache, now, liveSessions: 0, lastActiveAt: now - 61 * MIN, ...base })).toBe(false);
+    expect(claudeLimitsHeartbeatDue({ cache, now, liveSessions: 0, ...base })).toBe(false);
+    // ...and never inside the floor.
+    expect(claudeLimitsHeartbeatDue({ cache: { ...cache, attemptedAt: now - 3 * MIN }, now, lastActiveAt: now, ...base })).toBe(false);
   });
 
   it('never starts a second read while one is in flight', () => {
     const cache = { lines: null, attemptedAt: 0, inflight: Promise.resolve(true) };
-    expect(claudeLimitsHeartbeatDue({ cache, now, ...base })).toBe(false);
-  });
-
-  it('parses LIMITS_IDLE_REFRESH_MS, never below the floor', () => {
-    expect(idleLimitsRefreshMs({}, 5 * MIN)).toBe(DEFAULT_IDLE_LIMITS_REFRESH_MS);
-    expect(idleLimitsRefreshMs({ LIMITS_IDLE_REFRESH_MS: '600000' }, 5 * MIN)).toBe(600_000);
-    expect(idleLimitsRefreshMs({ LIMITS_IDLE_REFRESH_MS: '1000' }, 5 * MIN)).toBe(5 * MIN);
-    expect(idleLimitsRefreshMs({ LIMITS_IDLE_REFRESH_MS: 'soon' }, 5 * MIN)).toBe(DEFAULT_IDLE_LIMITS_REFRESH_MS);
+    expect(claudeLimitsHeartbeatDue({ cache, now, liveSessions: 1, ...base })).toBe(false);
   });
 
   it('parses SHUTDOWN_LIMITS_WAIT_MS (0 turns it off, capped at a minute)', () => {
