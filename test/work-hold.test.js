@@ -129,6 +129,9 @@ describe('liveWorkChildren', () => {
     expect(liveWorkChildren(20, underHost, SIGNATURES).map((p) => p.pid)).toEqual([25]);
     expect(isConsoleHostProcess('"C:\\WINDOWS\\system32\\conhost.exe" 0x4')).toBe(true);
     expect(isConsoleHostProcess('conhost.exe --headless cmd.exe')).toBe(false);
+    expect(isConsoleHostProcess('cmd.exe /k echo C:\\Windows\\System32\\conhost.exe 0x4')).toBe(false);
+    expect(isConsoleHostProcess('"C:\\Program Files\\x\\conhost.exe" 0x4')).toBe(true);
+    expect(isConsoleHostProcess('\\??\\C:\\WINDOWS\\system32\\conhost.exe 0xffffffff -ForceV1')).toBe(true);
     expect(isConsoleHostProcess(undefined)).toBe(false);
   });
 
