@@ -245,6 +245,10 @@ fs.watchFile(process.env.TRANSCRIPT_PATH, { interval: 25 }, async stat => {
       MATRON_INTERACTIVE_MODE: interactive ? '1' : '0', MATRON_CODE_UPDATE_RESTART: '0',
       SESSION_IDLE_TIMEOUT_MS: '0', MATRON_KEEP_AWAKE: 'off', MATRON_CRASH_RECOVERY_PROMPT: '0',
       MATRON_LIVE_OUTPUT_TTL: '3153600000', // Keep startup's literal /tmp sweep inert in both modes.
+      // No usage re-read at shutdown: it launches `claude -p /usage` (and the
+      // Codex app server where one is installed), one-shots the respawn
+      // counts would see and that can outlive the bridge in this HOME.
+      SHUTDOWN_LIMITS_WAIT_MS: '0',
       ...extraEnv,
     };
     supervisor = supervise(() => {

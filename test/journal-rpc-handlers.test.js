@@ -294,6 +294,15 @@ describe('recent_folders', () => {
     expect(responses[0].result.account).toEqual({ email: 'bob@example.com' });
   });
 
+  it('adds the organisation id beside the email when known', () => {
+    const { handler, responses } = harness({ getAccountEmail: () => 'bob@example.com', getAccountOrg: () => 'org-1' });
+    handler(REQ('recent_folders', {}));
+    expect(responses[0].result.account).toEqual({ email: 'bob@example.com', org_id: 'org-1' });
+    const thrown = harness({ getAccountEmail: () => 'bob@example.com', getAccountOrg: () => { throw new Error('boom'); } });
+    thrown.handler(REQ('recent_folders', {}));
+    expect(thrown.responses[0].result.account).toEqual({ email: 'bob@example.com' });
+  });
+
   it('omits the account key entirely when the email is null, empty, or the dep throws', () => {
     for (const getAccountEmail of [() => null, () => '', () => { throw new Error('boom'); }]) {
       const { handler, responses } = harness({ getAccountEmail });

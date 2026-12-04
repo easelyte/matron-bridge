@@ -15,6 +15,7 @@ import {
   contextGaugeText,
   buildSessionStatus,
   emailFromClaudeConfig,
+  claudeIdentityFromConfig,
   statusRepaintDue,
   STATUS_REPAINT_MS,
   hostVitals,
@@ -401,6 +402,20 @@ describe('emailFromClaudeConfig', () => {
   });
 });
 
+describe('claudeIdentityFromConfig', () => {
+  it('returns the email and, when present, the organisation id', () => {
+    expect(claudeIdentityFromConfig({ oauthAccount: { emailAddress: 'carol@example.com', organizationUuid: 'org-1', organizationName: 'Example' } }))
+      .toEqual({ email: 'carol@example.com', org_id: 'org-1' });
+    expect(claudeIdentityFromConfig({ oauthAccount: { emailAddress: 'carol@example.com' } })).toEqual({ email: 'carol@example.com' });
+  });
+
+  it('returns null when logged out, and drops a malformed org id', () => {
+    expect(claudeIdentityFromConfig({ oauthAccount: { organizationUuid: 'org-1' } })).toBeNull();
+    expect(claudeIdentityFromConfig(null)).toBeNull();
+    expect(claudeIdentityFromConfig({ oauthAccount: { emailAddress: 'carol@example.com', organizationUuid: 7 } })).toEqual({ email: 'carol@example.com' });
+  });
+});
+
 describe('host vitals', () => {
   // Injected os.cpus()-style tick snapshots so the CPU-diff tests are fully
   // deterministic instead of racing real jiffy accumulation between two live
@@ -735,13 +750,17 @@ describe('index.js wiring', () => {
     expect(body).toContain('if (!JOURNAL_ENABLED) return null;');
   });
 
-  it('journalStatus threads the TTL-cached account email into the frame', () => {
-    const gStart = src.indexOf('function getAccountEmail(');
+  it('journalStatus threads the cached account email into the frame', () => {
+    const gStart = src.indexOf('function getAccountIdentity(');
     expect(gStart).toBeGreaterThan(-1);
     const gEnd = src.indexOf('\nfunction ', gStart + 1);
     const gBody = src.slice(gStart, gEnd);
-    expect(gBody).toContain('emailFromClaudeConfig(');
+    expect(gBody).toContain('claudeIdentityFromConfig(');
     expect(gBody).toContain('.claude.json');
+    // Re-parsed when the file changes (a re-login), not on a fixed TTL.
+    expect(gBody).toMatch(/stamp === accountIdentityCache\.stamp/);
+    const eStart = src.indexOf('function getAccountEmail(');
+    expect(src.slice(eStart, src.indexOf('\n}\n', eStart))).toContain('getAccountIdentity()?.email');
 
     const jStart = src.indexOf('function journalStatus(');
     const jEnd = src.indexOf('\nfunction ', jStart + 1);

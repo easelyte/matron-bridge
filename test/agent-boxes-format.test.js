@@ -39,6 +39,18 @@ describe('formatBox', () => {
     expect(formatBox(box, now).split('\n')[1]).toBe('  limits: Session 7% (resets in 2 h, Fri 12:00 UTC) · Week (all models) 32% (resets in 9 h, Fri 19:00 UTC) · Codex · Weekly 5% (as of 2026-10-23T10:00:00.000Z)');
   });
 
+  it('says when each provider\'s lines were read when the report carries per-provider times', () => {
+    const box = {
+      device_id: 2, name: 'box-a', online: true, folders: [],
+      limits: {
+        as_of: 1000, claude: { as_of: 5000 }, codex: { as_of: 1000 },
+        lines: [{ id: 'week_all', label: 'Week (all models)', percent: 3 }, { id: 'codex:codex:secondary', label: 'Codex · Weekly', percent: 5 }],
+      },
+    };
+    expect(formatBox(box, 0).split('\n')[1]).toBe(
+      '  limits: Week (all models) 3% · Codex · Weekly 5% (Claude as of 1970-01-01T00:00:05.000Z, Codex as of 1970-01-01T00:00:01.000Z)');
+  });
+
   it('shows the box defaults a session started there with no explicit choice runs as', () => {
     const base = { device_id: 2, name: 'box-a', online: true, folders: [] };
     expect(formatBox({ ...base, defaults: { agent: 'codex', model: 'gpt-5.1-codex', effort: 'high', source: 'box' } }))
