@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
-import { codexLimitLines, codexSessionOptions, createCodexAccountReader, withCodexAppServer } from '../lib/codex-account.js';
+import { codexAccountIdentity, codexLimitLines, codexSessionOptions, createCodexAccountReader, withCodexAppServer } from '../lib/codex-account.js';
 import { handlePickerValue } from '../lib/picker-dispatch.js';
 
 const models = [{ model: 'gpt-test', displayName: 'Test model', isDefault: true,
@@ -106,6 +106,46 @@ describe('Codex account metadata', () => {
     expect(query).toHaveBeenCalledTimes(2);
     await reader.read('/other');
     expect(query).toHaveBeenCalledTimes(3);
+  });
+
+  it('reads the Codex login with the limits, copying only id, email and plan', async () => {
+    const request = vi.fn(async (method) => {
+      if (method === 'model/list') return { data: [], nextCursor: null };
+      if (method === 'account/read') {
+        return {
+          account: { type: 'chatgpt', email: 'carol@example.com', planType: 'pro', workspaceName: 'Example' },
+          requiresOpenaiAuth: true,
+          workspaceRouting: { chatgptAccountId: 'acct-1', backendOrigin: 'https://example.com', accountRoutingOverride: 'NO_CONSTRAINT' },
+        };
+      }
+      if (method === 'account/rateLimits/read') return { rateLimits: { primary: { usedPercent: 5, windowDurationMins: 10080 } } };
+      return {};
+    });
+    const reader = createCodexAccountReader({ query: callback => callback(request) });
+    const value = await reader.read('/repo');
+    expect(value.account).toEqual({ id: 'acct-1', email: 'carol@example.com', plan: 'pro' });
+    expect(request).toHaveBeenCalledWith('account/read', {});
+    // A failing account read costs only the account.
+    request.mockImplementation(async (method) => {
+      if (method === 'account/read') throw new Error('nope');
+      if (method === 'model/list') return { data: [], nextCursor: null };
+      if (method === 'account/rateLimits/read') return { rateLimits: { primary: { usedPercent: 5 } } };
+      return {};
+    });
+    const again = await reader.read('/repo', { force: true });
+    expect(again.account).toBeNull();
+    expect(again.limits).toHaveLength(1);
+  });
+
+  it('codexAccountIdentity: ChatGPT logins only, bounded fields', () => {
+    expect(codexAccountIdentity({ account: { type: 'chatgpt', email: 'carol@example.com', planType: 'plus' } }))
+      .toEqual({ email: 'carol@example.com', plan: 'plus' });
+    expect(codexAccountIdentity({ account: { type: 'apiKey' } })).toBeNull();
+    expect(codexAccountIdentity({ account: null })).toBeNull();
+    expect(codexAccountIdentity({ account: { type: 'chatgpt', email: null, planType: 'plus' } })).toBeNull();
+    expect(codexAccountIdentity({ account: { type: 'chatgpt', email: 'x'.repeat(300) }, workspaceRouting: { chatgptAccountId: 'acct-2' } }))
+      .toEqual({ id: 'acct-2' });
+    expect(codexAccountIdentity(undefined)).toBeNull();
   });
 
   it('caches failures briefly and retries after expiry', async () => {

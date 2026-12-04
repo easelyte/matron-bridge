@@ -81,7 +81,7 @@ describe('buildActivity', () => {
 describe('buildLimits', () => {
   it('returns as_of + lines verbatim from a warm cache', () => {
     const lines = [{ id: 'session', label: 'Session', percent: 39, resets_at: '2026-08-11T01:00:00.000Z' }];
-    expect(buildLimits({ lines, fetchedAt: 123 })).toEqual({ as_of: 123, lines });
+    expect(buildLimits({ lines, fetchedAt: 123 })).toEqual({ as_of: 123, lines, claude: { as_of: 123 } });
   });
   it('returns null for a cold or empty cache', () => {
     expect(buildLimits({ lines: null, fetchedAt: 0 })).toBeNull();
