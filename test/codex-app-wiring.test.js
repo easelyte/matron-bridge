@@ -183,7 +183,7 @@ describe('Codex journal publication', () => {
     expect(h.codex.childThreads.has('child')).toBe(false);
     expect(h.notice).toHaveBeenCalledWith(h.session, expect.stringContaining('reconnected'));
     h.codex.emit('child-discovered', { id: 'child', item: {} });
-    expect(h.publisher.upsertConvo).toHaveBeenLastCalledWith('convo:sub:codex-child', expect.objectContaining({ sessionState: 'running' }));
+    expect(h.publisher.upsertConvo).toHaveBeenLastCalledWith('convo:sub:codex-child', expect.objectContaining({ sessionState: 'running', parentConvoId: 'convo' }));
   });
   it('prunes completed children so more than 64 lifetime children can be displayed', () => {
     const h = setup();

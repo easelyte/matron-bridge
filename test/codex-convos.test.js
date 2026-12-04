@@ -4,6 +4,8 @@ import {
   CHILD_STATE_RUNNING,
   childConvoId,
   createCodexConvoTracker,
+  journalReemitCodexOutcomes,
+  parentOfChildConvoId,
 } from '../lib/codex-convos.js';
 
 const RUN_1 = '1722600000000-1234-abcd';
@@ -288,5 +290,28 @@ describe('createCodexConvoTracker', () => {
     expect(bounded.retainedFinalAnswerBytes()).toBe(8);
     expect(bounded.markFinalAnswerDelivered(runIds[1])).toBe(true);
     expect(bounded.retainedFinalAnswerBytes()).toBe(0);
+  });
+});
+
+describe('reconnect repair carries the parent', () => {
+  it('names the parent on a terminal child re-emit, so a lost first upsert cannot orphan it', () => {
+    const parent = '12345678-abcd-4000-8000-123456789abc';
+    const child = childConvoId(parent, RUN_1);
+    expect(parentOfChildConvoId(child)).toBe(parent);
+    expect(parentOfChildConvoId(parent)).toBeUndefined();
+    const upserts = [];
+    const tracker = {
+      pendingFinalAnswers: () => [],
+      terminalChildren: () => [[RUN_1, 'completed']],
+      convoIdFor: () => child,
+    };
+    const session = { codexConvos: tracker, codexWatcherIsolation: { guardRepair: (_name, run) => run() } };
+    journalReemitCodexOutcomes({
+      sessions: new Map([['s', session]]),
+      publisher: { upsertConvoBestEffort: (convoId, opts) => upserts.push({ convoId, opts }) },
+    });
+    expect(upserts).toEqual([
+      { convoId: child, opts: { parentConvoId: parent, sessionState: CHILD_STATE_FINISHED, sessionOutcome: 'completed' } },
+    ]);
   });
 });
