@@ -69,7 +69,7 @@ describe('turn causes reach sendToSession from every turn source', () => {
   });
 
   it('room turns forward their causes; reminders and timers are reminder turns', () => {
-    expect(index.match(/causes: meta\?\.causes \?\? null/g).length).toBeGreaterThanOrEqual(2);
+    expect(index).toContain('sendTextToSession(session, text, { skipJournalMirror: true, causes: meta?.causes ?? null })');
     // Each delivered room message carries its seq, for the per-room span the
     // turn's cause names (lib/room-delivery.js), and a reply consumed inline
     // by a wait joins the running turn with its own.
@@ -91,7 +91,7 @@ describe('a running turn only ever gains causes', () => {
     // The rule itself is lib/turn-cause.js beginOrJoinTurn (unit-tested
     // there); every send takes it before it marks the session busy.
     const send = fnBody('function sendToSession(');
-    expect(send).toMatch(/const beganTurn = beginOrJoinTurn\(session, causes\);\n\s+session\.busy = true;/);
+    expect(send).toContain('const beganTurn = beginOrJoinTurn(session, causes);\n  session.busy = true;');
     expect(send.match(/beginOrJoinTurn\(/g)).toHaveLength(1);
     expect(send).not.toMatch(/\bbeginTurn\(/);
   });

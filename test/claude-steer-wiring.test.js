@@ -61,7 +61,7 @@ function setup({ session: overrides = {}, steerEnabled = true } = {}) {
     pendingMediaMirror: () => [],
     contextFullToNative: () => null,
     AGENT_CLAUDE: 'claude',
-    restartInputs: { begin: () => () => {} },
+    restartLatch: undefined,
     inflightMarker: { touch: vi.fn(), noteTurnStart: vi.fn(), noteTurnEnd: vi.fn() },
     foreignSessions: { end: vi.fn() },
     accountLock: { isLocked: () => false },
@@ -420,9 +420,8 @@ describe('journal text into a running Claude turn', () => {
     // History waits for the CLI to start the message.
     expect(h.context.commitDispatchedUserTurn).not.toHaveBeenCalled();
     expect(h.context.journalSessionState).not.toHaveBeenCalled();
-    // The queued card (if any) is retired by the dispatcher's finalizeSentQueue
-    // (flushQueue); this entry never had one, so no release goes out.
-    expect(h.context.emitRelease).not.toHaveBeenCalled();
+    // The queued card (if any) is retired, as for any flushed batch.
+    expect(h.context.finalizeSentQueue).toHaveBeenCalledTimes(1);
   });
 
   it('merges the message cause into the running turn and keeps the turn cause list intact', async () => {
