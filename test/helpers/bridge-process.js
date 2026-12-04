@@ -66,7 +66,7 @@ async function randomPort() {
 // Run the actual entry point from a disposable source copy: startup writes
 // generated MCP config beside index.js. Where available, bwrap adds a read-only
 // filesystem view, private /tmp and PID namespace. Otherwise own a process group.
-export async function startBridge({ confine = true, interactive = true, planned = false, backgroundChild = false, env: extraEnv = {}, beforeRelaunch } = {}) {
+export async function startBridge({ confine = true, interactive = true, env: extraEnv = {}, beforeRelaunch } = {}) {
   const confined = confine && bwrapAvailable;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-process-'));
   const checkout = path.join(home, 'bridge');
@@ -132,8 +132,6 @@ catch (error) {
       const result = spawnSync('git', args, { cwd: checkout, env: gitEnv, encoding: 'utf8', timeout: 5000 });
       if (result.status !== 0) throw new Error('Cannot initialize disposable checkout');
     }
-    // The gate preflight loads the checkout's own .env.
-    if (planned) fs.writeFileSync(path.join(checkout, '.env'), '# harness\n');
     // repairSpawnHelperOnce only adds spawn-helper exec bits, as npm ci's postinstall already does.
     fs.symlinkSync(path.join(repo, 'node_modules'), path.join(checkout, 'node_modules'), 'dir');
     fs.copyFileSync(path.join(repo, 'test/stub-claude.mjs'), path.join(home, 'stub-claude.mjs'));
@@ -181,35 +179,13 @@ if (process.argv.includes('--print')) {
     emit({ type: 'result', subtype: 'success' });
   });
 } else {
-/*SESSIONSETUP*/await import('../stub-claude.mjs');
+await import('../stub-claude.mjs');
 // An idle crash: the test creates crash-<pid> to make this exact child exit 1
 // without a turn in flight, so the bridge sees no lost work to recover.
 setInterval(() => { if (fs.existsSync(path.join(process.env.HOME, 'crash-' + process.pid))) process.exit(1); }, 25);
 process.stdout.write('\\n? for shortcuts\\n');
 }\n`;
-    const sessionSetup = `
-fs.writeFileSync(path.join(process.env.HOME, process.argv[flag + 1] + '.env.json'), JSON.stringify({
-  roomId: process.env.BRIDGE_ROOM_ID, tokenFile: process.env.MATRON_RESTART_ENV_FILE,
-}));
-if (${backgroundChild} && !fs.existsSync(path.join(process.env.HOME, 'child-started'))) {
-  fs.writeFileSync(path.join(process.env.HOME, 'child-started'), process.argv[flag + 1]);
-  const { spawn } = await import('node:child_process');
-  spawn(process.execPath, ['-e', "const fs = require('node:fs'); const path = require('node:path'); setInterval(() => { if (fs.existsSync(path.join(process.env.HOME, 'child-release'))) process.exit(0); }, 25);"], {
-    env: { HOME: process.env.HOME, PATH: process.env.PATH }, stdio: 'ignore',
-  });
-}
-let endedBytes = fs.existsSync(process.env.TRANSCRIPT_PATH) ? fs.statSync(process.env.TRANSCRIPT_PATH).size : 0;
-fs.watchFile(process.env.TRANSCRIPT_PATH, { interval: 25 }, async stat => {
-  if (stat.size <= endedBytes) return;
-  endedBytes = stat.size;
-  const rows = fs.readFileSync(process.env.TRANSCRIPT_PATH, 'utf8').trim().split('\\n').map(JSON.parse);
-  if (rows.at(-1)?.type === 'result') await fetch('http://localhost:' + process.env.MATRON_BRIDGE_API_PORT + '/turn-end', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session_id: process.argv[flag + 1], transcript_path: process.env.TRANSCRIPT_PATH }),
-  });
-});
-`;
-    fs.writeFileSync(path.join(home, 'bin', 'claude'), shim.replace('/*SESSIONSETUP*/', planned ? sessionSetup : ''), { mode: 0o755 });
+    fs.writeFileSync(path.join(home, 'bin', 'claude'), shim, { mode: 0o755 });
     journal = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     // The bridge also asks the journal over HTTP (GET /me names the owner, and
     // user messages are held until it is known). ws answers every plain request
@@ -286,7 +262,7 @@ fs.watchFile(process.env.TRANSCRIPT_PATH, { interval: 25 }, async stat => {
     async function post(route, body = {}, headers = {}) {
       const response = await fetch(`http://127.0.0.1:${port}${route}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(planned ? 5000 : 1000),
+        body: JSON.stringify(body), signal: AbortSignal.timeout(1000),
       });
       if (!response.ok) throw new Error(`${route}: HTTP ${response.status}`);
       return response.json();
@@ -303,9 +279,6 @@ fs.watchFile(process.env.TRANSCRIPT_PATH, { interval: 25 }, async stat => {
     let session;
     return {
       ready: true, confined, home, checkout, port, frames, supervisor, post, sendText,
-      token(file = path.join(home, '.matron-bridge-restart.env')) {
-        return fs.readFileSync(file, 'utf8').split('\n')[0].split('=')[1];
-      },
       transcript(id) {
         const file = path.join(home, '.claude', 'projects', encodeProjectDir(workdir), `${id}.jsonl`);
         return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse) : [];
