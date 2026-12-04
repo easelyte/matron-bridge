@@ -229,7 +229,6 @@ import { createRpcRequestHandler } from './lib/journal-rpc.js';
 import { loadBridgePlugins } from './lib/bridge-plugins.js';
 import { createLocalMemories } from './lib/local-memories.js';
 import { buildActivity, buildLimits, buildDisk } from './lib/spawn-capacity.js';
-import { createCodexLimitsRefresher, BOX_STATUS_REPUBLISH_MS } from './lib/box-status.js';
 import { createAgentSpawnHandlers } from './lib/agent-spawn.js';
 import { createSelfRestartHandler } from './lib/self-restart.js';
 import { createSelfCompactHandler } from './lib/self-compact.js';
@@ -323,6 +322,7 @@ import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
 import { deepseekKeyEnv } from './lib/deepseek-provider.js';
+import { createCodexLimitsRefresher, BOX_STATUS_REPUBLISH_MS } from './lib/box-status.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
 
 const DEFAULT_BRIDGE_CLAUDE_MD_PATH = path.join(__dirname, 'BRIDGE_CLAUDE.md');
@@ -8813,7 +8813,7 @@ async function handleCommand(roomId, text, sendReply) {
         `/permissions — List session-allowed tools; /permissions revoke <name> (or all) removes a grant\n` +
         `/help — Show this help message\n\n` +
         `Each /start, /resume, and /workdir creates a new session.\n` +
-        `Room names show ${SERVER_LABEL} · <repo> · <topic>.\n\n` +
+        `Room names show the server (${SERVER_LABEL}) and first message summary.\n\n` +
         `While the agent is working:\n` +
         `  Messages are queued automatically\n` +
         `  Send "interrupt" to force interrupt\n` +
@@ -9896,7 +9896,7 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null } = 
       const dispatched = sendDelayedPromptAnswer(session, {
         response: ftResponse,
         text: freeText,
-        onDelivered: () => recordUserAnswer(session, freeText, { mirrorToJournal: false }),
+        onDelivered: () => recordUserAnswer(session, freeText),
         onError: (error) => reportPromptAnswerDeliveryFailure(session, error),
       });
       if (!dispatched) return null;
@@ -15035,15 +15035,6 @@ async function switchAgentSession(roomId, targetAgent, { sendReply }) {
   next.showWorking = existing.showWorking;
   next.showBashOutput = existing.showBashOutput;
   next.chatHistory = history;
-  // Carry queued messages + their notification tiles across the agent switch,
-  // mirroring recreateSession. killSession(existing) above set alive=false but
-  // leaves queuedMessages/queueNotifications intact (flushPendingSessionQueue
-  // no-ops on a dead session), so pending user input survives the switch
-  // instead of being silently orphaned. The journal convo id is stable across
-  // the switch (stableConvoId), so the queue-release registry entries already
-  // map to `next` by convo id + item id and need no carryForward.
-  next.queuedMessages = existing.queuedMessages;
-  next.queueNotifications = existing.queueNotifications;
   next.pinnedSummaryText = existing.pinnedSummaryText;
   next.pinnedSummaryEventId = existing.pinnedSummaryEventId;
   next.lastSummaryMsgCount = existing.lastSummaryMsgCount || 0;
@@ -16275,8 +16266,9 @@ async function main() {
   console.log(`Journal: connecting to ${JOURNAL_WS_URL}`);
   // Fixed-cadence host-CPU sampler. Owns the baseline so journalStatus's
   // many-per-tick reads never corrupt it; .unref()'d so it doesn't hold the
-  // process open. host_cpu appears once the first interval has a valid diff.
-  // Sample at the fast vitals cadence so a published CPU value is always fresh.
+  // process open. cpu_pct appears once the first interval has a valid diff.
+  // Gated on JOURNAL_ENABLED: the sampler exists only to feed status.vitals on
+  // journal frames, so there's nothing to sample for when journal mode is off.
   if (JOURNAL_ENABLED) startCpuSampler(HOST_VITALS_SAMPLE_MS, publishBoxVitals);
   // box_status heartbeat, Codex boxes only: it exists so the Codex quota lines
   // (account-scoped, no session to trigger them) do not go stale on an idle
