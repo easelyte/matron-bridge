@@ -342,7 +342,7 @@ describe('Codex outcome deploy-skew repair', () => {
     expect(() => journalReemitCodexOutcomes({ sessions, publisher })).not.toThrow();
     expect(repaired).toEqual([{
       convoId: CHILD_ID,
-      opts: { sessionState: 'done', sessionOutcome: 'completed' },
+      opts: { parentConvoId: 'parent-convo', sessionState: 'done', sessionOutcome: 'completed' },
     }]);
   });
 
@@ -394,7 +394,7 @@ describe('Codex outcome deploy-skew repair', () => {
     expect(() => journalReemitCodexOutcomes({ sessions, publisher })).not.toThrow();
     expect(repaired).toEqual([{
       convoId: CHILD_ID,
-      opts: { sessionState: 'done', sessionOutcome: 'completed' },
+      opts: { parentConvoId: 'parent-convo', sessionState: 'done', sessionOutcome: 'completed' },
     }]);
   });
 });
