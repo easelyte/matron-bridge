@@ -253,6 +253,43 @@ describe('secretKindsIn', () => {
     expect(secretKindsIn(text)).toEqual(expected);
   });
 
+  // The password_assignment matcher is stricter than its regex (which stays
+  // the superset); these are the values it must not count as secrets.
+  describe('password_assignment values', () => {
+    const kinds = (t) => secretKindsIn(t).filter((k) => k === 'password_assignment');
+    it.each([
+      'token:e.accessToken', 'const R=x;secret=getSecret(x)', 'token=self._token_cache',
+      'token = items[0]long', 'secret={value:abcdefgh}', 'token=a=>b.cdefgh', 'token=abcdefgh,next',
+      'token=abcdefgh;', 'token=$HOME_TOKEN', 'token=@decorated', 'token=&reference', 'token=*pointerx',
+      'token: e.token', 'secret=self._cache.value', 'secret=process.env.SOME_SECRET', 'token=$a.$b1',
+      'token: accessToken', 'token=undefined', 'token=null_value', 'secret=getSecretFromVault',
+      'token: string', 'password: string;',
+    ])('does not count %j', (text) => {
+      expect(kinds(text), text).toEqual([]);
+    });
+
+    it.each([
+      'password=hunter2hunter2', 'token=abc123def456ghi', 'secret: "getSecretFromVault"',
+      "token: 'e.accessToken'", 'password = "hasnospaces"', 'token=1234567890', 'passwd=Abcdef-ghij',
+      'token=e.token2.9bad', 'token=abc.123456789',
+    ])('counts %j', (text) => {
+      expect(kinds(text), text).toEqual(['password_assignment']);
+    });
+
+    it('still flags a real secret after a code match on the same line', () => {
+      expect(kinds('token:e.accessToken, password=hunter2hunter2')).toEqual(['password_assignment']);
+      expect(kinds('token=f(x);secret="realsecretvalue"')).toEqual(['password_assignment']);
+      expect(kinds('token:e.accessToken,password="realsecret1"')).toEqual(['password_assignment']);
+    });
+
+    it('stays linear on a long minified run of code assignments', () => {
+      const t = Date.now();
+      expect(kinds('token=a.b,'.repeat(1 << 17))).toEqual([]);
+      expect(kinds('token=f(x)'.repeat(1 << 17))).toEqual([]);
+      expect(Date.now() - t).toBeLessThan(5000);
+    });
+  });
+
   // A synchronous regex blocks the event loop, so a quadratic match would
   // hang rather than time out; keep the inputs big enough to notice.
   it('stays linear on long runs that defeat the plain regexes', () => {
