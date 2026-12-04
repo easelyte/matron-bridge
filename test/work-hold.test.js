@@ -114,7 +114,7 @@ describe('liveWorkChildren', () => {
     expect(liveWorkChildren(200, table).map((p) => p.pid).sort((a, b) => a - b)).toEqual([201, 202, 203, 204, 205, 206, 207, 300, 301, 302]);
   });
 
-  it('never counts the console host Windows gives a console program, but counts a conhost started as a job', () => {
+  it('never counts the console host Windows gives a console program, but counts a conhost started as a job, and anything running under a console host', () => {
     const win = [
       { pid: 10, ppid: 1, args: 'C:\\Program Files\\nodejs\\node.exe index.js' },
       { pid: 20, ppid: 10, args: 'C:\\Users\\u\\.local\\bin\\claude.exe --print --verbose' },
@@ -125,6 +125,8 @@ describe('liveWorkChildren', () => {
     ];
     expect(liveWorkChildren(20, win.slice(0, 4), SIGNATURES)).toEqual([]);
     expect(liveWorkChildren(20, win, SIGNATURES).map((p) => p.pid).sort((a, b) => a - b)).toEqual([23, 24]);
+    const underHost = [...win.slice(0, 3), { pid: 25, ppid: 21, args: 'C:\\Program Files\\nodejs\\node.exe server.js' }];
+    expect(liveWorkChildren(20, underHost, SIGNATURES).map((p) => p.pid)).toEqual([25]);
     expect(isConsoleHostProcess('"C:\\WINDOWS\\system32\\conhost.exe" 0x4')).toBe(true);
     expect(isConsoleHostProcess('conhost.exe --headless cmd.exe')).toBe(false);
     expect(isConsoleHostProcess(undefined)).toBe(false);
