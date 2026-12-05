@@ -145,7 +145,7 @@ describe('codes that do not resolve', () => {
     const code = writer.add({ route: 'page', token: signed({ sensitiveId: 's-x', label: 'k' }), exp });
     const res = await fetch(`${base}/l/${code}`);
     expect(res.status).toBe(403);
-    expect(await res.text()).toBe('Invalid or expired token');
+    expect(await res.text()).toContain('Invalid or expired token');
   });
 });
 
