@@ -1978,6 +1978,23 @@ describe('agent-chat room carve-out', () => {
     expect(deps.routeTextToSession).not.toHaveBeenCalled();
   });
 
+  it('drops every integration: frame, in a room or not, whatever its type and text', () => {
+    const deps = makeRoomDeps({ onCoordinatorEvent: vi.fn(), onMemoryEvent: vi.fn() });
+    const consumer = createJournalInputConsumer(deps);
+    for (const body of ['yes', 'approve', '!restart', 'build']) {
+      consumer(roomFrame({ sender: 'integration:CI', payload: { body } }));
+      consumer(baseFrame({ sender: 'integration:CI', payload: { body } }));
+      consumer(baseFrame({ convo_id: 'control', sender: 'integration:CI', payload: { body } }));
+    }
+    consumer(baseFrame({ sender: 'integration:CI', type: 'prompt_reply', payload: { choice: 'yes' } }));
+    consumer(baseFrame({ sender: 'integration:CI', type: 'coordinator', payload: { role: 'assigned' } }));
+    consumer(baseFrame({ sender: 'integration:CI', type: 'memory', payload: { action: 'saved' } }));
+    expect(deps.routeRoomFrame).not.toHaveBeenCalled();
+    expect(deps.routeTextToSession).not.toHaveBeenCalled();
+    expect(deps.onCoordinatorEvent).not.toHaveBeenCalled();
+    expect(deps.onMemoryEvent).not.toHaveBeenCalled();
+  });
+
   it('routes a USER frame in an active room to routeRoomFrame, not routeTextToSession', () => {
     const deps = makeRoomDeps();
     const consumer = createJournalInputConsumer(deps);
@@ -2377,9 +2394,6 @@ describe('index.js agent-chat room wiring (source inspection)', () => {
     // agentSpawnHandlers; onOpError tries the spawn side FIRST (its `true`
     // return means it consumed the ref) before falling through to invites.
     expect(args).toMatch(/onSpawnFrame: \(frame\) => agentSpawnHandlers\?\.onSpawnFrame\(frame\)/);
-    // warnRejectedConvoUpsert runs first and is observational only
-    // — it never consumes the ref, so the spawn-then-invites ordering
-    // below is unchanged.
     expect(args).toMatch(/onOpError: \(e\) => \{ warnRejectedConvoUpsert\(e\); if \(sessionControlHandlers\?\.onOpError\?\.\(e\)\) return; if \(agentSpawnHandlers\?\.onOpError\?\.\(e\)\) return; agentInvites\?\.onOpError\(e\); \}/);
   });
 });

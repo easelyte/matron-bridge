@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'fs';
+import os from 'os';
 import { join, basename } from 'path';
 import { fileURLToPath } from 'url';
 import { effectiveExtras } from '../lib/mcp-config.js';
@@ -27,6 +28,11 @@ import {
   boxVitals,
   boxVitalsDue,
   stopCpuSampler,
+  parseVmStat,
+  loadReading,
+  memoryReading,
+  coreCount,
+  MAC_MEMORY_FRESH_MS,
 } from '../lib/session-status.js';
 
 describe('sameModelFamily', () => {
@@ -521,6 +527,94 @@ describe('host vitals', () => {
     // the sampler must preserve the cached value, not overwrite with 0/100.
     sampleCpuOnce(VALID);
     expect(cpuPercent()).toBe(good);
+  });
+
+  it('loadReading gives the 1- and 5-minute load with the core count, and nothing on Windows', () => {
+    expect(loadReading('linux', [3.14159, 2.7, 1.2], 8)).toEqual({ load_1: 3.14, load_5: 2.7, cores: 8 });
+    expect(loadReading('darwin', [0, 0, 0], 10)).toEqual({ load_1: 0, load_5: 0, cores: 10 });
+    expect(loadReading('win32', [0, 0, 0], 8)).toBeNull();
+    expect(loadReading('linux', [1, 1, 1], null)).toBeNull();
+    expect(loadReading('linux', [NaN, 1, 1], 4)).toBeNull();
+    expect(loadReading('linux', [], 4)).toBeNull();
+    // Live path: a real reading on this box.
+    const live = loadReading();
+    if (process.platform !== 'win32') {
+      expect(live.cores).toBe(coreCount());
+      expect(live.load_1).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it('memoryReading gives free and total bytes that agree with ramPercent', () => {
+    const m = memoryReading();
+    expect(Number.isSafeInteger(m.free_bytes)).toBe(true);
+    expect(m.total_bytes).toBeGreaterThan(0);
+    expect(m.free_bytes).toBeLessThanOrEqual(m.total_bytes);
+    // Both read live memory, so allow a point of drift between the two calls.
+    const fromReading = Math.round(((m.total_bytes - m.free_bytes) / m.total_bytes) * 100);
+    expect(Math.abs(ramPercent() - fromReading)).toBeLessThanOrEqual(1);
+  });
+
+  it('memoryReading uses a fresh vm_stat reading on macOS and falls back to os.freemem() once it goes stale', () => {
+    const now = 1_800_000_000_000;
+    const total = memoryReading().total_bytes;
+    const mac = Math.floor(total / 3);
+    expect(memoryReading({ platform: 'darwin', now, macBytes: mac, macAt: now - 5000 })).toMatchObject({ free_bytes: mac, sampled_at_ms: now - 5000 });
+    expect(memoryReading({ platform: 'linux', now }).sampled_at_ms).toBe(now);
+    const stale = memoryReading({ platform: 'darwin', now, macBytes: mac, macAt: now - MAC_MEMORY_FRESH_MS - 1 }).free_bytes;
+    const none = memoryReading({ platform: 'darwin', now, macBytes: null, macAt: 0 }).free_bytes;
+    const linux = memoryReading({ platform: 'linux', now, macBytes: mac, macAt: now }).free_bytes;
+    // The fallbacks read os.freemem() live, so they are close to each other, not exactly equal.
+    for (const v of [stale, none, linux]) expect(Math.abs(v - none)).toBeLessThan(total / 50);
+  });
+
+  it('coreCount is the cores the OS lists (the same scope as the load average)', () => {
+    expect(coreCount()).toBe(os.cpus().length);
+  });
+
+  it('parseVmStat counts macOS memory as Activity Monitor does (app + wired + compressed is used)', () => {
+    const vmStat = [
+      'Mach Virtual Memory Statistics: (page size of 16384 bytes)',
+      'Pages free:                                5000.',
+      'Pages active:                            300000.',
+      'Pages inactive:                          290000.',
+      'Pages speculative:                         4000.',
+      'Pages throttled:                              0.',
+      'Pages wired down:                        150000.',
+      'Pages purgeable:                          10000.',
+      '"Translation faults":                 123456789.',
+      'File-backed pages:                       250000.',
+      'Anonymous pages:                         350000.',
+      'Pages occupied by compressor:             50000.',
+      '',
+    ].join('\n');
+    const total = 16 * 1024 ** 3; // 1,048,576 pages of 16 KiB
+    // used = (350000 - 10000 + 150000 + 50000) pages = 540000 pages
+    expect(parseVmStat(vmStat, total)).toBe(total - 540000 * 16384);
+    // Not vm_stat output, or missing a line we need: no reading (caller falls back).
+    expect(parseVmStat('hello', total)).toBeNull();
+    expect(parseVmStat(vmStat.replace(/Anonymous pages.*\n/, ''), total)).toBeNull();
+    expect(parseVmStat(vmStat, 0)).toBeNull();
+    // Never below zero or above the total.
+    expect(parseVmStat(vmStat.replace('350000.', '9999999.'), total)).toBe(0);
+  });
+
+  it('boxVitals adds load, cores and memory to the CPU and RAM percentages', () => {
+    stopCpuSampler();
+    expect(boxVitals()).toBeNull(); // no CPU reading yet: the journal would drop the block
+    sampleCpuOnce(BASE);
+    sampleCpuOnce(VALID);
+    const v = boxVitals();
+    expect(v.cpu_pct).toBe(50);
+    expect(Number.isInteger(v.ram_pct)).toBe(true);
+    expect(v.mem_total_bytes).toBeGreaterThan(0);
+    expect(v.mem_free_bytes).toBeLessThanOrEqual(v.mem_total_bytes);
+    if (process.platform === 'win32') expect('load_1' in v).toBe(false);
+    else {
+      expect(typeof v.load_1).toBe('number');
+      expect(typeof v.load_5).toBe('number');
+      expect(v.cores).toBe(coreCount());
+    }
+    stopCpuSampler();
   });
 
   it('startCpuSampler is idempotent and .unref()s its interval', () => {

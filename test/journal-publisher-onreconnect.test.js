@@ -93,11 +93,9 @@ describe('journal publisher onReconnect', () => {
       }
       const states = socket.sent.filter(frame => frame.convo_id === 'bob').map(frame => frame.session_state);
       expect(states).toEqual(['running']);
-      expect(states.at(-1)).toBe('running');
       expect(repaired).toBe(false);
     } finally {
       publisher.close();
     }
   });
-
 });

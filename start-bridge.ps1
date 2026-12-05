@@ -8,10 +8,11 @@
   the log and runs node on the absolute index.js path (restart.ps1 finds the
   process by that command line) through cmd.exe, which appends stdout and
   stderr to one log under %LOCALAPPDATA%\matron-bridge\logs\ (opened shared,
-  so `Get-Content -Wait` can follow it). It exits with node's exit code so
-  the task's restart-on-failure fires on a crash and stays quiet on a clean
-  exit, after ending any session trees the bridge left behind (they would
-  otherwise keep the task instance alive).
+  so `Get-Content -Wait` can follow it). It exits with node's exit code.
+  When it found node's pid, it first ends any session trees the bridge left
+  behind (they would otherwise keep the task instance alive). Under the scheduled task that code
+  isn't seen: conhost.exe --headless reports 0 whatever the script returned,
+  so the task's one-minute watchdog trigger is what restarts the bridge.
 
   index.js and viewer\start.js load .env themselves (dotenv), so no
   environment inlining is needed: edit .env, then .\restart.ps1 (the bridge
@@ -73,8 +74,8 @@ $proc.WaitForExit()
 $code = $proc.ExitCode
 
 # Session trees the bridge did not get to kill (a crash) stay in this task's
-# job and would keep the instance "Running", so restart-on-failure never
-# fires. End them here.
+# job and would keep the instance "Running", so the watchdog would never
+# relaunch it. End them here.
 if ($nodePid -gt 0) {
   Get-CimInstance Win32_Process -Filter "ParentProcessId = $nodePid" | ForEach-Object {
     $ErrorActionPreference = 'Continue'

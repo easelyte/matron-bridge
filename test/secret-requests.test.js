@@ -258,6 +258,28 @@ describe('createSecretRequests.create', () => {
     expect(body.links).toEqual([{ title: 'Enter secret', url: 'https://viewer.example/secret?token=t-sec-1' }]);
   });
 
+  it('gives people the short link and the apps the form\'s own address', async () => {
+    const h = makeHarness({
+      generateLink: () => ({ link: 'https://viewer.example/l/abc', appLink: 'https://viewer.example/secret?token=t-long' }),
+    });
+    const res = await h.store.create({ context: CONTEXT, label: 'AWS access key', roomId: '!room', convoId: 'convo-1' });
+    const body = h.items.calls.create[0];
+    expect(body.body).toContain('[Enter secret](https://viewer.example/l/abc)');
+    expect(body.body).not.toContain('t-long');
+    // The apps reach /secret itself, which a proxy can open on its own.
+    expect(body.links).toEqual([{ title: 'Enter secret', url: 'https://viewer.example/secret?token=t-long' }]);
+    expect(res.link).toBe('https://viewer.example/l/abc');
+    expect(h.chat[0].info.plain).toContain('https://viewer.example/l/abc');
+    expect(h.chat[0].info.plain).not.toContain('t-long');
+  });
+
+  it('files the browser link alone when the apps\' link would not fit', async () => {
+    const h = makeHarness({ generateLink: () => ({ link: 'https://viewer.example/l/abc', appLink: null }) });
+    await h.store.create({ context: CONTEXT, label: 'AWS access key', roomId: '!room', convoId: 'convo-1' });
+    expect(h.items.calls.create[0].body).toContain('https://viewer.example/l/abc');
+    expect(h.items.calls.create[0].links).toBeUndefined();
+  });
+
   it('files no link when the viewer is not configured', async () => {
     const h = makeHarness({ generateLink: () => null });
     await h.store.create({ context: CONTEXT, label: 'AWS access key', roomId: '!room', convoId: 'convo-1' });

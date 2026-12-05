@@ -527,7 +527,7 @@ server.tool(
 
 server.tool(
   'agent_boxes',
-  "List the user's agent boxes (machines) as spawn targets — including this one, marked \"this box\" — with recent folders, current activity, and account usage limits. Use this when the user asks to start a new session here or on another machine, or to find a box with spare capacity: prefer a box whose usage percentages are low and whose activity shows few or no recent sessions. Data may be minutes old. A box shown asleep is a valid target: the journal wakes it when you spawn on it or invite it, and the session or invite goes through a few minutes later once it is up. A box shown offline cannot be reached from here.",
+  "List the user's agent boxes (machines) as spawn targets — including this one, marked \"this box\" — with recent folders, current activity, account usage limits, disk, and CPU load and free memory. Use this when the user asks to start a new session here or on another machine, or to find a box with spare capacity: prefer a box whose usage percentages are low, whose activity shows few or no recent sessions, and whose load is below its core count with memory to spare; avoid one marked \"busier than its cores\". The load line has its own \"as of\" time. Data may be minutes old. A box shown asleep is a valid target: the journal wakes it when you spawn on it or invite it, and the session or invite goes through a few minutes later once it is up. A box shown offline cannot be reached from here.",
   {},
   async () => {
     try {

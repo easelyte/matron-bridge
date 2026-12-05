@@ -331,6 +331,20 @@ describe('POST /secret as JSON', () => {
     expect(JSON.parse(apiRequests[0].body).value).toBe(value);
   });
 
+  it('takes the post at the long link the apps hold, query string and all', async () => {
+    // The apps post back to the link in the item, /secret?token=…; the
+    // token in the body is the one that counts.
+    const token = secretToken({ secretId: 'sec-1', label: 'k' });
+    const res = await fetch(`http://127.0.0.1:${port}/secret?token=${encodeURIComponent(token)}`, {
+      method: 'POST',
+      headers: { ...JSON_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, value: DUMMY }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(apiRequests[0].url).toBe('/secret/sec-1/submit');
+  });
+
   it('tells the second device the secret was already submitted', async () => {
     apiResponse = { status: 404, body: { error: 'Secret request not found or already submitted' } };
     const res = await postJson({ token: secretToken({ secretId: 'sec-1', label: 'k' }), value: DUMMY });

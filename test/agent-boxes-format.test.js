@@ -205,4 +205,50 @@ describe('formatBox', () => {
       'sue (device 2) — offline'
     );
   });
+
+  describe('vitals line', () => {
+    const NOW = Date.UTC(2026, 11, 4, 14, 6, 0);
+    const AT = Date.UTC(2026, 11, 4, 14, 5, 0);
+    const base = { device_id: 9, name: 'box9', online: true, folders: [] };
+
+    it('renders load, cores and memory with the sample time and its age', () => {
+      const vitals = {
+        cpu_pct: 40, ram_pct: 74, sampled_at_ms: AT,
+        load_1: 3.14, load_5: 2.76, cores: 8,
+        mem_free_bytes: 4_509_715_660, mem_total_bytes: 17_179_869_184, // 4.2G of 16G
+      };
+      expect(formatBox({ ...base, vitals }, NOW)).toBe(
+        'box9 (device 9) — online\n'
+        + '  load: 3.1 / 8 cores (5 min: 2.8) · memory: 4.2G free of 16G (26% free) (as of 2026-12-04T14:05:00.000Z, 1 min ago)',
+      );
+    });
+
+    it('flags a box whose 1-minute load is above its core count', () => {
+      const vitals = { cpu_pct: 99, ram_pct: 50, sampled_at_ms: AT, load_1: 12.6, load_5: 9, cores: 4 };
+      expect(formatBox({ ...base, vitals }, NOW)).toContain('  load: 12.6 / 4 cores (5 min: 9) — busier than its cores · memory: 50% used');
+      // The flag follows the shown number: 12.04 shows as 12 on 12 cores, not flagged; 12.05 shows as 12.1, flagged.
+      expect(formatBox({ ...base, vitals: { ...vitals, load_1: 12.04, cores: 12 } }, NOW)).toContain('  load: 12 / 12 cores (5 min: 9) · ');
+      expect(formatBox({ ...base, vitals: { ...vitals, load_1: 12.06, cores: 12 } }, NOW)).toContain('  load: 12.1 / 12 cores (5 min: 9) — busier than its cores');
+    });
+
+    it('falls back to the CPU and RAM percentages an older bridge sends', () => {
+      const vitals = { cpu_pct: 37.4, ram_pct: 61.5, sampled_at_ms: NOW - 3 * 3600000 };
+      expect(formatBox({ ...base, vitals }, NOW)).toContain('  cpu: 37% busy · memory: 62% used (as of 2026-12-04T11:06:00.000Z, 3 h ago)');
+    });
+
+    it('sits after the disk line', () => {
+      const text = formatBox({ ...base, disk: { free_bytes: 10, total_bytes: 100 }, vitals: { cpu_pct: 1, ram_pct: 2, sampled_at_ms: NOW } }, NOW);
+      expect(text.split('\n').slice(1)).toEqual(['  disk: 10B free of 100B (10% free)', '  cpu: 1% busy · memory: 2% used (as of 2026-12-04T14:06:00.000Z, just now)']);
+    });
+
+    it('skips a malformed part (or the whole line), never the box', () => {
+      const badMem = { cpu_pct: 5, ram_pct: 900, sampled_at_ms: AT, load_1: 1, load_5: 1, cores: 2, mem_free_bytes: 200, mem_total_bytes: 100 };
+      expect(formatBox({ ...base, vitals: badMem }, NOW)).toBe('box9 (device 9) — online\n  load: 1 / 2 cores (5 min: 1) (as of 2026-12-04T14:05:00.000Z, 1 min ago)');
+      for (const vitals of ['busy', [1, 2], { cpu_pct: 'x', ram_pct: -1 }, { load_1: 1, load_5: 1, cores: 0 }]) {
+        expect(formatBox({ ...base, vitals }, NOW)).toBe('box9 (device 9) — online');
+      }
+      // A time past the Date range is left off rather than throwing the box into the degrade line.
+      expect(formatBox({ ...base, vitals: { cpu_pct: 1, ram_pct: 2, sampled_at_ms: 1e17 } }, NOW)).toBe('box9 (device 9) — online\n  cpu: 1% busy · memory: 2% used');
+    });
+  });
 });
