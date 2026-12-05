@@ -36,7 +36,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          # Full history: test/planned-restart.test.js reads the repo's root commit.
+          # Full history, so tests that inspect git history see it.
           fetch-depth: 0
 
       - name: Setup Node.js
