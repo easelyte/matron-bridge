@@ -570,3 +570,11 @@ describe('recordTitleEarned (what a /resume carries over)', () => {
     expect(recordTitleEarned(null)).toBe(false);
   });
 });
+
+describe('crash restart carries the fallback-title flag (index.js source inspection)', () => {
+  it('copies _fallbackTitleApplied next to the title hint in both restart blocks', () => {
+    const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    const carries = index.match(/restarted\._journalTitleHint = session\._journalTitleHint;\n\s*restarted\._fallbackTitleApplied = session\._fallbackTitleApplied;/g) || [];
+    expect(carries).toHaveLength(2);
+  });
+});

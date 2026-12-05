@@ -109,7 +109,8 @@ describe('box status wiring', () => {
     expect(refresh).toMatch(/if \(parsed\.ok && identityAfter !== identityBefore\) \{/);
     expect(refresh).toMatch(/usageLimitsCache\.identityKey = identityAfter;/);
     // The report names the login (with its org) and the Codex login its lines came from.
-    expect(fn).toMatch(/const identity = getAccountIdentity\(\);[\s\S]*?try \{ limits = buildLimits/);
+    // A re-login drops the old lines before this report reads them.
+    expect(fn).toMatch(/syncClaudeIdentity\(\);\n\s*const identity = getAccountIdentity\(\);[\s\S]*?try \{ limits = buildLimits/);
     expect(fn).toMatch(/account: \{ email: accountEmail, \.\.\.\(accountOrg \? \{ org_id: accountOrg \} : \{\}\) \}/);
     expect(fn).toMatch(/\.\.\.\(codexAccount \? \{ codex_account: codexAccount \} : \{\}\)/);
     expect(fn).toMatch(/const codexAccount = limits\?\.codex && codexLimits\.cache\.account/);

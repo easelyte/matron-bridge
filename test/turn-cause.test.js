@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { steerOriginFromCauses } from '../lib/claude-steer.js';
 import {
   CAUSE_KINDS, CAUSES_MAX, CAUSE_REF_MAX,
   cause, userMessageCause, itemCause, routineCause, spawnOutcomeCause, roomMessageCause, roomBatchCauses, carryOnCause, plainCause, spawnedCause,
@@ -13,7 +14,7 @@ afterEach(() => { vi.useRealTimers(); });
 describe('constants', () => {
   it('the shared vocabulary, in order', () => {
     expect(CAUSE_KINDS).toEqual(['user_message', 'item_reply', 'item_tap', 'routine', 'spawn_outcome',
-      'room_message', 'reminder', 'carry_on', 'alert', 'handoff', 'other']);
+      'room_message', 'reminder', 'carry_on', 'alert', 'handoff', 'other', 'integration']);
     expect(CAUSES_MAX).toBe(8);
     expect(CAUSE_REF_MAX).toBe(200);
   });
@@ -384,5 +385,27 @@ describe('joinHeldTurn', () => {
     const none = {};
     expect(joinHeldTurn(none, null)).toBe(false);
     expect(none.currentTurn).toBeUndefined();
+  });
+});
+
+describe('itemCause on an integration item', () => {
+  const SRC = { type: 'integration', slug: 'ci', display_name: 'CI' };
+  const at = Date.UTC(2026, 0, 2, 3, 4, 5);
+  it('a tap on a label an integration wrote is an integration cause, never item_tap', () => {
+    const c = itemCause({ num: 7, source: SRC, comment: { created_at: at, action: 'Approve', body: 'Approve' } });
+    expect(c.kind).toBe('integration');
+    expect(c.ref).toBe('item:7@2026-01-02T03:04:05.000Z');
+  });
+  it('a tap comment tagged with the integration fails closed even with no item tag', () => {
+    expect(itemCause({ num: 7, comment: { created_at: at, action: 'yes', source: SRC } }).kind).toBe('integration');
+  });
+  it('the user typing on an integration item is their reply', () => {
+    expect(itemCause({ num: 7, source: SRC, comment: { created_at: at, body: 'yes' } }).kind).toBe('item_reply');
+  });
+  it('an untagged tap is unchanged', () => {
+    expect(itemCause({ num: 7, comment: { created_at: at, action: 'Go' } }).kind).toBe('item_tap');
+  });
+  it('an integration cause never counts as the user steering', () => {
+    expect(steerOriginFromCauses([{ cause: [itemCause({ num: 7, source: SRC, comment: { created_at: at, action: 'yes' } })] }])).toBe(null);
   });
 });

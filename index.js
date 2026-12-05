@@ -257,8 +257,10 @@ import { createRoomReplyWaiters } from './lib/room-reply-waiters.js';
 import { createAgentChatHandlers, probeJoinedRoom, roomAgentLabel } from './lib/agent-chat.js';
 import { createJournalMediaRouter, chooseNarration } from './lib/journal-media.js';
 import { createItemTurnRouter } from './lib/items-turn.js';
+import { INTEGRATION_FEATURE, markerIntegrationSource } from './lib/integration-text.js';
 import { createItemAttachmentSaver } from './lib/item-attachments.js';
 import { createSecretRequests, isOwnSecretFileName, requestSecretForSession } from './lib/secret-requests.js';
+import { buildSecretLinks } from './lib/secret-links.js';
 import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, markBridgeOrigin, isBridgeOrigin, planQueueFlush } from './lib/queue-flush.js';
 import { queueFlushNotice } from './lib/queue-flush-notice.js';
 import {
@@ -1424,16 +1426,14 @@ function journalHandleTransferFrame(frame) {
   }
 }
 
-// Log journal upsert validation failures. The summary publisher
-// is supposed to make the journal's SUMMARY_MAX_CHARS unreachable; if a
-// convo_upsert is rejected anyway the server drops the WHOLE frame — title,
-// agent_kind and session_state with it — and the publisher's own logging is
-// warn-once-per-code-per-connection, so a recurring rejection goes silent after
-// the first. Warn here every time: this should never fire, so a repeat is
-// signal, not noise. Observational only — it never consumes the ref.
+// Log every rejected convo_upsert. The journal drops the whole frame (title,
+// summary, agent_kind and session_state with it), and the publisher's own
+// op_error logging warns once per code per connection, so a recurring
+// rejection goes silent after the first. This should never fire, so a repeat
+// is signal, not noise. Observational only: it never consumes the ref.
 function warnRejectedConvoUpsert(e) {
   if (e?.code !== 'bad_request' || e?.ref !== 'convo_upsert') return;
-  console.warn('[journal] convo_upsert REJECTED — frame dropped (title/summary/state lost)', {
+  console.warn('[journal] convo_upsert rejected, frame dropped (title/summary/state lost)', {
     detail: e.detail ?? null, roomId: e.roomId ?? null,
   });
 }
@@ -1459,6 +1459,7 @@ function publishBoxStatus(reason) {
   // Identity first: a re-login since the last read drops the old account's
   // Claude lines before they could be reported under the new login.
   try {
+    syncClaudeIdentity();
     const identity = getAccountIdentity();
     accountEmail = identity?.email || null;
     accountOrg = identity?.org_id || null;
@@ -1536,7 +1537,10 @@ const journalPublisher = createJournalPublisher({
   onPanic: (panic, { hello }) => (hello ? accountLock.onHello(panic) : accountLock.onFrame(panic)),
   // The box's lock, said on every hello: a hello without it reads as "not
   // locked". A box without approval keys sends nothing.
-  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport() }),
+  // features: this bridge frames integration text (lib/integration-text.js),
+  // so the journal may send it here. A journal that predates the field
+  // ignores it.
+  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE] }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
   onSettings: (settings, { hello }) => { if (hello) userSettings.onHello(settings); else userSettings.apply(settings); },
@@ -1673,10 +1677,9 @@ function generateSecretLink(secretId, label, roomId, { ttlMs = LINK_EXPIRY_MS, m
   if (context) payloadObj.context = context;
   if (convoId) payloadObj.convoId = convoId;
   if (multiline) payloadObj.multiline = true;
-  const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
-  const sig = createHmac('sha256', HMAC_SECRET).update(payload).digest('base64url');
-  return shortenLink(`${VIEWER_BASE_URL}/secret?token=${payload}.${sig}`);
+  return buildSecretLinks({ baseUrl: VIEWER_BASE_URL, hmacSecret: HMAC_SECRET, payload: payloadObj, shorten: shortenLink });
 }
+
 
 function generateSensitiveLink(sensitiveId, label, ttl, { download = false, oneTime = true } = {}) {
   if (!HMAC_SECRET || !VIEWER_BASE_URL) return null;
@@ -2583,19 +2586,22 @@ function startModelFallbackFromLimits() {
 // Logged-in Claude account for the status frame and box_status, read from
 // ~/.claude.json's oauthAccount (the same account every session on this
 // bridge runs as): {email, org_id?}. The file is re-parsed only when its
-// mtime or size changes (one stat per call), so a re-login is seen at the
+// mtime or size changes (one open and fstat per call), so a re-login is seen at the
 // next report instead of up to LIMITS_REFRESH_MS later. Read failures (file
 // missing mid-login, torn write) keep the previous value; a stale identity
 // beats a flickering one. `fresh` skips the stat shortcut.
 const accountIdentityCache = { identity: null, stamp: null };
 
 function getAccountIdentity({ fresh = false } = {}) {
-  const file = path.join(os.homedir(), '.claude.json');
+  // One descriptor for the stat and the read, so the stamp describes the
+  // bytes that were parsed.
   let fd;
   try {
-    // stat and read through one descriptor, so the stamp describes the
-    // bytes that are parsed.
-    fd = fs.openSync(file, 'r');
+    fd = fs.openSync(path.join(os.homedir(), '.claude.json'), 'r');
+  } catch {
+    return accountIdentityCache.identity;
+  }
+  try {
     const st = fs.fstatSync(fd);
     const stamp = `${st.mtimeMs}:${st.size}`;
     if (!fresh && stamp === accountIdentityCache.stamp) return accountIdentityCache.identity;
@@ -2605,7 +2611,7 @@ function getAccountIdentity({ fresh = false } = {}) {
   } catch (e) {
     debug(`Could not read account email from ~/.claude.json: ${e.message}`);
   } finally {
-    if (fd !== undefined) try { fs.closeSync(fd); } catch { /* ignore */ }
+    try { fs.closeSync(fd); } catch { /* already closed */ }
   }
   return accountIdentityCache.identity;
 }
@@ -3450,7 +3456,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
         // so its established flag carries as well.
         restarted._journalBuffer = session._journalBuffer;
         restarted._journalTitleHint = session._journalTitleHint;
-        restarted._fallbackTitleApplied = session._fallbackTitleApplied; // preserve fallback ownership so a repo upgrade survives restart
+        restarted._fallbackTitleApplied = session._fallbackTitleApplied;
         restarted._journalState = session._journalState;
         restarted._journalConvoEstablished = session._journalConvoEstablished;
         sessions.set(roomId, restarted);
@@ -4381,7 +4387,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
         // Carry journal-mirror state (see the matching print-mode block).
         restarted._journalBuffer = session._journalBuffer;
         restarted._journalTitleHint = session._journalTitleHint;
-        restarted._fallbackTitleApplied = session._fallbackTitleApplied; // preserve fallback ownership so a repo upgrade survives restart
+        restarted._fallbackTitleApplied = session._fallbackTitleApplied;
         restarted._journalState = session._journalState;
         restarted._journalConvoEstablished = session._journalConvoEstablished;
         sessions.set(roomId, restarted);
@@ -10303,20 +10309,26 @@ function journalOnItem(session, item, ctx) {
   // user back in the loop, so it refreshes the self-restart budget.
   session._agentRestartCount = 0;
   rearmPreReapHandoff(session);
+  // An item carrying integration text (a script, a CI job, a monitor) is
+  // never one of the bridge's own cards, so none of the shortcuts below may
+  // act on it: a "build", an "Allow once" or a setup approval written or
+  // tapped on such an item approves nothing. It goes to the agent as a
+  // framed turn (lib/items-turn.js).
+  const integrationText = !!markerIntegrationSource(item?.payload);
   // `build` typed on the plan's own tracker item is the same answer as
   // `build` in the conversation (lib/plan-approval-items.js): approve the
   // plan through the one shared path instead of handing the agent a
   // "📌 alice replied: build" turn it cannot act on. Same pending-plan gate
   // dispatchPlanBuild applies, so a stale item can never trigger a build.
-  if (planItems.consumedReply(item?.payload)) return; // a replay of a build already acted on
+  if (!integrationText && planItems.consumedReply(item?.payload)) return; // a replay of a build already acted on
   // A tap on an "Allow once" ask (foreign_action_request): the answer is the
   // bridge's to apply — one call, once, in a turn that stays restricted —
   // never an ordinary 📌 turn that would hand the agent an unrestricted turn
   // in the middle of another person's conversation.
-  if (foreignSessions.onItemReply(session, item?.payload)) return;
+  if (!integrationText && foreignSessions.onItemReply(session, item?.payload)) return;
   // A tap on the approval card of a worktree's setup script: the bridge's
   // to apply, never a turn for the agent.
-  if (worktreeSetup.isCardReply(item?.payload)) {
+  if (!integrationText && worktreeSetup.isCardReply(item?.payload)) {
     worktreeSetup.onCardReply(item.payload).then((out) => {
       if (!out) return;
       Promise.resolve(itemsClient.close(item.payload.item_id, out.close)).catch(() => {});
@@ -10327,7 +10339,7 @@ function journalOnItem(session, item, ctx) {
     return;
   }
   const hasPendingPlan = !!(session.pendingPlan || session.pendingPlanDenialId);
-  if (hasPendingPlan && planItems.isBuildReply(session, item?.payload)) {
+  if (!integrationText && hasPendingPlan && planItems.isBuildReply(session, item?.payload)) {
     const cmdCtx = journalSessionCommandCtx(session);
     // The build reply itself is what the approval's turn is for, exactly as
     // for any other reply on an item (lib/items-turn.js).

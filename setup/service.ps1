@@ -81,16 +81,15 @@ Write-Host ''
 
 $logon = New-ScheduledTaskTrigger -AtLogOn -User $user
 # Watchdog: with MultipleInstances=IgnoreNew this is a no-op while the bridge
-# runs and relaunches it within a minute otherwise. It is the restart path:
-# the action runs under conhost.exe --headless (below), which reports exit
-# code 0 whatever the script returned, so RestartCount (restart on failure)
-# never fires. `restart.ps1 -StopOnly` disables the task, which also silences
-# the watchdog.
+# runs and relaunches it within a minute otherwise. It is the only restart
+# path: the action runs under conhost.exe --headless (below), which reports
+# exit code 0 whatever the script returned, so a restart-on-failure setting
+# would never fire and none is set. `restart.ps1 -StopOnly` disables the task,
+# which also silences the watchdog.
 $watchdog = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Days 3650)
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet `
   -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
-  -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1) `
   -MultipleInstances IgnoreNew `
   -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DontStopOnIdleEnd -StartWhenAvailable
 

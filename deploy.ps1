@@ -6,7 +6,7 @@
   The counterpart of deploy.sh: pull -> sync deps -> PREFLIGHT (prove the new
   code boots while the OLD process is still serving) -> restart. A broken
   deploy leaves the running bridge untouched instead of crash-looping under
-  the Scheduled Task's restart-on-failure.
+  the Scheduled Task's one-minute watchdog.
 
   restart.ps1 stays the dumb "just bounce the current code" path; it never
   touches deps.
