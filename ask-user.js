@@ -1608,8 +1608,11 @@ server.tool(
 
 server.tool(
   'mission_join',
-  "Join a mission by number and make it this conversation's current mission — milestones and new items go there by default. Use it when you move on to other work (mission_create the new mission first if it does not exist yet), or to pick up work handed over from another session. The missions this conversation was already on stay linked; mission_leave ends one.",
-  { num: z.number().int().min(1).describe('The mission number, e.g. 61') },
+  "Join a mission by number and make it this conversation's current mission — milestones and new items go there by default. Use it when you move on to other work (mission_create the new mission first if it does not exist yet), or to pick up work handed over from another session. The missions this conversation was already on stay linked; mission_leave ends one. When other sessions work on the same mission, pass `role` (e.g. \"hub\", \"Track D\") so this chat is named \"[xx] <mission name> · <role>\" and can be told apart from theirs; calling it again on your current mission with a new role just renames the chat. The role belongs to this mission only and survives automatic re-titling.",
+  {
+    num: z.number().int().min(1).describe('The mission number, e.g. 61'),
+    role: z.string().max(200).optional().describe("This session's role on the mission, shown after the mission name in the chat's name (≤30 chars, e.g. \"Track D\"); '' clears it; omit to leave it as it is"),
+  },
   async (args) => callMissions('join', args, formatJoinAck),
 );
 
