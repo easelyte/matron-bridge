@@ -7401,14 +7401,37 @@ function steerableBatchText(queued) {
 // Claude turn right now: the flag is on, every entry is the user's own text
 // (judged by the causes it carries, lib/claude-steer.js), and canSteerClaude
 // agrees about the session's state.
-function claudeSteerEligible(session, queued) {
+function claudeSteerEligible(session, queued, { logRefusal = false } = {}) {
   if (!CLAUDE_STEER_ENABLED || session?.agent !== AGENT_CLAUDE || !session.busy) return false;
+  // One line per refused attempt (callers pass logRefusal only for a user
+  // message arriving mid-turn). Never the message text.
+  const refuse = (reason, extra = '') => {
+    if (logRefusal) console.log(`[steer] not steered, room ${session.roomId}: ${reason}${extra}`);
+    return false;
+  };
   const text = steerableBatchText(queued);
-  if (text === null) return false;
-  return canSteerClaude(session, {
-    enabled: CLAUDE_STEER_ENABLED, origin: steerOriginFromCauses(queued), text,
+  if (text === null) return refuse('not-steerable-text');
+  const origin = steerOriginFromCauses(queued);
+  const verdict = canSteerClaude(session, {
+    enabled: CLAUDE_STEER_ENABLED, origin, text,
     inputHeld: effortFlowHoldsInput(session), batch: queued,
-  }).ok;
+  });
+  if (verdict.ok) return true;
+  if (!logRefusal) return false;
+  let extra = '';
+  if (verdict.reason === 'queue-not-empty') {
+    const kinds = (session.queuedMessages?.[0]?.cause || []).map((c) => c?.kind).filter(Boolean);
+    extra = ` (queue length ${session.queuedMessages?.length ?? 0}, first entry causes [${kinds.join(',')}])`;
+  } else if (verdict.reason === 'awaiting-answer') {
+    const flags = [
+      session.waitingForAnswer && 'waitingForAnswer',
+      session.pendingQuestions?.length && 'pendingQuestions',
+      session.pendingPlan && 'pendingPlan',
+      session.pendingPlanDenialId && 'pendingPlanDenialId',
+    ].filter(Boolean);
+    extra = ` (${flags.join(',')})`;
+  }
+  return refuse(verdict.reason === 'not-user-text' ? 'not-user-cause' : verdict.reason, extra);
 }
 
 // A message that queued only because the turn was not open yet (a session
@@ -7443,9 +7466,10 @@ function steerQueuedIntoOpenTurn(session) {
 // means nothing was sent and nothing is left behind, so the caller queues it
 // the usual way (flushQueue puts a refused batch back, which is undone here).
 function trySteerEntry(session, entry) {
-  if (!claudeSteerEligible(session, [entry])) return false;
+  if (!claudeSteerEligible(session, [entry], { logRefusal: true })) return false;
   const sent = flushQueue(session, [entry], { convoId: journalConvoIdFor(session), entries: [] });
   if (sent === true) return true;
+  console.log(`[steer] not steered, room ${session.roomId}: flush-refused`);
   if (Array.isArray(session.queuedMessages)) {
     session.queuedMessages = session.queuedMessages.filter(e => e !== entry);
     if (!session.queuedMessages.length) session.queuedMessages = null;
