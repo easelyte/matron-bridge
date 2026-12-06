@@ -1890,7 +1890,13 @@ function findPersistedAgentSession(agent, sessionId) {
 
 // --- Session Manager ---
 
-const sessions = new Map(); // roomId -> session
+// A session that starts and stops between two heartbeat ticks is never seen by
+// the sampler (heartbeatClaudeLimits), so both ends stamp lastLiveSessionAt.
+class SessionMap extends Map {
+  set(key, value) { lastLiveSessionAt = Date.now(); return super.set(key, value); }
+  delete(key) { if (this.has(key)) lastLiveSessionAt = Date.now(); return super.delete(key); }
+}
+const sessions = new SessionMap(); // roomId -> session
 
 // Persistent, crash-safe write-ahead outbox for queued_release resolutions
 // (loop #536). Constructed here so it loads + relabels any inherited on-disk
@@ -2364,7 +2370,7 @@ const codexAccountReader = createCodexAccountReader();
 // only where Codex can run. A failed read keeps the previous lines
 // (lib/box-status.js).
 const codexLimits = createCodexLimitsRefresher({
-  read: () => codexAccountReader.read(DEFAULT_WORKDIR),
+  read: ({ force } = {}) => codexAccountReader.read(DEFAULT_WORKDIR, { force }),
   available: () => detectCodexBinary(),
   refreshMs: LIMITS_REFRESH_MS,
   onFresh: () => publishBoxStatus('codex limits refresh'),
@@ -2486,12 +2492,13 @@ function heartbeatClaudeLimits(now = Date.now()) {
 
 // Before the last report a stopping box sends: a reading older than the
 // refresh floor is re-read (Claude and Codex in parallel), waiting at most
-// SHUTDOWN_LIMITS_WAIT_MS. Skipped for a self-restart onto new code — the
-// box is not going to sleep — and when nothing is cached that could be
-// refreshed. Never throws.
+// SHUTDOWN_LIMITS_WAIT_MS (8 s at most). Skipped on a restart — a
+// self-restart onto new code or restart.ps1's POST /shutdown: the box is not
+// going to sleep (shutdownLimitsWaitMs gives 0 for both) — and when nothing
+// is cached that could be refreshed. Never throws.
 async function refreshLimitsBeforeShutdown(signal) {
-  if (!JOURNAL_ENABLED || signal === 'code-update') return;
-  const waitMs = shutdownLimitsWaitMs();
+  if (!JOURNAL_ENABLED) return;
+  const waitMs = shutdownLimitsWaitMs(process.env, signal);
   if (waitMs <= 0) return;
   const now = Date.now();
   const pending = [];
@@ -16234,9 +16241,9 @@ async function main() {
   // stale on an idle box. Codex lines refresh on their own throttle where
   // Codex runs; Claude lines per claudeLimitsHeartbeatDue (only while a
   // session is live, or just before a weekly reset on a box used in the
-  // last hour — an idle box never boots a claude process here). Both re-publish on their own
-  // when new lines land; the publish below carries whatever is cached so the
-  // heartbeat itself stays cheap. publishBoxStatus is a no-op while
+  // last hour — an idle box never boots a claude process here). Both
+  // re-publish on their own when new lines land; the publish below carries
+  // whatever is cached so the heartbeat itself stays cheap. publishBoxStatus is a no-op while
   // disconnected (sendRoomOp refuses), so this only reports while connected.
   _boxStatusRepublishHandle = setInterval(() => {
     if (codexSpawnable()) refreshCodexLimits();

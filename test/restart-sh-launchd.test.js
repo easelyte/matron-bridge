@@ -62,7 +62,7 @@ describe.skipIf(process.platform === 'win32')('restart.sh on a launchd install',
     stub('pkill', 'exit 1');
     stub('pgrep', 'exit 1');
     stub('lsof', 'exit 1');
-    stub('sleep', 'exit 0');
+    stub('sleep', 'exit 0'); // records each call in CALLS
     // launchd knows the services listed in FAKE_LAUNCHD_SERVICES.
     stub('launchctl', [
       'case "$1" in',
@@ -144,5 +144,36 @@ describe.skipIf(process.platform === 'win32')('restart.sh on a launchd install',
     }
     expect(readLog()).toContain(started);
     expect(res.status).toBe(0);
+  });
+
+  // The bridge waits for a slow limits read before it frees the port on
+  // SIGTERM, so restart.sh polls for the port rather than sleeping once.
+  function holdPort(freeAfter) {
+    // Pid that cannot exist, so the script's `kill` is a harmless no-op.
+    stub('lsof', [
+      'n=$(cat "$CALLS.lsof" 2>/dev/null || echo 0)',
+      'echo $((n + 1)) > "$CALLS.lsof"',
+      `[ "$n" -lt ${freeAfter} ] && { echo 2147483646; exit 0; }`,
+      'exit 1',
+    ].join('\n'));
+  }
+
+  it('waits for a slow shutdown to free the port, then starts the bridge', () => {
+    holdPort(12);
+    const res = run({ services: '' });
+
+    expect(res.stdout).not.toContain('still in use');
+    expect(res.log.filter((l) => l.startsWith('sleep 0.5')).length).toBeGreaterThan(5);
+    expect(res.status).toBe(0);
+  });
+
+  it('gives up with an error when the port never frees', () => {
+    holdPort(1000);
+    const res = run({ services: '' });
+
+    expect(res.stdout).toContain('Port 9802 still in use after cleanup');
+    expect(res.log.filter((l) => l.startsWith('sleep 0.5'))).toHaveLength(30);
+    expect(res.log.filter((l) => l.startsWith('bridge-started'))).toEqual([]);
+    expect(res.status).toBe(1);
   });
 });

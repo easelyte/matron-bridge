@@ -108,6 +108,24 @@ describe('Codex account metadata', () => {
     expect(query).toHaveBeenCalledTimes(3);
   });
 
+  it('a forced read waits for an unforced read in flight, then reads again', async () => {
+    const releases = [];
+    const query = vi.fn(() => new Promise(resolve => releases.push(resolve)));
+    const reader = createCodexAccountReader({ query });
+    const unforced = reader.read('/repo');
+    const forced = reader.read('/repo', { force: true });
+    expect(query).toHaveBeenCalledTimes(1);
+    releases[0]({ limits: ['old'] });
+    await unforced;
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2));
+    // A second forced caller shares the forced read already in flight.
+    const forcedToo = reader.read('/repo', { force: true });
+    expect(query).toHaveBeenCalledTimes(2);
+    releases[1]({ limits: ['new'] });
+    expect((await forced).limits).toEqual(['new']);
+    expect((await forcedToo).limits).toEqual(['new']);
+  });
+
   it('reads the Codex login with the limits, copying only id, email and plan', async () => {
     const request = vi.fn(async (method) => {
       if (method === 'model/list') return { data: [], nextCursor: null };
