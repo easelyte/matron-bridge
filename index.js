@@ -320,7 +320,7 @@ import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
 import { deepseekKeyEnv } from './lib/deepseek-provider.js';
 import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
-import { parseClaudeModelUsage, codexModelUsage } from './lib/usage-tokens.js';
+import { noteAssistantUsage, takeTurnUsage, codexModelUsage } from './lib/usage-tokens.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
 
 const DEFAULT_BRIDGE_CLAUDE_MD_PATH = path.join(__dirname, 'BRIDGE_CLAUDE.md');
@@ -5533,6 +5533,10 @@ function handleClaudeEvent(session, event) {
       // limits cache at the moment of the stall (the meter that just
       // filled); published at once so the roster shows the stall without
       // waiting for a turn end that may not come.
+      // Per-turn token use by model, from each API message's own usage. The
+      // result event's modelUsage is cumulative for the whole session (even
+      // across resumes), so it can't be sent as one turn's use.
+      noteAssistantUsage(session, event);
       const stall = stallFromAssistantEvent(event);
       const assistantCtxTokens = contextTokensFromAssistantEvent(event);
       if (stall) {
@@ -5900,7 +5904,7 @@ function handleClaudeEvent(session, event) {
     }
 
     case 'result': {
-      const models = (event.modelUsage || event.model_usage) ? parseClaudeModelUsage(event) : [];
+      const models = takeTurnUsage(session) || [];
       if (models.length) journalPublisher.publishUsageTokens({
         convo_id: journalConvoIdFor(session), agent: 'claude',
         turn_id: event.uuid || randomUUID(), ts: Date.now(), models,

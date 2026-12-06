@@ -78,3 +78,9 @@ describe('stream limits', () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+it('writes a stream reset in the same text /usage prints', async () => {
+  const { usageStyleReset } = await import('../lib/usage-limits.js');
+  expect(usageStyleReset(new Date('2026-12-12T09:00:00Z'), 'America/New_York')).toBe('Dec 12, 4am (America/New_York)');
+  expect(usageStyleReset(new Date('2026-12-12T09:30:00Z'), 'America/New_York')).toBe('Dec 12, 4:30am (America/New_York)');
+});
