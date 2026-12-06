@@ -49,7 +49,7 @@ describe('box status wiring', () => {
 
   it('feeds Codex lines from the account reader, only where Codex runs, on the Claude throttle', () => {
     const block = index.slice(index.indexOf('const codexLimits = createCodexLimitsRefresher('), index.indexOf('const codexLimits = createCodexLimitsRefresher(') + 700);
-    expect(block).toMatch(/read: \(\) => codexAccountReader\.read\(DEFAULT_WORKDIR\)/);
+    expect(block).toMatch(/read: \(\{ force \} = \{\}\) => codexAccountReader\.read\(DEFAULT_WORKDIR, \{ force \}\)/);
     expect(block).toMatch(/available: \(\) => detectCodexBinary\(\)/);
     expect(block).toMatch(/refreshMs: LIMITS_REFRESH_MS/);
     expect(block).toMatch(/onFresh: \(\) => publishBoxStatus\('codex limits refresh'\)/);
@@ -66,26 +66,32 @@ describe('box status wiring', () => {
 
   it('re-publishes on an unref\'d 5-minute heartbeat on every box, refreshing Codex where it runs and Claude on its schedule', () => {
     expect(index).toMatch(/_boxStatusRepublishHandle = setInterval\(\(\) => \{\n\s*if \(codexSpawnable\(\)\) refreshCodexLimits\(\);\n\s*heartbeatClaudeLimits\(\);\n\s*publishBoxStatus\('heartbeat'\);\n\s*\}, BOX_STATUS_REPUBLISH_MS\);\n\s*if \(typeof _boxStatusRepublishHandle\.unref === 'function'\) _boxStatusRepublishHandle\.unref\(\);/);
+    // Session start/stop stamp lastLiveSessionAt too, so a session shorter than a tick still counts.
+    expect(index).toMatch(/class SessionMap extends Map \{[\s\S]*?set\(key, value\) \{ lastLiveSessionAt = Date\.now\(\);[\s\S]*?delete\(key\) \{ if \(this\.has\(key\)\) lastLiveSessionAt = Date\.now\(\);/);
+    expect(index).toMatch(/const sessions = new SessionMap\(\);/);
+    expect(index).toMatch(/read: \(\{ force \} = \{\}\) => codexAccountReader\.read\(DEFAULT_WORKDIR, \{ force \}\),/);
     const hb = index.slice(index.indexOf('function heartbeatClaudeLimits('), index.indexOf('function heartbeatClaudeLimits(') + 700);
     expect(hb).toMatch(/if \(!JOURNAL_ENABLED\) return null;/);
     expect(hb).toMatch(/syncClaudeIdentity\(\);/);
     expect(hb).toMatch(/if \(live > 0\) lastLiveSessionAt = now;/);
     expect(hb).toMatch(/claudeLimitsHeartbeatDue\(\{\n?\s*cache: usageLimitsCache, now, liveSessions: live, lastActiveAt: lastLiveSessionAt, refreshMs: LIMITS_REFRESH_MS,/);
-    expect(index).not.toMatch(/LIMITS_IDLE_REFRESH_MS/);
     expect(hb).toMatch(/return refreshUsageLimits\(DEFAULT_WORKDIR, \{ force: true \}\);/);
     const shutdownStart = index.indexOf('async function gracefulShutdown(');
     const shutdown = index.slice(shutdownStart, index.indexOf('\n}\n', shutdownStart) + 2);
     expect(shutdown).toMatch(/clearInterval\(_boxStatusRepublishHandle\)/);
   });
 
-  it('re-reads stale limits (bounded) before the shutdown report, except on a self-restart', () => {
+  it('re-reads stale limits (bounded) before the shutdown report, except on a restart', () => {
     const shutdownStart = index.indexOf('async function gracefulShutdown(');
     const shutdown = index.slice(shutdownStart, index.indexOf('\n}\n', shutdownStart) + 2);
     expect(shutdown).toMatch(/await refreshLimitsBeforeShutdown\(signal\);\n\s*publishBoxStatus\('shutdown'\);/);
     const fnStart = index.indexOf('async function refreshLimitsBeforeShutdown(');
     const fn = index.slice(fnStart, index.indexOf('\n}\n', fnStart) + 2);
-    expect(fn).toMatch(/signal === 'code-update'/);
-    expect(fn).toMatch(/shutdownLimitsWaitMs\(\)/);
+    // The signal decides the wait: 0 on a restart (box-status.test.js).
+    // ...so the restart paths must keep passing the names it knows.
+    expect(index).toContain("void gracefulShutdown('http');");
+    expect(index).toContain("void gracefulShutdown('code-update', { exitCode: CODE_UPDATE_EXIT_CODE });");
+    expect(fn).toMatch(/const waitMs = shutdownLimitsWaitMs\(process\.env, signal\);\n\s*if \(waitMs <= 0\) return;/);
     expect(fn).toMatch(/now - usageLimitsCache\.fetchedAt >= LIMITS_REFRESH_MS/);
     expect(fn).toMatch(/refreshUsageLimits\(DEFAULT_WORKDIR, \{ force: true \}\)/);
     expect(fn).toMatch(/codexLimits\.refresh\(\{ force: true \}\)/);

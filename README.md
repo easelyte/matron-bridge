@@ -401,7 +401,7 @@ that POST instead of restarting at once.
 | `SECRET_READ_RATE_LIMIT` | Viewer requests per minute for opening a secret request (the form, or the apps' JSON) | `60` |
 | `MATRON_REDACT_OVERSIZE_POLICY` | What the Codex output redactor does with text too large to scan: `truncate`, `drop` or `skip` | `truncate` |
 | `LIMITS_REFRESH_MS` | Shortest gap between two refreshes of the account usage meters | `300000` (5 minutes) |
-| `SHUTDOWN_LIMITS_WAIT_MS` | How long a stopping bridge waits for a fresh usage reading before its last report, when the cached one is older than `LIMITS_REFRESH_MS`; a read still running then is killed. `0` sends the cached reading. Not used on a self-restart onto new code. At most `60000`. | `20000` |
+| `SHUTDOWN_LIMITS_WAIT_MS` | How long a stopping bridge waits for a fresh usage reading before its last report, when the cached one is older than `LIMITS_REFRESH_MS`; a read still running then is killed. `0` sends the cached reading. Not used on a restart (a self-restart onto new code, or `restart.ps1` on Windows). At most `8000`, inside the service managers' stop timeouts. | `8000` |
 | `HOST_VITALS_SAMPLE_MS` | How often the box's CPU, memory and disk are sampled (at least 5 s) | `10000` |
 | `HOST_VITALS_DELTA_PCT` | Change, in percentage points, that sends a new host-vitals report straight away | `8` |
 | `HOST_VITALS_HEARTBEAT_MS` | Longest gap between two host-vitals reports (at least 5 s) | `45000` |

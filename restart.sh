@@ -104,7 +104,16 @@ pgrep -f '(node|matron-bridge) index\.js' | while read pid; do
   fi
 done
 
-sleep 2
+# The bridge may take several seconds to exit: on SIGTERM it waits (up to ~8 s)
+# for a stale Codex limits read and flushes the journal before it frees the
+# port. Poll for the port instead of a fixed sleep: a quick shutdown restarts at
+# once, a slow one gets up to PORT_WAIT_TRIES * 0.5 s before we give up.
+PORT_WAIT_TRIES=30
+tries=0
+while lsof -ti :$PORT >/dev/null 2>&1 && [ "$tries" -lt "$PORT_WAIT_TRIES" ]; do
+  sleep 0.5
+  tries=$((tries + 1))
+done
 
 # Verify port is free
 if lsof -ti :$PORT >/dev/null 2>&1; then
