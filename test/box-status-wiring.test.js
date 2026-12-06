@@ -36,7 +36,7 @@ describe('box status wiring', () => {
     const reconnect = index.slice(index.indexOf('function handleJournalReconnect()'), index.indexOf('function publishBoxStatus('));
     expect(reconnect).toMatch(/journalOnReconnect\(\);\n[\s\S]*?publishBoxStatus\('reconnect'\);/);
     const refresh = index.slice(index.indexOf('function refreshUsageLimits('), index.indexOf('function refreshUsageLimits(') + 2400);
-    expect(refresh).toMatch(/if \(parsed\.ok\) \{\n\s*usageLimitsCache\.lines = parsed\.lines;[\s\S]*?publishBoxStatus\('limits refresh'\);/);
+    expect(refresh).toMatch(/if \(parsed\.ok\) \{\n\s*usageLimitsCache\.lines = mergeUsageReading\(usageLimitsCache, parsed\.lines, startedAt\);[\s\S]*?publishBoxStatus\('limits refresh'\);/);
     const shutdownStart = index.indexOf('async function gracefulShutdown(');
     const shutdown = index.slice(shutdownStart, index.indexOf('\n}\n', shutdownStart) + 2);
     // Before the sessions are killed, so `activity` still describes what ran.
@@ -56,12 +56,12 @@ describe('box status wiring', () => {
     // Claude cache: throttle on attemptedAt, as_of (fetchedAt) only on success.
     const claudeRefresh = index.slice(index.indexOf('function refreshUsageLimits('), index.indexOf('function refreshUsageLimits(') + 2400);
     expect(claudeRefresh).toMatch(/Date\.now\(\) - usageLimitsCache\.attemptedAt < LIMITS_REFRESH_MS/);
-    expect(claudeRefresh).toMatch(/if \(parsed\.ok\) \{\n\s*usageLimitsCache\.lines = parsed\.lines;\n\s*usageLimitsCache\.fetchedAt = usageLimitsCache\.attemptedAt;/);
+    expect(claudeRefresh).toMatch(/if \(parsed\.ok\) \{\n\s*usageLimitsCache\.lines = mergeUsageReading\(usageLimitsCache, parsed\.lines, startedAt\);\n\s*usageLimitsCache\.fetchedAt = usageLimitsCache\.attemptedAt;/);
     expect(claudeRefresh.match(/usageLimitsCache\.fetchedAt =/g)).toHaveLength(1);
     const refresh = index.slice(index.indexOf('function refreshUsageLimits('), index.indexOf('function refreshUsageLimits(') + 600);
     expect(refresh).toMatch(/if \(!JOURNAL_ENABLED\) return null;[\s\S]*?refreshCodexLimits\(\);/);
     // The recent_folders reply carries the same merged limits as box_status.
-    expect(index).toMatch(/getLimits: \(\) => \{ refreshUsageLimits\(DEFAULT_WORKDIR\); return buildLimits\(usageLimitsCache, codexLimits\.cache\); \}/);
+    expect(index).toMatch(/getLimits: \(\) => \{ heartbeatClaudeLimits\(\); return buildLimits\(usageLimitsCache, codexLimits\.cache\); \}/);
   });
 
   it('re-publishes on an unref\'d 5-minute heartbeat on every box, refreshing Codex where it runs and Claude on its schedule', () => {
@@ -92,7 +92,7 @@ describe('box status wiring', () => {
     expect(index).toContain("void gracefulShutdown('http');");
     expect(index).toContain("void gracefulShutdown('code-update', { exitCode: CODE_UPDATE_EXIT_CODE });");
     expect(fn).toMatch(/const waitMs = shutdownLimitsWaitMs\(process\.env, signal\);\n\s*if \(waitMs <= 0\) return;/);
-    expect(fn).toMatch(/now - usageLimitsCache\.fetchedAt >= LIMITS_REFRESH_MS/);
+    expect(fn).toMatch(/now - usageLimitsCache\.okAt >= LIMITS_REFRESH_MS/);
     expect(fn).toMatch(/refreshUsageLimits\(DEFAULT_WORKDIR, \{ force: true \}\)/);
     expect(fn).toMatch(/codexLimits\.refresh\(\{ force: true \}\)/);
     expect(fn).toMatch(/Promise\.race\(\[Promise\.all\(pending\), deadline\]\)/);

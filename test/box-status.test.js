@@ -297,13 +297,12 @@ describe('Claude limits heartbeat schedule', () => {
     expect(claudeLimitsHeartbeatDue({ cache, now, liveSessions: 0, lastActiveAt: now - 10 * MIN, ...base })).toBe(false);
   });
 
-  it('reads on the floor while a session is live', () => {
-    const cache = { lines: [week(now + 3 * 24 * 60 * MIN)], attemptedAt: now - 10 * MIN, inflight: null };
+  it('falls back after 30 minutes without a stream reading or /usage attempt', () => {
+    const cache = { lines: [week(now + 3 * 24 * 60 * MIN)], attemptedAt: now - 31 * MIN, inflight: null };
     expect(claudeLimitsHeartbeatDue({ cache, now, liveSessions: 1, ...base })).toBe(true);
-    // A read that ended 4.5 min ago started about 5 min ago: the next tick may go...
-    expect(claudeLimitsHeartbeatDue({ cache: { ...cache, attemptedAt: now - 4.5 * MIN }, now, liveSessions: 1, ...base })).toBe(true);
-    // ...but never well inside the 5-minute floor.
-    expect(claudeLimitsHeartbeatDue({ cache: { ...cache, attemptedAt: now - 3 * MIN }, now, liveSessions: 1, ...base })).toBe(false);
+    expect(claudeLimitsHeartbeatDue({ cache: { ...cache, streamAt: now - 29 * MIN }, now, liveSessions: 1, ...base })).toBe(false);
+    expect(claudeLimitsHeartbeatDue({ cache: { ...cache, streamAt: now - 30 * MIN }, now, liveSessions: 1, ...base })).toBe(true);
+    expect(claudeLimitsHeartbeatDue({ cache: { ...cache, attemptedAt: now - 10 * MIN }, now, liveSessions: 1, ...base })).toBe(false);
   });
 
   it('reads just before a weekly reset only on a box used in the last hour', () => {

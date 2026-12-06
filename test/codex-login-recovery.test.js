@@ -19,7 +19,7 @@ describe('Codex authentication recovery in the bridge', () => {
     const reply = vi.fn();
     const finishCodexTurn = vi.fn(s => { s.busy = false; s._codexTurnFinished = true; });
     const context = vm.createContext({ ...turnCause, codex, session, clearInterval, shuttingDown: false, CODEX_APP_SERVER: true, isCodexAuthError,
-      refreshCodexTelemetry: vi.fn(), refreshCodexMetadata: vi.fn(), finishCodexTurn, offerCodexBuild: vi.fn(),
+      refreshCodexTelemetry: vi.fn(), refreshCodexMetadata: vi.fn(), sessionHasFreshCodexLimits: () => false, finishCodexTurn, offerCodexBuild: vi.fn(),
       runCodexControl: (s, command) => handleCodexControl(s, command, { reply }),
     });
     const start = source.indexOf("  codex.on('turn-exit',");
@@ -45,7 +45,7 @@ describe('Codex authentication recovery in the bridge', () => {
       const flushPendingSessionQueue = vi.fn(s => { s.queuedMessages = null; return true; });
       const context = vm.createContext({ ...turnCause, codex, session, clearInterval, shuttingDown, CODEX_APP_SERVER: true,
         isCodexAuthError, runCodexControl, flushPendingSessionQueue,
-        refreshCodexTelemetry: vi.fn(), refreshCodexMetadata: vi.fn(), offerCodexBuild: vi.fn(),
+        refreshCodexTelemetry: vi.fn(), refreshCodexMetadata: vi.fn(), sessionHasFreshCodexLimits: () => false, offerCodexBuild: vi.fn(),
         flushResponse: vi.fn(), journalStreamClear: vi.fn(), journalSessionState: vi.fn(),
         journalActivity: vi.fn(), maybeSummarizeAtTurnEnd: vi.fn(), journalStatus: vi.fn(),
         inflightMarker: { noteTurnEnd: vi.fn() }, journalConvoIdFor: vi.fn(),
