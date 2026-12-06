@@ -4,6 +4,7 @@ import {
   CAUSE_KINDS, CAUSES_MAX, CAUSE_REF_MAX,
   cause, userMessageCause, itemCause, routineCause, spawnOutcomeCause, roomMessageCause, roomBatchCauses, roomIdemCause, bridgeCause, carryOnCause, plainCause, spawnedCause,
   mergeCauses, mergeTurnCauses, mergeIntoTurn, queueCauses, tagCauses, tappedAction, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, causesForAsk,
+  harnessTurnCauses, RECENT_TURN_CAUSES_MS, RECENT_TURN_CAUSES_MAX,
 } from '../lib/turn-cause.js';
 
 const NOW = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
@@ -443,5 +444,67 @@ describe('itemCause on an integration item', () => {
   });
   it('an integration cause never counts as the user steering', () => {
     expect(steerOriginFromCauses([{ cause: [itemCause({ num: 7, source: SRC, comment: { created_at: at, action: 'yes' } })] }])).toBe(null);
+  });
+});
+
+describe('harness turn causes', () => {
+  const HOUR = 60 * 60 * 1000;
+  const ended = (s, c) => { beginTurn(s, c); endTurn(s); };
+
+  it('endTurn remembers the ended turn\'s causes with its end time', () => {
+    const s = {};
+    ended(s, [spawnedCause('abc')]);
+    expect(s.currentTurn).toBeNull();
+    expect(s.recentTurnCauses).toHaveLength(1);
+    expect(s.recentTurnCauses[0].endedAt).toBe(NOW);
+    expect(s.recentTurnCauses[0].causes[0].ref).toBe('spawned:abc');
+  });
+
+  it('skips a turn with no causes, and a session with no turn', () => {
+    const s = {};
+    endTurn(s);
+    s.currentTurn = { causes: null, startedAt: NOW };
+    endTurn(s);
+    expect(s.recentTurnCauses).toEqual([]);
+  });
+
+  it('prunes entries older than the window', () => {
+    const s = {};
+    ended(s, [userMessageCause('c', 1)]);
+    vi.setSystemTime(NOW + RECENT_TURN_CAUSES_MS + 1);
+    ended(s, [userMessageCause('c', 2)]);
+    expect(s.recentTurnCauses).toHaveLength(1);
+    expect(s.recentTurnCauses[0].causes[0].ref).toBe('c:2');
+    expect(harnessTurnCauses({ recentTurnCauses: [{ causes: [plainCause('reminder')], endedAt: NOW }] }, NOW + RECENT_TURN_CAUSES_MS + 1).map((c) => c.kind)).toEqual(['other']);
+  });
+
+  it('keeps at most the last entries', () => {
+    const s = {};
+    for (let i = 0; i < RECENT_TURN_CAUSES_MAX + 5; i++) ended(s, [userMessageCause('c', i + 1)]);
+    expect(s.recentTurnCauses).toHaveLength(RECENT_TURN_CAUSES_MAX);
+    expect(s.recentTurnCauses.at(-1).causes[0].ref).toBe(`c:${RECENT_TURN_CAUSES_MAX + 5}`);
+  });
+
+  it('with nothing recent, only the bridge:harness marker', () => {
+    expect(harnessTurnCauses({})).toEqual([expect.objectContaining({ kind: 'other', ref: 'bridge:harness' })]);
+    expect(harnessTurnCauses(null)).toHaveLength(1);
+  });
+
+  it('bridge:harness first, then recent causes newest first', () => {
+    const s = {};
+    ended(s, [spawnedCause('abc')]);
+    vi.setSystemTime(NOW + HOUR);
+    ended(s, [userMessageCause('c', 7)]);
+    const got = harnessTurnCauses(s).map((c) => `${c.kind}:${c.ref}`);
+    expect(got).toEqual(['other:bridge:harness', 'user_message:c:7', 'other:spawned:abc']);
+  });
+
+  it('a busy session overflows into other/truncated', () => {
+    const s = {};
+    for (let i = 0; i < 10; i++) ended(s, [userMessageCause('c', i + 1)]);
+    const got = harnessTurnCauses(s);
+    expect(got).toHaveLength(CAUSES_MAX);
+    expect(got.at(-1)).toEqual(expect.objectContaining({ kind: 'other', ref: 'truncated' }));
+    expect(got[0].ref).toBe('bridge:harness');
   });
 });

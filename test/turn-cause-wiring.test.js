@@ -117,7 +117,7 @@ describe('a running turn only ever gains causes', () => {
 
   it('agent output with no turn on the session begins one of unknown origin', () => {
     const handler = fnBody('function handleClaudeEvent(');
-    const guard = handler.indexOf("if (!session.busy && !session.currentTurn && (event.type === 'assistant' || event.type === 'stream_event')) {\n    beginTurn(session, [plainCause('other')]);");
+    const guard = handler.indexOf("if (!session.busy && !session.currentTurn && (event.type === 'assistant' || event.type === 'stream_event')) {\n    beginTurn(session, harnessTurnCauses(session));");
     expect(guard).toBeGreaterThan(handler.indexOf('if (isSidechainEvent(event)) return;'));
     expect(guard).toBeLessThan(handler.indexOf('switch (event.type)'));
   });
