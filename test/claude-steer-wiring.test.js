@@ -125,6 +125,70 @@ const result = (text = 'done') => ({ type: 'result', result: text, usage: { inpu
 
 afterEach(() => vi.useRealTimers());
 
+describe('steer refusal logging', () => {
+  const userEntry = (text = 'secret words') => Object.assign(markJournalOrigin([{ type: 'text', text }]), { cause: userCause });
+  function logged(h) {
+    const log = vi.fn();
+    h.context.console.log = log;
+    return log;
+  }
+
+  it('logs the canSteerClaude reason without the message text', () => {
+    const h = setup({ session: { pendingInterrupt: { id: 1 } } });
+    const log = logged(h);
+    expect(h.context.trySteerEntry(h.session, userEntry())).toBe(false);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith('[steer] not steered, room room: interrupt-pending');
+  });
+
+  it('logs queue length and first entry causes for queue-not-empty', () => {
+    const queued = Object.assign(markJournalOrigin([{ type: 'text', text: 'first' }]), { cause: [{ kind: 'item_reply', at: 1 }] });
+    const h = setup({ session: { queuedMessages: [queued] } });
+    const log = logged(h);
+    expect(h.context.trySteerEntry(h.session, userEntry())).toBe(false);
+    expect(log).toHaveBeenCalledWith('[steer] not steered, room room: queue-not-empty (queue length 1, first entry causes [item_reply])');
+  });
+
+  it('logs which flag is set for awaiting-answer', () => {
+    const h = setup({ session: { waitingForAnswer: true, pendingPlan: {} } });
+    const log = logged(h);
+    h.context.trySteerEntry(h.session, userEntry());
+    expect(log).toHaveBeenCalledWith('[steer] not steered, room room: awaiting-answer (waitingForAnswer,pendingPlan)');
+  });
+
+  it('logs not-steerable-text and not-user-cause for the pre-checks', () => {
+    const h = setup();
+    const log = logged(h);
+    h.context.trySteerEntry(h.session, Object.assign(markJournalOrigin([{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }]), { cause: userCause }));
+    h.context.trySteerEntry(h.session, markJournalOrigin([{ type: 'text', text: 'no cause' }]));
+    expect(log.mock.calls.map((c) => c[0])).toEqual([
+      '[steer] not steered, room room: not-steerable-text',
+      '[steer] not steered, room room: not-user-cause',
+    ]);
+  });
+
+  it('logs when flushQueue refuses after eligibility passed', () => {
+    const h = setup({ session: { _deferredCommandText: undefined } });
+    h.context.flushQueue = () => false;
+    const log = logged(h);
+    expect(h.context.trySteerEntry(h.session, userEntry())).toBe(false);
+    expect(log).toHaveBeenCalledWith('[steer] not steered, room room: flush-refused');
+  });
+
+  it('stays silent when steering is off, the session is idle, or the check is not a user attempt', () => {
+    const off = setup({ steerEnabled: false });
+    const offLog = logged(off);
+    off.context.trySteerEntry(off.session, userEntry());
+    const idle = setup({ session: { busy: false } });
+    const idleLog = logged(idle);
+    idle.context.trySteerEntry(idle.session, userEntry());
+    const h = setup({ session: { pendingInterrupt: { id: 1 } } });
+    const log = logged(h);
+    h.context.claudeSteerEligible(h.session, [userEntry()]);
+    expect([offLog, idleLog, log].map((l) => l.mock.calls.length)).toEqual([0, 0, 0]);
+  });
+});
+
 describe('item turn steering wiring', () => {
   it('steers item replies through the same helper as chat, carrying the reply cause', () => {
     const start = source.indexOf('const itemTurnRouter = createItemTurnRouter({');
