@@ -3758,7 +3758,6 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   sessions.set(roomId, session);
   if (!resumeSessionId && !options.journalConvoId && !persisted?.journalConvoId) {
     persistSession(roomId, session.claudeSessionId, cwd, null);
-    journalFlushForSession(session);
   }
   return session;
 }
@@ -15062,7 +15061,6 @@ async function switchAgentSession(roomId, targetAgent, { sendReply }) {
   next.journalConvoId = stableConvoId;
   next._journalBuffer = existing._journalBuffer;
   next._journalTitleHint = existing._journalTitleHint;
-  next._fallbackTitleApplied = existing._fallbackTitleApplied; // preserve fallback ownership so a repo upgrade survives replacement
   next._journalState = existing._journalState;
   next._journalActivityState = existing._journalActivityState;
   next._journalConvoEstablished = existing._journalConvoEstablished;
@@ -15576,7 +15574,6 @@ function recreateSession(roomId, overrides, { sendReply }) {
   next._lastSelfCompactAt = existing._lastSelfCompactAt;
   next._journalBuffer = existing._journalBuffer;
   next._journalTitleHint = existing._journalTitleHint;
-  next._fallbackTitleApplied = existing._fallbackTitleApplied; // preserve fallback ownership so a repo upgrade survives replacement
   next._journalState = existing._journalState;
   next._journalActivityState = existing._journalActivityState;
   next._journalConvoEstablished = existing._journalConvoEstablished;
