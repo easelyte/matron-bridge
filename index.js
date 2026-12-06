@@ -190,7 +190,7 @@ import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
 import { formatSubagentToolBody, subagentToolStep } from './lib/subagent-tool-format.js';
 import { ivUploadDir, ivUploadAnnotation, ivUploadsRoot } from './lib/iv-uploads.js';
 import { matronFilesDir, matronFilesRoot, sessionDownloadDir } from './lib/matron-files.js';
-import { parseUsageLimits, formatLimits, createUsageMissLogger, usageFetchTimeoutMs } from './lib/usage-limits.js';
+import { parseUsageLimits, createRateLimitParser, mergeStreamLimits, mergeUsageReading, formatLimits, createUsageMissLogger, usageFetchTimeoutMs } from './lib/usage-limits.js';
 import { resolveSpawnCwd, attachSpawnErrorHandler, attachStdinErrorHandler, failedSpawnProcess } from './lib/spawn-guard.js';
 import { respondApiError, guardApiListener, installUnhandledRejectionLogger } from './lib/api-guard.js';
 import { readSessionSummary, listSessionSummaries, listSessionIdsByMtime, pathExists } from './lib/session-summary.js';
@@ -319,7 +319,7 @@ import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
 import { deepseekKeyEnv } from './lib/deepseek-provider.js';
-import { createCodexLimitsRefresher, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
+import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
 
 const DEFAULT_BRIDGE_CLAUDE_MD_PATH = path.join(__dirname, 'BRIDGE_CLAUDE.md');
@@ -1464,6 +1464,7 @@ function publishBoxStatus(reason) {
     ...pluginsReport(),
   });
   debug(`box_status (${reason}) ${sent ? 'sent' : 'not sent (journal not connected)'}`);
+  if (sent) streamLimitsStatus.acknowledge();
   if (sent && vitals) lastBoxVitalsSent = { cpu_pct: vitals.cpu_pct, ram_pct: vitals.ram_pct, at: Date.now() };
   return sent;
 }
@@ -2013,10 +2014,10 @@ const journalRpcHandler = createRpcRequestHandler({
   expandHome,
   // Capacity thunks (2026-08-10 capacity spec): answered from cache, never
   // blocking a reply on a subprocess. getLimits kicks a background refresh
-  // (throttled, see refreshUsageLimits) but always returns synchronously
+  // (subject to the heartbeat cadence) but always returns synchronously
   // from whatever usageLimitsCache holds right now.
   getActivity: () => buildActivity({ sessions, persisted: loadPersistedSessions() }),
-  getLimits: () => { refreshUsageLimits(DEFAULT_WORKDIR); return buildLimits(usageLimitsCache, codexLimits.cache); },
+  getLimits: () => { heartbeatClaudeLimits(); return buildLimits(usageLimitsCache, codexLimits.cache); },
   // Free space on the default-workdir filesystem — a full box is a bad spawn
   // target however idle it looks. One statfs syscall, answered inline.
   getDisk: () => buildDisk({ path: DEFAULT_WORKDIR }),
@@ -2348,14 +2349,13 @@ function publishEditDiffToConvo(session, convoId, toolName, input) {
 // turn every turn end into a spawn storm.
 let _boxStatusRepublishHandle = null;
 const LIMITS_REFRESH_MS = parseInt(process.env.LIMITS_REFRESH_MS || '300000', 10); // 5 min
-// okAt: the last fetch that actually parsed. fetchedAt also stamps failed
-// fetches (the refresh throttle), so freshness checks read okAt.
+// okAt: the last successful /usage fetch; streamAt: the last stream reading.
 // attemptedAt drives the refresh throttle (failed fetches stamp it too);
 // fetchedAt is when the held lines were actually measured, reported as as_of.
 // identityKey: accountKey() of the Claude login the held lines were read
 // under (undefined until a read lands); reconcileLimitsIdentity drops the
 // lines when the current login differs.
-const usageLimitsCache = { lines: null, fetchedAt: 0, attemptedAt: 0, okAt: 0, inflight: null, identityKey: undefined };
+const usageLimitsCache = { streamAt: 0, lines: null, fetchedAt: 0, attemptedAt: 0, okAt: 0, inflight: null, identityKey: undefined };
 // When a session was last live on this box (heartbeat-sampled, or a
 // session's own lastActivityAt): the pre-reset read runs only within an
 // hour of it (lib/box-status.js claudeLimitsHeartbeatDue).
@@ -2380,9 +2380,51 @@ const codexLimits = createCodexLimitsRefresher({
 function refreshCodexLimits() {
   // Same gate as refreshUsageLimits: nothing consumes it without the journal.
   if (!JOURNAL_ENABLED) return null;
+  if (codexLimits.cache.account && codexStreamFresh(codexLimits.cache) &&
+      [...sessions.values()].some(s => s.alive && !s._autoStopped && s.agent === AGENT_CODEX)) return null;
   return codexLimits.refresh();
 }
 const codexTelemetryReader = new CodexTelemetryReader();
+const parseRateLimitEvent = createRateLimitParser(debug);
+const streamLimitsStatus = createStreamStatusDebouncer({
+  snapshot: () => [usageLimitsCache.identityKey, codexLimits.cache.account,
+    ...[usageLimitsCache.lines, codexLimits.cache.lines].map(lines => (lines || [])
+      .map(({ id, label, percent, resets_at }) => [id, label, percent, resets_at]).sort())],
+  publish: () => publishBoxStatus('stream limits'),
+});
+
+function receiveClaudeLimits(event) {
+  if (!JOURNAL_ENABLED) return;
+  const parsed = parseRateLimitEvent(event);
+  if (!parsed.length) return;
+  syncClaudeIdentity();
+  const patches = parsed.filter(p => Number.isInteger(p.percent) || usageLimitsCache.lines?.some(l => l.id === p.id));
+  if (!patches.length) return;
+  const lines = mergeStreamLimits(usageLimitsCache.lines, patches);
+  if (!lines.length) return;
+  usageLimitsCache.lines = lines;
+  usageLimitsCache.identityKey = accountKey(getAccountIdentity());
+  usageLimitsCache.streamAt = usageLimitsCache.fetchedAt = Date.now();
+  streamLimitsStatus.changed();
+}
+
+function sessionHasFreshCodexLimits(session) {
+  const account = session._codexMetadata?.account;
+  return !!account && !!codexLimits.cache.account &&
+    accountKey(account) === accountKey(codexLimits.cache.account) && codexStreamFresh(codexLimits.cache);
+}
+
+function receiveCodexLimits(session, telemetry) {
+  const cache = codexLimits.cache;
+  const account = session._codexMetadata?.account;
+  // Require an identified workspace and actual event time (not tail read time).
+  if (!JOURNAL_ENABLED || !account || !cache.account || accountKey(account) !== accountKey(cache.account)) return;
+  if (telemetry.limitsAt <= Math.max(cache.streamAt || 0, cache.fetchedAt) || telemetry.limitsAt > Date.now()) return;
+  cache.lines = mergeStreamLimits(cache.lines, telemetry.limits, { preserveLabel: false });
+  cache.streamAt = cache.fetchedAt = telemetry.limitsAt;
+  streamLimitsStatus.changed();
+}
+
 
 async function refreshCodexMetadata(session, options) {
   const metadata = await codexAccountReader.read(session.workdir, options);
@@ -2406,6 +2448,7 @@ async function refreshCodexTelemetry(session, { force = false } = {}) {
   const revision = session._codexUsageRevision || 0;
   session._codexTelemetryInflight = codexTelemetryReader.read(threadId).then(telemetry => {
     if (!session.alive || sessions.get(session.roomId) !== session || session.claudeSessionId !== threadId) return;
+    if (telemetry.limits?.length) receiveCodexLimits(session, telemetry);
     if ((session._codexUsageRevision || 0) !== revision || session.codex?.usage) return;
     if (telemetry.usage) session._codexNativeUsage = telemetry.usage;
     if (telemetry.context) {
@@ -2439,6 +2482,7 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
   // The login the reading belongs to, taken before and after the read: a
   // reading that straddles a re-login cannot be told apart, so it is dropped.
   const identityBefore = accountKey(getAccountIdentity({ fresh: true }));
+  const startedAt = Date.now();
   usageLimitsCache.inflight = fetchUsageLimitsText(cwd)
     .then((raw) => {
       const parsed = parseUsageLimits(raw);
@@ -2450,7 +2494,7 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
         return false;
       }
       if (parsed.ok) {
-        usageLimitsCache.lines = parsed.lines;
+        usageLimitsCache.lines = mergeUsageReading(usageLimitsCache, parsed.lines, startedAt);
         usageLimitsCache.fetchedAt = usageLimitsCache.attemptedAt;
         usageLimitsCache.okAt = usageLimitsCache.fetchedAt;
         usageLimitsCache.identityKey = identityAfter;
@@ -2474,8 +2518,8 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
 }
 
 // The heartbeat's Claude read (see claudeLimitsHeartbeatDue): only while a
-// session is live, or just before a weekly reset on a box used in the last
-// hour. An idle box never reads here. A re-login clears the cache's
+// session is live and stream readings are stale, or just before a weekly reset
+// on a box used in the last hour. A re-login clears the cache's
 // throttle, so a busy box also re-reads at once after one.
 function heartbeatClaudeLimits(now = Date.now()) {
   if (!JOURNAL_ENABLED) return null;
@@ -2505,11 +2549,11 @@ async function refreshLimitsBeforeShutdown(signal) {
   const now = Date.now();
   const pending = [];
   try {
-    if (usageLimitsCache.inflight || now - usageLimitsCache.fetchedAt >= LIMITS_REFRESH_MS) {
+    if (usageLimitsCache.inflight || now - usageLimitsCache.okAt >= LIMITS_REFRESH_MS) {
       const p = refreshUsageLimits(DEFAULT_WORKDIR, { force: true });
       if (p) pending.push(p.catch(() => false));
     }
-    if (codexSpawnable() && (codexLimits.cache.inflight || now - codexLimits.cache.fetchedAt >= LIMITS_REFRESH_MS)) {
+    if (codexSpawnable() && (codexLimits.cache.inflight || now - codexLimits.cache.attemptedAt >= LIMITS_REFRESH_MS)) {
       const p = codexLimits.refresh({ force: true });
       if (p) pending.push(p.catch(() => false));
     }
@@ -2629,7 +2673,9 @@ function journalStatus(session) {
     // gauge (lib/session-status.js sessionContextWindow).
     contextWindow: isCodex ? session._codexContextWindow || null
       : sessionContextWindow({ model: session.currentModel || session.initData?.model, alias: session._modelAlias, contextTokens: session._lastContextTokens }),
-    limits: isCodex ? (session._codexMetadata?.limits || []) : (usageLimitsCache.lines || []),
+    limits: isCodex ? (session._codexMetadata?.account && codexLimits.cache.account &&
+      accountKey(session._codexMetadata.account) === accountKey(codexLimits.cache.account) && codexStreamFresh(codexLimits.cache)
+      ? codexLimits.cache.lines : session._codexMetadata?.limits || []) : (usageLimitsCache.lines || []),
     stall: session._stall || undefined,
     modelOptions: isCodex ? codexOptions.modelOptions : modelOptions(),
     effortLevels: isCodex ? codexOptions.effortLevels : effortOptions(),
@@ -2671,14 +2717,14 @@ function journalStatus(session) {
 // context gauge genuinely needs a turn and joins later (buildSessionStatus
 // omits absent parts, clients keep what they last rendered). Also kicks the
 // throttled limits refresh so the usage bars land shortly after a fresh
-// bridge boot instead of waiting for the first turn end — same
-// repaint-when-it-lands pattern as the result-event site. Fails soft
+// bridge boot. Fails soft
 // everywhere: journalStatus skips without a convo id, publishStatus drops
 // frames while the journal socket is down.
 function journalSpawnStatus(session) {
   journalStatus(session);
   if (session.agent === AGENT_CODEX) {
     void refreshCodexMetadata(session);
+    refreshCodexLimits();
     void refreshCodexTelemetry(session);
     return;
   }
@@ -3640,7 +3686,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     clearInterval(session._codexTelemetryTimer);
     session._codexTelemetryTimer = setInterval(() => {
       void refreshCodexTelemetry(session);
-      void refreshCodexMetadata(session);
+      if (!sessionHasFreshCodexLimits(session)) void refreshCodexMetadata(session);
     }, 5000);
     session._codexTelemetryTimer.unref?.();
     debug(`Spawning codex with args: ${args.join(' ')}`);
@@ -3666,7 +3712,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   codex.on('turn-exit', ({ code, signal, stderr, sawTurnCompleted }) => {
     clearInterval(session._codexTelemetryTimer);
     void refreshCodexTelemetry(session, { force: true });
-    if (session.alive) void refreshCodexMetadata(session);
+    if (session.alive && !sessionHasFreshCodexLimits(session)) void refreshCodexMetadata(session);
     session.proc = codex.transport === 'app-server' ? codex.child : null;
     if (session._codexTurnFinished) return;
     if (shuttingDown || !session.alive) {
@@ -5442,6 +5488,9 @@ function handleClaudeEvent(session, event) {
   }
 
   switch (event.type) {
+    case 'rate_limit_event':
+      receiveClaudeLimits(event);
+      break;
     case 'assistant': {
       // Track the context gauge from each parent assistant event's usage —
       // the last one standing when the turn ends is the final request's
@@ -5916,16 +5965,9 @@ function handleClaudeEvent(session, event) {
       // Header status for Matron clients: the context gauge was tracked from
       // this turn's assistant events (see case 'assistant' — result usage is
       // cumulative across the turn's API calls, so it must not feed the
-      // gauge), limits from the shared cache. A stale cache also kicks off a
-      // throttled background refresh; when it lands, repaint so the header
-      // doesn't wait a whole turn for fresh numbers.
+      // gauge), limits from the shared cache. Stream events and the
+      // heartbeat own refreshes; a turn end never boots /usage.
       journalStatus(session);
-      const limitsRefresh = refreshUsageLimits(session.workdir || DEFAULT_WORKDIR);
-      if (limitsRefresh) {
-        limitsRefresh.then((updated) => {
-          if (updated && session.alive) journalStatus(session);
-        });
-      }
 
       // Send collected tool calls as one message before the result (only if showWorking)
       if (session.toolCalls.length > 0 && session.showWorking && session.sendCallback) {
@@ -16242,9 +16284,8 @@ async function main() {
   // box_status heartbeat, every box: the account meters (no session needed
   // to change them — the same login can be in use elsewhere) must not go
   // stale on an idle box. Codex lines refresh on their own throttle where
-  // Codex runs; Claude lines per claudeLimitsHeartbeatDue (only while a
-  // session is live, or just before a weekly reset on a box used in the
-  // last hour — an idle box never boots a claude process here). Both
+  // Codex runs; Claude lines per claudeLimitsHeartbeatDue (live fallback
+  // or just before a weekly reset on a recently active box). Both
   // re-publish on their own when new lines land; the publish below carries
   // whatever is cached so the heartbeat itself stays cheap. publishBoxStatus is a no-op while
   // disconnected (sendRoomOp refuses), so this only reports while connected.

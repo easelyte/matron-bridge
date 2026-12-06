@@ -676,7 +676,8 @@ describe('index.js wiring', () => {
     expect(body).toContain('hostVitals()');
     expect(body).toMatch(/vitals[,\n]/);
     // Each provider supplies its own account limits, never host vitals.
-    expect(body).toContain('limits: isCodex ? (session._codexMetadata?.limits || []) : (usageLimitsCache.lines || [])');
+    expect(body).toContain('codexStreamFresh(codexLimits.cache)');
+    expect(body).toContain('? codexLimits.cache.lines : session._codexMetadata?.limits || []) : (usageLimitsCache.lines || [])');
   });
 
   it('every status publisher in the tree builds its frame with buildSessionStatus', () => {
@@ -783,7 +784,7 @@ describe('index.js wiring', () => {
     const body = src.slice(start, end);
     expect(body).not.toContain('contextTokensFromUsage(');
     expect(body).toContain('journalStatus(session)');
-    expect(body).toContain('refreshUsageLimits(');
+    expect(body).not.toContain('refreshUsageLimits(');
   });
 
   it("the assistant handler tracks the last request's context footprint for the gauge", () => {

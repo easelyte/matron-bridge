@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { accountKey, codexStreamFresh } from '../lib/box-status.js';
+import { mergeStreamLimits } from '../lib/usage-limits.js';
 import { getPersistedAgentState, normalizeHistoryCursor } from '../lib/agent-handoff.js';
 
 // Execute the real helpers without importing index.js's sockets and services.
@@ -46,6 +48,39 @@ describe('Codex telemetry lifecycle', () => {
     await pending;
     expect(session._codexNativeUsage).toBeUndefined();
     expect(journalStatus).not.toHaveBeenCalled();
+  });
+
+  it('feeds an identified live session into the box cache and skips only fresh live account reads', async () => {
+    const now = Date.now();
+    const account = { id: 'workspace' };
+    const session = { alive: true, agent: 'codex', roomId: 'room', claudeSessionId: 'thread', _codexMetadata: { account } };
+    const sessions = new Map([['room', session]]);
+    const cache = { account, lines: null, fetchedAt: now - 600_000 };
+    const codexLimits = { cache, refresh: vi.fn() };
+    const changed = vi.fn();
+    const receiveCodexLimits = helper('receiveCodexLimits', {
+      JOURNAL_ENABLED: true, codexLimits, accountKey, mergeStreamLimits, streamLimitsStatus: { changed },
+    });
+    const limits = [{ id: 'codex:codex:primary', label: 'Codex · Weekly', percent: 21 }];
+    const read = vi.fn().mockResolvedValue({ limits, limitsAt: now });
+    const refresh = helper('refreshCodexTelemetry', {
+      codexTelemetryReader: { read }, sessions, journalStatus: vi.fn(), receiveCodexLimits,
+    });
+    await refresh(session);
+    expect(cache.lines).toEqual(limits);
+    expect(cache.streamAt).toBe(now);
+    await refresh(session);
+    expect(changed).toHaveBeenCalledTimes(1);
+    const periodic = helper('refreshCodexLimits', { JOURNAL_ENABLED: true, codexLimits, codexStreamFresh, sessions, AGENT_CODEX: 'codex' });
+    periodic();
+    expect(codexLimits.refresh).not.toHaveBeenCalled();
+    cache.streamAt = now - 300_001;
+    periodic();
+    expect(codexLimits.refresh).toHaveBeenCalledTimes(1);
+    cache.streamAt = now;
+    sessions.clear();
+    periodic();
+    expect(codexLimits.refresh).toHaveBeenCalledTimes(2);
   });
 
   it('restores effort when resuming into a new room from inherited provider state', () => {
