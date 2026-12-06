@@ -183,7 +183,7 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomMessageCause, queueCauses, tagCauses } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomMessageCause, queueCauses, tagCauses } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
@@ -2965,12 +2965,16 @@ function onCrashRestart(session, restarted, exitCode, signal = null) {
     }
     if (wasBusy) {
       const text = recoveryPrompt({ exitCode, signal });
+      // The interrupted turn's causes, read now: the recovery turn does the
+      // same work resumed, so an ask made there still names what started it.
+      const interruptedCauses = causesForAsk(session);
       const timer = setTimeout(() => {
         const target = sessions.get(restarted.roomId);
         if (!target || !target.alive) return;
-        // The bridge's carry-on delivery, as a carry-on turn: it is not the
-        // user's own message and must not read as one.
-        void carryOnConvo(convoId, target, null, text, undefined, { causes: [carryOnCause()], keepRestartBudget: true });
+        // The bridge's own recovery turn: not the user's message and not a
+        // Coordinator carry-on, so an `other` cause (bridgeCause), plus the
+        // causes of the turn the crash cut off.
+        void carryOnConvo(convoId, target, null, text, undefined, { causes: mergeCauses([bridgeCause('crash_recovery'), interruptedCauses]), keepRestartBudget: true });
       }, CRASH_RECOVERY_DELAY_MS);
       timer.unref?.();
     }
@@ -3779,7 +3783,6 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   sessions.set(roomId, session);
   if (!resumeSessionId && !options.journalConvoId && !persisted?.journalConvoId) {
     persistSession(roomId, session.claudeSessionId, cwd, null);
-    journalFlushForSession(session);
   }
   return session;
 }
@@ -12329,7 +12332,7 @@ function deliverRoomFrameTo(room, frame) {
     const deliverForeign = () => {
       const queuedBeforeF = roomDelivery.pendingCount(session.roomId);
       roomDelivery.deliver(session, session.roomId, {
-        roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq, foreign: { person },
+        roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq, idem: frame.idem, foreign: { person },
       });
       if (echoFrom && queuedBeforeF === 0 && roomDelivery.pendingCount(session.roomId) > 0) {
         journalPublishNotice(journalConvoIdFor(session), ROOM_MESSAGE_QUEUED_NOTICE, noticeMeta('queue', ROOM_MESSAGE_QUEUED_NOTICE));
@@ -12349,9 +12352,10 @@ function deliverRoomFrameTo(room, frame) {
   // busy-means-queued line published earlier would be a lie in exactly the
   // case the agent responded fastest.
   const queuedBefore = roomDelivery.pendingCount(session.roomId);
-  // The frame's seq names the message for the turn's cause (lib/turn-cause.js).
+  // The frame's seq names the message for the turn's cause (lib/turn-cause.js);
+  // a same-bridge hand-off has no seq and names it by its publish idem key.
   roomDelivery.deliver(session, session.roomId, {
-    roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq,
+    roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq, idem: frame.idem,
   });
   if (echoFrom && queuedBefore === 0 && roomDelivery.pendingCount(session.roomId) > 0) {
     journalPublishNotice(journalConvoIdFor(session), ROOM_MESSAGE_QUEUED_NOTICE, noticeMeta('queue', ROOM_MESSAGE_QUEUED_NOTICE));
@@ -12426,12 +12430,14 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
   journalPublishNotice(convoId,
     `🔊 Unmuted "${where}" — new messages are delivered again. Anything sent while it was muted was not delivered; the agent can catch up with agent_chat_read.`);
   const line = formatUserUnmuteAnnouncement({ who: roomMuteAgentLabel(session) });
-  journalPublisher.publishText(roomId, { body: line, from: 'agent' });
+  // The key names this line for the peer's turn cause (lib/turn-cause.js roomIdemCause).
+  const idemKey = room.guestSessionRoomId != null ? randomUUID() : undefined;
+  journalPublisher.publishText(roomId, { body: line, from: 'agent' }, idemKey ? { idemKey } : undefined);
   // A same-bridge peer never hears the journal echo of an own-device frame, so
   // the room line alone would reach every audience except the peer AGENT — the
   // one that needs to know it can be heard again. Same hop chatSend takes.
   if (room.guestSessionRoomId != null) {
-    try { routeLocalRoomMessage(roomId, sessionKey, line); } catch (e) {
+    try { routeLocalRoomMessage(roomId, sessionKey, line, idemKey); } catch (e) {
       try { console.warn(`[agent-chat] unmute local routing threw: ${e.message}`); } catch { /* logging must never throw */ }
     }
   }
@@ -12785,15 +12791,17 @@ function journalNotifyRoomEvent(roomId, text, { sessionKey } = {}) {
 // same per-recipient delivery a journal frame takes (💬 user notice,
 // reply-waiter resolve, busy coalescing all included). Only 'joined'
 // recipients: a pending guest gets the backlog via the accept backfill.
-function routeLocalRoomMessage(roomId, fromSessionKey, body) {
-  routeLocalRoomFrame(roomId, fromSessionKey, { type: 'text', payload: { body } });
+function routeLocalRoomMessage(roomId, fromSessionKey, body, idem = null) {
+  routeLocalRoomFrame(roomId, fromSessionKey, { type: 'text', payload: { body }, idem });
 }
 
-function routeLocalRoomFrame(roomId, fromSessionKey, { type, payload }) {
+// `idem` is the key the same message was published under: it has no journal
+// seq here, so the receiving turn cites it as `room:<id>#<idem>`.
+function routeLocalRoomFrame(roomId, fromSessionKey, { type, payload, idem = null }) {
   const room = agentRooms.get(roomId);
   if (!room || room.guestSessionRoomId == null) return;
   const name = journalPublisher.identity()?.name || 'agent';
-  const frame = { convo_id: roomId, type, sender: `agent:${name}`, payload, ts: Date.now() };
+  const frame = { convo_id: roomId, type, sender: `agent:${name}`, payload, ts: Date.now(), ...(idem ? { idem } : {}) };
   for (const key of [room.sessionRoomId, room.guestSessionRoomId]) {
     if (!key || key === fromSessionKey) continue;
     const state = key === room.sessionRoomId ? room.state : room.guestState;
@@ -15084,7 +15092,6 @@ async function switchAgentSession(roomId, targetAgent, { sendReply }) {
   next.journalConvoId = stableConvoId;
   next._journalBuffer = existing._journalBuffer;
   next._journalTitleHint = existing._journalTitleHint;
-  next._fallbackTitleApplied = existing._fallbackTitleApplied; // preserve fallback ownership so a repo upgrade survives replacement
   next._journalState = existing._journalState;
   next._journalActivityState = existing._journalActivityState;
   next._journalConvoEstablished = existing._journalConvoEstablished;
@@ -15598,7 +15605,6 @@ function recreateSession(roomId, overrides, { sendReply }) {
   next._lastSelfCompactAt = existing._lastSelfCompactAt;
   next._journalBuffer = existing._journalBuffer;
   next._journalTitleHint = existing._journalTitleHint;
-  next._fallbackTitleApplied = existing._fallbackTitleApplied; // preserve fallback ownership so a repo upgrade survives replacement
   next._journalState = existing._journalState;
   next._journalActivityState = existing._journalActivityState;
   next._journalConvoEstablished = existing._journalConvoEstablished;
@@ -16111,8 +16117,8 @@ function startIdleReaper() {
 
 // --- Startup ---
 
-// Hand a resume note to its chat as the first turn after the restart (the same
-// carry-on cause as the other bridge-made turns). Unlike carryOnConvo this
+// Hand a resume note to its chat as the first turn after the restart (a
+// bridge-made turn: bridgeCause, never a Coordinator carry-on). Unlike carryOnConvo this
 // reports whether it worked, so lib/restart-note-delivery.js can retry: false
 // when the chat cannot be resumed or the session refused the text.
 async function deliverRestartNote(note) {
@@ -16126,7 +16132,7 @@ async function deliverRestartNote(note) {
     if (!target) return false;
     const result = await journalRouteTextToSession(target,
       restartNoteTurnText(note.text, note.ageMs, frameSafeBody, note.interrupted),
-      { bridgeOrigin: true, causes: [carryOnCause()] });
+      { bridgeOrigin: true, causes: mergeCauses([bridgeCause('restart_note'), note.causes]) });
     return result !== false;
   } catch (e) {
     try { console.warn(`[restart-note] delivery to convo=${note.convoId} failed: ${e?.message ?? e}`); } catch { /* logging must never throw */ }

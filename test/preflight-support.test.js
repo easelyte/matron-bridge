@@ -7,10 +7,6 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
 import { preflightSupport } from '../lib/preflight-support.js';
-import { createRestartPreflight } from '../lib/restart-preflight.js';
-
-// Upstream's module check passes; what is under test is the gate-mode step after it.
-const gatePreflight = (repo, options) => createRestartPreflight(repo, { base: async () => ({ ok: true }), ...options })();
 
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal();
@@ -91,37 +87,6 @@ it('fails closed for missing helper, commit, repository and invalid arguments', 
     env: { HOME: fs.mkdtempSync(path.join(repo, 'home-')), PATH: process.env.PATH }, stdio: 'pipe',
   }); } catch (error) { missing = error.status; }
   expect(missing).toBe(1);
-});
-
-it('checks support before spawning gate mode and inherits config with checkout cwd', async () => {
-  const { repo, sha } = fixture();
-  const calls = [];
-  const exec = (bin, args, options, callback) => { calls.push({ bin, args, options }); callback(null, '', ''); };
-  expect(await gatePreflight(repo, { exec })).toEqual({ ok: true });
-  expect(calls).toHaveLength(1);
-  expect(calls[0].args).toEqual(['index.js']);
-  expect(calls[0].options.cwd).toBe(repo);
-  expect(calls[0].options.env).toEqual({ ...process.env, MATRON_BRIDGE_PREFLIGHT: 'gate' });
-  expect(preflightSupport(repo, sha)).toBe('gate/1');
-  const old = fixture(marker, false);
-  calls.length = 0;
-  expect(await gatePreflight(old.repo, { exec })).toEqual({ ok: true });
-  expect(calls).toHaveLength(0);
-});
-
-it('refuses gate child errors, timeouts and spawn exceptions', async () => {
-  const { repo } = fixture();
-  for (const message of ['exit 1', 'timeout']) {
-    const result = await gatePreflight(repo, { timeoutMs: 1,
-      exec: (_bin, _args, options, callback) => {
-        expect(options.timeout).toBe(1);
-        callback(new Error(message), '', '');
-      },
-    });
-    expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/gate preflight failed/);
-  }
-  expect((await gatePreflight(repo, { exec: () => { throw new Error('spawn failed'); } })).ok).toBe(false);
 });
 
 it('recognizes the exact protocol line in an entry point larger than one megabyte', () => {

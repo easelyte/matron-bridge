@@ -338,16 +338,32 @@ describe('resume note delivery against the real note store', () => {
 });
 
 describe('resume note delivery wiring', () => {
+  it('a delivered note keeps its causes through the retry layer and merges with the bridge cause', async () => {
+    const { mergeCauses, bridgeCause } = await import('../lib/turn-cause.js');
+    const user = { kind: 'user_message', ref: 'c1:3', at: 5 };
+    const seen = [];
+    const timers = [];
+    const nd = createNoteDelivery({
+      deliver: async (n) => { seen.push(mergeCauses([bridgeCause('restart_note'), n.causes])); return true; },
+      schedule: (fn) => { timers.push(fn); return timers.length; }, cancelTimer: () => {},
+    });
+    nd.start([{ convoId: 'c1', text: 't', writtenAt: 1, ageMs: 0, causes: [user] }], []);
+    timers.shift()();
+    await Promise.resolve();
+    expect(seen[0].map(c => c.kind)).toEqual(['other', 'user_message']);
+    expect(seen[0][0].ref).toBe('bridge:restart_note');
+  });
+
   const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
   it('reads the notes with peek and removes them only through the delivery', () => {
     expect(index).toMatch(/store: \{ take: \(\) => \{ taken = restartNotes\.peek\(\)/);
     expect(index).toMatch(/discard: \(entries\) => restartNotes\.discard\(entries\)/);
     expect(index).not.toMatch(/restartNotes\.take\(/);
   });
-  it('delivers through a function that reports failure, with the carry-on cause', () => {
+  it('delivers through a function that reports failure, with a bridge `other` cause', () => {
     const fn = index.slice(index.indexOf('async function deliverRestartNote'), index.indexOf('function publishNoteRecoveryCard'));
     expect(fn).toMatch(/journalRouteTextToSession\(target,/);
-    expect(fn).toMatch(/causes: \[carryOnCause\(\)\]/);
+    expect(fn).toMatch(/causes: mergeCauses\(\[bridgeCause\('restart_note'\), note\.causes\]\)/);
     expect(fn).toMatch(/return false;/);
   });
   it('refuses to deliver while shutting down, and the delivery is told the bridge is going down', () => {

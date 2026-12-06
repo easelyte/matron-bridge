@@ -1611,7 +1611,7 @@ describe('index.js queued-send finalizer', () => {
         },
       },
     );
-    return { flushQueue, emitRelease, dropItem, listLive, dispatchMergedFlush, journalPublishNotice, runQueuedCleanup };
+    return { flushQueue, emitRelease, dropItem, listLive, dispatchMergedFlush, journalPublishNotice };
   }
 
   it('commits every release exactly once, only after merged dispatch accepts the batch', () => {
