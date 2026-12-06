@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { steerOriginFromCauses } from '../lib/claude-steer.js';
 import {
   CAUSE_KINDS, CAUSES_MAX, CAUSE_REF_MAX,
-  cause, userMessageCause, itemCause, routineCause, spawnOutcomeCause, roomMessageCause, roomBatchCauses, carryOnCause, plainCause, spawnedCause,
+  cause, userMessageCause, itemCause, routineCause, spawnOutcomeCause, roomMessageCause, roomBatchCauses, roomIdemCause, bridgeCause, carryOnCause, plainCause, spawnedCause,
   mergeCauses, mergeTurnCauses, mergeIntoTurn, queueCauses, tagCauses, tappedAction, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, causesForAsk,
 } from '../lib/turn-cause.js';
 
@@ -68,9 +68,45 @@ describe('builders', () => {
   it('roomBatchCauses: one cause per room spanning its seqs; any unknown seq makes it bare', () => {
     const m = roomBatchCauses([{ roomId: 'r1', seq: 9 }, { roomId: 'r2', seq: 4 }, { roomId: 'r1', seq: 3 }, { roomId: 'r3', seq: 7 }, { roomId: 'r3' }, { seq: 1 }]);
     expect([...m.keys()]).toEqual(['r1', 'r2', 'r3']);
-    expect(m.get('r1').ref).toBe('room:r1@3-9');
-    expect(m.get('r2').ref).toBe('room:r2@4');
-    expect(m.get('r3').ref).toBe('room:r3');
+    expect(m.get('r1').map((c) => c.ref)).toEqual(['room:r1@3-9']);
+    expect(m.get('r2').map((c) => c.ref)).toEqual(['room:r2@4']);
+    expect(m.get('r3').map((c) => c.ref)).toEqual(['room:r3']);
+  });
+
+  it('roomIdemCause: `room:<id>#<idem>` for a valid key, else the bare room cause', () => {
+    expect(roomIdemCause('r1', 'abcd1234-ef56')).toEqual({ kind: 'room_message', ref: 'room:r1#abcd1234-ef56', at: NOW });
+    for (const bad of [null, undefined, '', 'short', 'has space 123', 'a'.repeat(65), 7]) expect(roomIdemCause('r1', bad).ref).toBe('room:r1');
+  });
+
+  it('roomBatchCauses: seq span, then one #idem cause per seq-less message; neither makes the room bare', () => {
+    const A = 'aaaaaaaa-1111', B = 'bbbbbbbb-2222';
+    const refs = (msgs, room = 'r1') => roomBatchCauses(msgs).get(room).map((c) => c.ref);
+    expect(refs([{ roomId: 'r1', idem: A }, { roomId: 'r1', seq: 5 }, { roomId: 'r1', idem: B }, { roomId: 'r1', seq: 2 }]))
+      .toEqual(['room:r1@2-5', `room:r1#${A}`, `room:r1#${B}`]);
+    expect(refs([{ roomId: 'r1', idem: A }, { roomId: 'r1', idem: A }])).toEqual([`room:r1#${A}`]);
+    // a seq'd message that also carries an idem is covered by the span
+    expect(refs([{ roomId: 'r1', seq: 4, idem: A }])).toEqual(['room:r1@4']);
+    // a message with neither, or an unusable key, leaves only the bare cause
+    expect(refs([{ roomId: 'r1', idem: A }, { roomId: 'r1' }])).toEqual(['room:r1']);
+    expect(refs([{ roomId: 'r1', seq: 3 }, { roomId: 'r1', idem: 'bad key' }])).toEqual(['room:r1']);
+  });
+
+  it('roomBatchCauses: past the idem cap the room falls back to the bare cause', () => {
+    const mk = (n) => Array.from({ length: n }, (_, i) => ({ roomId: 'r1', idem: `idem-key-${i}` }));
+    expect(roomBatchCauses(mk(8)).get('r1')).toHaveLength(8);
+    expect(roomBatchCauses([...mk(9), { roomId: 'r1', seq: 3 }]).get('r1').map((c) => c.ref)).toEqual(['room:r1']);
+  });
+
+  it('merged room causes keep a stable order and dedup', () => {
+    const A = 'aaaaaaaa-1111';
+    const byRoom = roomBatchCauses([{ roomId: 'r1', idem: A }, { roomId: 'r2', seq: 1 }, { roomId: 'r1', seq: 7 }]);
+    const merged = mergeCauses([byRoom.get('r1'), byRoom.get('r2'), byRoom.get('r1')]);
+    expect(merged.map((c) => c.ref)).toEqual(['room:r1@7', `room:r1#${A}`, 'room:r2@1']);
+  });
+
+  it('bridgeCause: `other` naming the bridge-made turn, never a carry_on', () => {
+    expect(bridgeCause('crash_recovery')).toEqual({ kind: 'other', ref: 'bridge:crash_recovery', at: NOW });
+    expect(bridgeCause('a b:c').ref).toBe('bridge:a_b_c');
   });
 
   it('carryOnCause: names the journal\'s record when the id has its shape, else the kind alone', () => {

@@ -7,7 +7,7 @@ import {
 } from '../lib/crash-recovery.js';
 import { processTableCommand } from '../lib/process-table.js';
 import { noticeMeta } from '../lib/system-notice.js';
-import { carryOnCause } from '../lib/turn-cause.js';
+import { bridgeCause } from '../lib/turn-cause.js';
 
 const source = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 
@@ -185,9 +185,9 @@ describe('texts', () => {
 describe('wiring in index.js', () => {
   const fn = source.slice(source.indexOf('function onCrashRestart('), source.indexOf('function createSession('));
 
-  it('carries a mid-turn crash on through carryOnConvo with a carry_on cause', () => {
-    expect(fn).toMatch(/if \(wasBusy\) \{[\s\S]*?carryOnConvo\(convoId, target, null, text, undefined, \{ causes: \[carryOnCause\(\)\], keepRestartBudget: true \}\)/);
-    expect(carryOnCause().kind).toBe('carry_on');
+  it('carries a mid-turn crash on through carryOnConvo with a bridge `other` cause (not a Coordinator carry-on)', () => {
+    expect(fn).toMatch(/if \(wasBusy\) \{[\s\S]*?carryOnConvo\(convoId, target, null, text, undefined, \{ causes: \[bridgeCause\('crash_recovery'\)\], keepRestartBudget: true \}\)/);
+    expect(bridgeCause('crash_recovery')).toMatchObject({ kind: 'other', ref: 'bridge:crash_recovery' });
     const carry = source.slice(source.indexOf('async function carryOnConvo('), source.indexOf('async function carryOnConvo(') + 2400);
     expect(carry).toContain('journalRouteTextToSession(target, text, { bridgeOrigin: true, causes, keepRestartBudget })');
   });
