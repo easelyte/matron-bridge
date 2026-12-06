@@ -13,3 +13,21 @@ it('takes Codex cumulative deltas and excludes cached input from uncached input'
   const t = parseCodexTelemetry([token(100, 20, 50), { type: 'turn_context', payload: { model: 'gpt' } }, token(150, 30, 70)].map(x => JSON.stringify(x)).join('\n'));
   expect(codexModelUsage(t.model, t.turnUsage)).toEqual([{ model: 'gpt', inputTokens: 30, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 0 }]);
 });
+
+it('counts one turn from its own API messages, not the session-wide modelUsage', async () => {
+  const { noteAssistantUsage, takeTurnUsage } = await import('../lib/usage-tokens.js');
+  const session = {};
+  const a = (id, model, usage) => ({ type: 'assistant', message: { id, model, usage } });
+  // One message split over two content blocks repeats its usage: count it once.
+  noteAssistantUsage(session, a('m1', 'claude-opus-5-5', { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100 }));
+  noteAssistantUsage(session, a('m1', 'claude-opus-5-5', { input_tokens: 10, output_tokens: 7, cache_read_input_tokens: 100 }));
+  noteAssistantUsage(session, a('m2', 'claude-opus-5-5', { input_tokens: 2, output_tokens: 3, cache_creation_input_tokens: 40 }));
+  noteAssistantUsage(session, a('s1', 'claude-sonnet-5-5', { input_tokens: 1, output_tokens: 1 }));
+  noteAssistantUsage(session, a('x', '<synthetic>', { input_tokens: 9, output_tokens: 9 }));
+  expect(takeTurnUsage(session)).toEqual([
+    { model: 'claude-opus-5-5', inputTokens: 12, outputTokens: 10, cacheReadInputTokens: 100, cacheCreationInputTokens: 40 },
+    { model: 'claude-sonnet-5-5', inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+  ]);
+  // The next turn starts from zero.
+  expect(takeTurnUsage(session)).toEqual([]);
+});
