@@ -5904,7 +5904,7 @@ function handleClaudeEvent(session, event) {
     }
 
     case 'result': {
-      const models = takeTurnUsage(session) || [];
+      const models = takeTurnUsage(session);
       if (models.length) journalPublisher.publishUsageTokens({
         convo_id: journalConvoIdFor(session), agent: 'claude',
         turn_id: event.uuid || randomUUID(), ts: Date.now(), models,

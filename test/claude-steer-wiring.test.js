@@ -89,6 +89,8 @@ function setup({ session: overrides = {}, steerEnabled = true } = {}) {
     commitDispatchedUserTurn: vi.fn(),
     sendTextToSession: vi.fn(() => true),
     extractTextContent: (event) => event.result || '',
+    noteAssistantUsage: () => {},
+    takeTurnUsage: () => [],
     isLoginExpiredText: () => false,
     isSidechainEvent: () => false,
     sessionHasBackgroundWork: () => false,
