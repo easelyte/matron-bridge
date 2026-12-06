@@ -60,7 +60,7 @@ import { createConsentClient } from './lib/consent-client.js';
 import { createConsentHandlers, formatConsentNudge } from './lib/consent-tools.js';
 import { createSharingClient } from './lib/sharing-client.js';
 import { personOfSender, personLabel, foreignFlagPath, setForeignFlag, clearForeignFlag, foreignHookOutput, claudeSessionFlagKey, claudeSessionFlagDir } from './lib/foreign-turn.js';
-import { foreignGateBlockedReason, managedHookPolicy } from './lib/claude-managed-settings.js';
+import { foreignGateBlockedReason, managedHookPolicy, managedBypassDisabled } from './lib/claude-managed-settings.js';
 import { createForeignSessions } from './lib/foreign-session.js';
 import { createSharingHandlers } from './lib/sharing-tools.js';
 import { createUnseenClient } from './lib/unseen-client.js';
@@ -235,7 +235,7 @@ import { createInflightMarker } from './lib/inflight-marker.js';
 import { cancelQueuedItem, countUserQueued, dispatchBusyQueueMagicWord, handleBusyQueueMagicWord, notifyQueuedMessage, resolveQueueReleaseTap, scopedQueueRelease } from './lib/busy-queue.js';
 import { DEFAULT_EDIT_HOLD_MS } from './lib/queue-edit-hold.js';
 import { handlePickerValue, isResumeConvoId } from './lib/picker-dispatch.js';
-import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardRootBypass, ROOT_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, foreignGateEntry, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
+import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, foreignGateEntry, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
 import { createPlanApprovalItems } from './lib/plan-approval-items.js';
 import { sessionPermissionSnapshot } from './lib/permission-eval.js';
 import { createSlowToolNotices, renderSlowToolNotice, slowToolNoticeSummary, resolveSlowToolNoticeMs, resolveSlowToolReminderMs } from './lib/slow-tool-notice.js';
@@ -433,6 +433,8 @@ const DEFAULT_BYPASS_MODE = MATRON_PERMISSION_MODE !== 'auto';
 // at boot; each affected spawn also downgrades to auto and warns the room.
 if (isRootOutsideSandbox()) {
   console.warn(`[permissions] ${ROOT_BYPASS_WARNING}`);
+} else if (managedBypassDisabled()) {
+  console.warn(`[permissions] ${MANAGED_BYPASS_WARNING}`);
 }
 // Idle reaping: a session is killed if no activity (incoming user message OR
 // outgoing assistant text posted to the chat) is observed within this window.
@@ -2804,12 +2806,12 @@ function journalFlushForSession(session) {
   }
 }
 
-// Room card for a root-downgraded spawn (lib/permission-prompt.js
-// guardRootBypass). Must run after the session is in `sessions`: sendToRoom
+// Room card for a spawn downgraded from bypass (lib/permission-prompt.js
+// guardSpawnBypass: root, or managed settings that disable bypass). Must run after the session is in `sessions`: sendToRoom
 // mirrors into the journal via sessions.get(roomId) and drops the notice for
 // a room with no live entry.
-function postRootBypassWarning(roomId) {
-  Promise.resolve(sendToRoom(roomId, ROOT_BYPASS_WARNING)).catch(() => {});
+function postBypassDowngradeWarning(roomId, warning) {
+  Promise.resolve(sendToRoom(roomId, warning)).catch(() => {});
 }
 
 // Coordinator role for one spawn (spec 2026-09-23 §2a). createSession is
@@ -3053,10 +3055,10 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     ? options.mcpExtras
     : (Array.isArray(persistedForRoom?.mcpExtras) ? persistedForRoom.mcpExtras : []);
   const requestedBypassMode = resolveBypassMode(options.bypass, persistedForRoom?.bypassMode, DEFAULT_BYPASS_MODE);
-  // Root guard: the session's persisted choice stays as requested; only the
-  // spawn args downgrade (see guardRootBypass).
-  const { bypass: bypassMode, downgraded: rootDowngraded } = guardRootBypass(requestedBypassMode);
-  if (rootDowngraded) console.warn(`[permissions] ${roomId}: ${ROOT_BYPASS_WARNING}`);
+  // Root and managed-policy guard: the session's persisted choice stays as
+  // requested; only the spawn args downgrade (see guardSpawnBypass).
+  const { bypass: bypassMode, warning: bypassDowngradeWarning } = guardSpawnBypass(requestedBypassMode);
+  if (bypassDowngradeWarning) console.warn(`[permissions] ${roomId}: ${bypassDowngradeWarning}`);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
   const shareEnabled = effectiveMcpExtras.includes('share');
   const { pageLinkPinnedRoots, showFilePinnedRoots, showFileToken } = pinSessionRoots({
@@ -3465,10 +3467,10 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   }
   journalSeedTitle(session, { incomingHint: options.journalTitleHint, persistedHint: persistedMode?.journalTitleHint, reattaching: options.journalConvoId != null });
   journalSpawnStatus(session);
-  // The root-downgrade card goes out only now: sendToRoom journals through
+  // The bypass-downgrade card goes out only now: sendToRoom journals through
   // sessions.get(roomId), which is empty until the sessions.set above, so a
   // fresh !start / RPC start / recreateSession spawn would drop it.
-  if (rootDowngraded) postRootBypassWarning(roomId);
+  if (bypassDowngradeWarning) postBypassDowngradeWarning(roomId, bypassDowngradeWarning);
   if (interactiveSpawnError) reportInteractiveFallback(session, interactiveSpawnError, persistedMode);
   return session;
 }
@@ -4050,8 +4052,9 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // Interactive sessions run bypassed; under root (where Claude Code exits 1
   // on the bypass flag) they fall back to auto mode, whose TUI permission
   // prompts lib/prompt-detector.js already surfaces as Matron yes/no cards.
-  const { bypass: ivBypass, downgraded: ivRootDowngraded } = guardRootBypass(true);
-  if (ivRootDowngraded) console.warn(`[permissions] ${roomId}: ${ROOT_BYPASS_WARNING}`);
+  // Managed settings that disable bypass mode fall back the same way.
+  const { bypass: ivBypass, warning: ivBypassWarning } = guardSpawnBypass(true);
+  if (ivBypassWarning) console.warn(`[permissions] ${roomId}: ${ivBypassWarning}`);
   const matronMd = loadMatronMd(cwd);
   // A bridge-made worktree adds its notice ahead of the repository's MATRON.md.
   const worktreeInfo = worktreeService.info(cwd);
@@ -4478,7 +4481,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // Subagent activity watcher — see createSession() for the rationale.
   setupSubagentWatcher(session, cwd, sessionId);
   // After sessions.set for the same reason as in createSession.
-  if (ivRootDowngraded) postRootBypassWarning(roomId);
+  if (ivBypassWarning) postBypassDowngradeWarning(roomId, ivBypassWarning);
   return session;
 }
 
