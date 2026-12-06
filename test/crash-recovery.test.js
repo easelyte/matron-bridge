@@ -7,7 +7,7 @@ import {
 } from '../lib/crash-recovery.js';
 import { processTableCommand } from '../lib/process-table.js';
 import { noticeMeta } from '../lib/system-notice.js';
-import { bridgeCause } from '../lib/turn-cause.js';
+import { bridgeCause, mergeCauses } from '../lib/turn-cause.js';
 
 const source = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 
@@ -182,11 +182,26 @@ describe('texts', () => {
   });
 });
 
+describe('crash recovery causes', () => {
+  it('the recovery turn carries the interrupted turn causes next to the bridge cause', () => {
+    const user = { kind: 'user_message', ref: 'c1:7', at: 1 };
+    const merged = mergeCauses([bridgeCause('crash_recovery'), [user]]);
+    expect(merged.map(c => c.kind)).toEqual(['other', 'user_message']);
+    expect(merged[1]).toEqual(user);
+  });
+
+  it('a turn with no causes leaves just the bridge cause', () => {
+    expect(mergeCauses([bridgeCause('crash_recovery'), null]).map(c => c.ref)).toEqual(['bridge:crash_recovery']);
+  });
+});
+
 describe('wiring in index.js', () => {
   const fn = source.slice(source.indexOf('function onCrashRestart('), source.indexOf('function createSession('));
 
   it('carries a mid-turn crash on through carryOnConvo with a bridge `other` cause (not a Coordinator carry-on)', () => {
-    expect(fn).toMatch(/if \(wasBusy\) \{[\s\S]*?carryOnConvo\(convoId, target, null, text, undefined, \{ causes: \[bridgeCause\('crash_recovery'\)\], keepRestartBudget: true \}\)/);
+    expect(fn).toMatch(/if \(wasBusy\) \{[\s\S]*?carryOnConvo\(convoId, target, null, text, undefined, \{ causes: mergeCauses\(\[bridgeCause\('crash_recovery'\), interruptedCauses\]\), keepRestartBudget: true \}\)/);
+    // read from the old session before the delayed turn, not from the replacement
+    expect(fn).toContain('const interruptedCauses = causesForAsk(session);');
     expect(bridgeCause('crash_recovery')).toMatchObject({ kind: 'other', ref: 'bridge:crash_recovery' });
     const carry = source.slice(source.indexOf('async function carryOnConvo('), source.indexOf('async function carryOnConvo(') + 2400);
     expect(carry).toContain('journalRouteTextToSession(target, text, { bridgeOrigin: true, causes, keepRestartBudget })');

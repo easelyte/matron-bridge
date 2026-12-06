@@ -20,6 +20,47 @@ function fsWith(overrides) {
   return new Proxy(fs, { get: (target, prop) => (prop in overrides ? overrides[prop] : target[prop]) });
 }
 
+describe('restart note causes', () => {
+  const user = { kind: 'user_message', ref: 'c1:3', at: 5 };
+
+  it('stores and returns the causes of the writing turn', () => {
+    const { file } = tmpFile();
+    const store = createRestartNotes({ file, now: () => NOW });
+    store.put('c1', 'n', [user]);
+    expect(store.peek()[0].causes).toEqual([user]);
+  });
+
+  it('drops invalid cause entries and omits the field when nothing is left', () => {
+    const { file } = tmpFile();
+    const store = createRestartNotes({ file, now: () => NOW });
+    store.put('c1', 'n', [{ kind: 'bogus' }, 'x', user]);
+    store.put('c2', 'n', [{ kind: 'bogus' }]);
+    store.put('c3', 'n');
+    const notes = store.peek();
+    expect(notes.find(n => n.convoId === 'c1').causes).toEqual([user]);
+    expect('causes' in notes.find(n => n.convoId === 'c2')).toBe(false);
+    expect('causes' in notes.find(n => n.convoId === 'c3')).toBe(false);
+  });
+
+  it('an old entry without causes still loads and is delivered without any', () => {
+    const { file } = tmpFile();
+    fs.writeFileSync(file, JSON.stringify([{ convoId: 'c1', text: 'old', writtenAt: NOW - MIN }]));
+    const store = createRestartNotes({ file, now: () => NOW });
+    expect(store.peek()).toHaveLength(1);
+    const { deliveries } = takeNoteDeliveries({ store, stale: [], resumable: new Set(['c1']), now: () => NOW });
+    expect(deliveries).toHaveLength(1);
+    expect('causes' in deliveries[0]).toBe(false);
+  });
+
+  it('takeNoteDeliveries hands the stored causes on to the delivery', () => {
+    const { file } = tmpFile();
+    const store = createRestartNotes({ file, now: () => NOW - MIN });
+    store.put('c1', 'n', [user]);
+    const { deliveries } = takeNoteDeliveries({ store, stale: [], resumable: new Set(['c1']), now: () => NOW });
+    expect(deliveries[0].causes).toEqual([user]);
+  });
+});
+
 describe('restart note store', () => {
   it('keeps one note per conversation; a newer note replaces the older', () => {
     const { file } = tmpFile();

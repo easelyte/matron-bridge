@@ -291,12 +291,21 @@ describe('daily repeating reminders (repeat + tz)', () => {
 describe('restart_note', () => {
   const notesStub = () => ({ put: vi.fn() });
 
+  it('stores the causes of the turn that wrote the note', async () => {
+    const restartNotes = notesStub();
+    const { h, session } = fixture({ restartNotes });
+    const causes = [{ kind: 'user_message', ref: 'c1:3', at: 1 }];
+    session.currentTurn = { causes, startedAt: 1 };
+    await h.create({ roomId: '!r:s', text: 'n', restart_note: true });
+    expect(restartNotes.put).toHaveBeenCalledWith('c1', 'n', causes);
+  });
+
   it('holds a note for the calling conversation and arms no timer', async () => {
     const restartNotes = notesStub();
     const { h, store, saves } = fixture({ restartNotes });
     const r = await h.create({ roomId: '!r:s', text: ' resume the migration ', restart_note: true });
     expect(r.status).toBe(201);
-    expect(restartNotes.put).toHaveBeenCalledWith('c1', ' resume the migration ');
+    expect(restartNotes.put).toHaveBeenCalledWith('c1', ' resume the migration ', null);
     expect(store.listForConvo('c1')).toHaveLength(0);
     expect(saves).toHaveLength(0);
   });
