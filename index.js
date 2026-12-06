@@ -2964,12 +2964,16 @@ function onCrashRestart(session, restarted, exitCode, signal = null) {
     }
     if (wasBusy) {
       const text = recoveryPrompt({ exitCode, signal });
+      // The interrupted turn's causes, read now: the recovery turn does the
+      // same work resumed, so an ask made there still names what started it.
+      const interruptedCauses = causesForAsk(session);
       const timer = setTimeout(() => {
         const target = sessions.get(restarted.roomId);
         if (!target || !target.alive) return;
         // The bridge's own recovery turn: not the user's message and not a
-        // Coordinator carry-on, so an `other` cause (bridgeCause).
-        void carryOnConvo(convoId, target, null, text, undefined, { causes: [bridgeCause('crash_recovery')], keepRestartBudget: true });
+        // Coordinator carry-on, so an `other` cause (bridgeCause), plus the
+        // causes of the turn the crash cut off.
+        void carryOnConvo(convoId, target, null, text, undefined, { causes: mergeCauses([bridgeCause('crash_recovery'), interruptedCauses]), keepRestartBudget: true });
       }, CRASH_RECOVERY_DELAY_MS);
       timer.unref?.();
     }
@@ -16100,7 +16104,7 @@ async function deliverRestartNote(note) {
     if (!target) return false;
     const result = await journalRouteTextToSession(target,
       restartNoteTurnText(note.text, note.ageMs, frameSafeBody, note.interrupted),
-      { bridgeOrigin: true, causes: [bridgeCause('restart_note')] });
+      { bridgeOrigin: true, causes: mergeCauses([bridgeCause('restart_note'), note.causes]) });
     return result !== false;
   } catch (e) {
     try { console.warn(`[restart-note] delivery to convo=${note.convoId} failed: ${e?.message ?? e}`); } catch { /* logging must never throw */ }
