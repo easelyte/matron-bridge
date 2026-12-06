@@ -7,6 +7,9 @@ import {
   resolveBypassMode,
   isRootOutsideSandbox,
   guardRootBypass,
+  guardSpawnBypass,
+  ROOT_BYPASS_WARNING,
+  MANAGED_BYPASS_WARNING,
   createPermissionRegistry,
   resolvePermissionTimeoutMs,
   permissionInputRefusal,
@@ -414,5 +417,44 @@ describe('guardRootBypass', () => {
       '--permission-mode', 'auto',
       '--permission-prompt-tool', 'mcp__ask-user__permission_request',
     ]);
+  });
+});
+
+describe('guardSpawnBypass', () => {
+  const user = { getuid: () => 1001, env: {} };
+
+  it('keeps bypass when nothing forbids it', () => {
+    expect(guardSpawnBypass(true, { ...user, managedBypassDisabled: false }))
+      .toEqual({ bypass: true, downgraded: false, warning: null });
+  });
+
+  it('downgrades bypass to auto when the managed settings disable bypass mode', () => {
+    const got = guardSpawnBypass(true, { ...user, managedBypassDisabled: true });
+    expect(got).toEqual({ bypass: false, downgraded: true, warning: MANAGED_BYPASS_WARNING });
+    expect(permissionSpawnArgs(got.bypass)).toEqual([
+      '--permission-mode', 'auto',
+      '--permission-prompt-tool', 'mcp__ask-user__permission_request',
+    ]);
+  });
+
+  it('reads the managed settings files when not told', () => {
+    const fsImpl = {
+      readFileSync: (p) => {
+        if (p === '/etc/claude-code/managed-settings.json') return JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } });
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+      readdirSync: () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); },
+    };
+    expect(guardSpawnBypass(true, { ...user, platform: 'linux', fsImpl }).warning).toBe(MANAGED_BYPASS_WARNING);
+  });
+
+  it('leaves an auto session alone', () => {
+    expect(guardSpawnBypass(false, { ...user, managedBypassDisabled: true }))
+      .toEqual({ bypass: false, downgraded: false, warning: null });
+  });
+
+  it('gives the root reason first when both apply', () => {
+    expect(guardSpawnBypass(true, { getuid: () => 0, env: {}, managedBypassDisabled: true }))
+      .toEqual({ bypass: false, downgraded: true, warning: ROOT_BYPASS_WARNING });
   });
 });

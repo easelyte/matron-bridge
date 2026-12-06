@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  managedSettingsLocations, readManagedSettings, managedHookPolicy, foreignGateBlockedReason, MANAGED_GATE_HOOK,
+  managedSettingsLocations, readManagedSettings, managedHookPolicy, foreignGateBlockedReason, managedBypassDisabled, MANAGED_GATE_HOOK,
 } from '../lib/claude-managed-settings.js';
 
 // A fake file system holding just the managed settings files.
@@ -82,5 +82,30 @@ describe('foreignGateBlockedReason', () => {
 
   it('all hooks off: blocked, even with the managed gate', () => {
     expect(foreignGateBlockedReason(opts({ [BASE]: JSON.stringify({ disableAllHooks: true, ...gateHook() }) }))).toMatch(/disableAllHooks/);
+  });
+});
+
+describe('managedBypassDisabled', () => {
+  it('is false with no managed settings', () => {
+    expect(managedBypassDisabled(opts({}))).toBe(false);
+  });
+
+  it('is true when the base file disables bypass mode', () => {
+    expect(managedBypassDisabled(opts({ [BASE]: JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } }) }))).toBe(true);
+  });
+
+  it('is true when only a drop-in disables bypass mode', () => {
+    expect(managedBypassDisabled(opts({
+      [BASE]: JSON.stringify({ permissions: { allow: ['Bash(ls:*)'] } }),
+      [`${DROP}/50-policy.json`]: JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } }),
+    }))).toBe(true);
+  });
+
+  it('skips hidden drop-ins, as Claude Code does', () => {
+    expect(managedBypassDisabled(opts({ [`${DROP}/.retired.json`]: JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } }) }))).toBe(false);
+  });
+
+  it('ignores other values and other keys', () => {
+    expect(managedBypassDisabled(opts({ [BASE]: JSON.stringify({ permissions: { disableBypassPermissionsMode: 'enable' }, disableBypassPermissionsMode: 'disable' }) }))).toBe(false);
   });
 });
