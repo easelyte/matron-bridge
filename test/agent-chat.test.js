@@ -33,7 +33,7 @@ function makeFixture(overrides = {}) {
     fetchRoster: async () => ROSTER,
     fetchMessages: async () => ({ events: [] }),
     upsertConvo: (convoId, opts) => calls.push({ call: 'upsertConvo', convoId, opts }),
-    publishText: (convoId, payload) => calls.push({ call: 'publishText', convoId, payload }),
+    publishText: (convoId, payload, options) => calls.push({ call: 'publishText', convoId, payload, ...(options?.idemKey ? { idemKey: options.idemKey } : {}) }),
     ...overrides.publisher,
   };
   const registry = createAgentRooms({ log: { warn: () => {} } });
@@ -2055,7 +2055,23 @@ describe('local (same-bridge) rooms', () => {
       const id = localRoom(f);
       const res = await f.handlers.chatSend({ roomId: '!guest', room_id: id, message: 'hello owner' });
       expect(res.status).toBe(200);
-      expect(f.routeLocalRoomMessage).toHaveBeenCalledWith(id, '!guest', 'hello owner');
+      expect(f.routeLocalRoomMessage).toHaveBeenCalledWith(id, '!guest', 'hello owner', expect.any(String));
+    });
+
+    it('publishes and hands off a same-bridge message under ONE idem key', async () => {
+      const f = makeFixture();
+      const id = localRoom(f);
+      await f.handlers.chatSend({ roomId: '!guest', room_id: id, message: 'hello owner' });
+      const pub = f.calls.find((c) => c.call === 'publishText' && c.payload.body === 'hello owner');
+      expect(pub.idemKey).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+      expect(f.routeLocalRoomMessage.mock.calls.at(-1)[3]).toBe(pub.idemKey);
+    });
+
+    it('a remote room publishes with no idem key of its own', async () => {
+      const f = makeFixture();
+      f.rooms.record('room-r', { role: 'guest', state: 'joined', sessionRoomId: '!sess' });
+      await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-r', message: 'hi' });
+      expect(f.calls.find((c) => c.call === 'publishText' && c.payload.body === 'hi').idemKey).toBeUndefined();
     });
 
     it('does NOT route remote rooms locally', async () => {
@@ -2195,7 +2211,7 @@ describe('chatStart reuse (one room per session pair)', () => {
     expect(again.body.note).toMatch(/existing room reused/);
     // A same-bridge peer never hears the journal echo of an own-device agent
     // frame, so the reused-room publish has to take the local hop too.
-    expect(routeLocalRoomMessage).toHaveBeenCalledWith(first.body.room_id, '!sess', good.message);
+    expect(routeLocalRoomMessage).toHaveBeenCalledWith(first.body.room_id, '!sess', good.message, expect.any(String));
     // …and from the guest's side too: the pair keeps one chat, whichever end
     // asks. The guest names the OWNER's conversation as its target, which is a
     // different targetConvoId — so a local room can only be keyed on the two
@@ -2637,7 +2653,7 @@ describe('mute wiring (source inspection)', () => {
 
   it('the unmute tap takes the local hop so a same-bridge peer AGENT hears it', () => {
     const body = fnBody('resolveRoomMuteTap');
-    expect(body).toMatch(/room\.guestSessionRoomId != null[\s\S]{0,300}routeLocalRoomMessage\(roomId, sessionKey, line\)/);
+    expect(body).toMatch(/room\.guestSessionRoomId != null[\s\S]{0,300}routeLocalRoomMessage\(roomId, sessionKey, line, idemKey\)/);
   });
 
   it('reserves the card identity BEFORE publishing it, and offers the room-scoped value', () => {
@@ -2792,10 +2808,10 @@ describe('review findings (mute + reuse seams)', () => {
       guestSessionRoomId: '!guest', guestState: 'joined', peerDeviceId: 1, title: 'M:ab ↔️ M:cd',
     });
     await f.handlers.chatMute({ roomId: '!sess', room_id: 'room-l', reason: 'looping' });
-    expect(f.routeLocalRoomMessage).toHaveBeenCalledWith('room-l', '!sess', expect.stringMatching(/^🔇 /));
+    expect(f.routeLocalRoomMessage).toHaveBeenCalledWith('room-l', '!sess', expect.stringMatching(/^🔇 /), expect.any(String));
     f.routeLocalRoomMessage.mockClear();
     await f.handlers.chatUnmute({ roomId: '!sess', room_id: 'room-l' });
-    expect(f.routeLocalRoomMessage).toHaveBeenCalledWith('room-l', '!sess', expect.stringMatching(/^🔊 /));
+    expect(f.routeLocalRoomMessage).toHaveBeenCalledWith('room-l', '!sess', expect.stringMatching(/^🔊 /), expect.any(String));
   });
 
   it('mutes from the GUEST binding of a local room, announcing to the owner', async () => {

@@ -344,10 +344,10 @@ describe('resume note delivery wiring', () => {
     expect(index).toMatch(/discard: \(entries\) => restartNotes\.discard\(entries\)/);
     expect(index).not.toMatch(/restartNotes\.take\(/);
   });
-  it('delivers through a function that reports failure, with the carry-on cause', () => {
+  it('delivers through a function that reports failure, with a bridge `other` cause', () => {
     const fn = index.slice(index.indexOf('async function deliverRestartNote'), index.indexOf('function publishNoteRecoveryCard'));
     expect(fn).toMatch(/journalRouteTextToSession\(target,/);
-    expect(fn).toMatch(/causes: \[carryOnCause\(\)\]/);
+    expect(fn).toMatch(/causes: \[bridgeCause\('restart_note'\)\]/);
     expect(fn).toMatch(/return false;/);
   });
   it('refuses to deliver while shutting down, and the delivery is told the bridge is going down', () => {

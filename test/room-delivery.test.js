@@ -203,6 +203,23 @@ describe('createRoomDelivery', () => {
     expect(injectTurn.mock.calls[1][2]).toEqual({ causes: [causeOf('room_message', 'room:room-1@31')] });
   });
 
+  it('a same-bridge batch with no seqs cites each message by its idem key', () => {
+    const { delivery, injectTurn } = makeDelivery();
+    const session = { alive: true, busy: true };
+    delivery.deliver(session, 'k1', msg({ idem: 'idem-aaaa-1' }));
+    delivery.deliver(session, 'k1', msg({ body: 'again', idem: 'idem-bbbb-2' }));
+    session.busy = false;
+    delivery.flush(session, 'k1');
+    expect(injectTurn.mock.calls[0][2]).toEqual({ causes: [causeOf('room_message', 'room:room-1#idem-aaaa-1'), causeOf('room_message', 'room:room-1#idem-bbbb-2')] });
+    // One message of the room without a key makes the bare cause cover it all.
+    session.busy = true;
+    delivery.deliver(session, 'k1', msg({ idem: 'idem-cccc-3' }));
+    delivery.deliver(session, 'k1', msg({ body: 'no key' }));
+    session.busy = false;
+    delivery.flush(session, 'k1');
+    expect(injectTurn.mock.calls[1][2]).toEqual({ causes: [causeOf('room_message', 'room:room-1')] });
+  });
+
   it('a foreign turn carries its causes beside the foreign meta', () => {
     const { delivery, injectTurn } = makeDelivery();
     delivery.deliver({ alive: true, busy: false }, 'k1', msg({ roomId: 'r-p', foreign: { person: 'p' } }));
