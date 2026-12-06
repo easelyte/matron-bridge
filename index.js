@@ -320,6 +320,7 @@ import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
 import { deepseekKeyEnv } from './lib/deepseek-provider.js';
 import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
+import { parseClaudeModelUsage, codexModelUsage } from './lib/usage-tokens.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
 
 const DEFAULT_BRIDGE_CLAUDE_MD_PATH = path.join(__dirname, 'BRIDGE_CLAUDE.md');
@@ -3684,6 +3685,8 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   codex.on('spawn', ({ child, args }) => {
     session.proc = child;
     session._codexTurnFinished = false;
+    session._usageTurnId = randomUUID();
+    session._usageTurnStartedAt = Date.now();
     session._codexLastError = null;
     session._codexCompletedUsage = null;
     session._codexHadAssistantMessage = false;
@@ -3715,6 +3718,28 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   });
   codex.on('turn-exit', ({ code, signal, stderr, sawTurnCompleted }) => {
     clearInterval(session._codexTelemetryTimer);
+    if ((sawTurnCompleted || session._codexCompletedUsage) && session._usageTurnId) {
+      const threadId = session.claudeSessionId;
+      const turnId = session._usageTurnId;
+      const startedAt = session._usageTurnStartedAt;
+      session._usageTurnId = null;
+      const convoId = journalConvoIdFor(session);
+      const completedUsage = session._codexCompletedUsage;
+      const fallbackModel = codexSessionOptions(session).model;
+      const account = session._codexMetadata?.account?.id || session._codexMetadata?.account?.email;
+      const ts = Date.now();
+      void codexTelemetryReader.read(threadId).then(telemetry => {
+        // A rollout read can lag the completion or race the next turn.
+        // Use the known terminal delta first; only fall back to a rollout
+        // delta whose context was recorded during this turn.
+        const current = telemetry.turnAt >= startedAt && telemetry.turnAt <= ts;
+        const models = codexModelUsage((current && telemetry.model) || fallbackModel,
+          completedUsage || (current && telemetry.turnUsage));
+        if (models.length) journalPublisher.publishUsageTokens({
+          convo_id: convoId, agent: 'codex', turn_id: turnId, ts, models, ...(account ? { account } : {}),
+        });
+      });
+    }
     void refreshCodexTelemetry(session, { force: true });
     if (session.alive && !sessionHasFreshCodexLimits(session)) void refreshCodexMetadata(session);
     session.proc = codex.transport === 'app-server' ? codex.child : null;
@@ -5875,6 +5900,12 @@ function handleClaudeEvent(session, event) {
     }
 
     case 'result': {
+      const models = (event.modelUsage || event.model_usage) ? parseClaudeModelUsage(event) : [];
+      if (models.length) journalPublisher.publishUsageTokens({
+        convo_id: journalConvoIdFor(session), agent: 'claude',
+        turn_id: event.uuid || randomUUID(), ts: Date.now(), models,
+        account: getAccountEmail() || undefined,
+      });
       // The turn is over however it ended (success, error, interrupt): no
       // tool call is in flight, so no slow-tool notice may survive it.
       session.slowToolNotices?.reset();
