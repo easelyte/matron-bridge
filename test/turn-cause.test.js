@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { steerOriginFromCauses } from '../lib/claude-steer.js';
 import {
   CAUSE_KINDS, CAUSES_MAX, CAUSE_REF_MAX,
-  cause, userMessageCause, itemCause, routineCause, spawnOutcomeCause, roomMessageCause, roomBatchCauses, roomIdemCause, bridgeCause, carryOnCause, plainCause, spawnedCause,
+  cause, userMessageCause, itemCause, routineCause, spawnOutcomeCause, roomMessageCause, roomBatchCauses, roomIdemCause, roomFrameCause, bridgeCause, carryOnCause, plainCause, spawnedCause,
   mergeCauses, mergeTurnCauses, mergeIntoTurn, queueCauses, tagCauses, tappedAction, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, causesForAsk,
 } from '../lib/turn-cause.js';
 
@@ -76,6 +76,13 @@ describe('builders', () => {
   it('roomIdemCause: `room:<id>#<idem>` for a valid key, else the bare room cause', () => {
     expect(roomIdemCause('r1', 'abcd1234-ef56')).toEqual({ kind: 'room_message', ref: 'room:r1#abcd1234-ef56', at: NOW });
     for (const bad of [null, undefined, '', 'short', 'has space 123', 'a'.repeat(65), 7]) expect(roomIdemCause('r1', bad).ref).toBe('room:r1');
+  });
+
+  it('roomFrameCause: a frame by its seq, else by its idem, else bare', () => {
+    expect(roomFrameCause('r1', 42, 'abcd1234-ef56').ref).toBe('room:r1@42');
+    expect(roomFrameCause('r1', undefined, 'abcd1234-ef56').ref).toBe('room:r1#abcd1234-ef56');
+    expect(roomFrameCause('r1', 0, 'abcd1234-ef56').ref).toBe('room:r1#abcd1234-ef56');
+    expect(roomFrameCause('r1', null, null).ref).toBe('room:r1');
   });
 
   it('roomBatchCauses: seq span, then one #idem cause per seq-less message; neither makes the room bare', () => {

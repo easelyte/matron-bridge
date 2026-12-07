@@ -75,7 +75,7 @@ describe('turn causes reach sendToSession from every turn source', () => {
     // by a wait joins the running turn with its own.
     const deliverTo = fnBody('function deliverRoomFrameTo(');
     expect(deliverTo.match(/at: frame\.ts, seq: frame\.seq,/g)).toHaveLength(2);
-    expect(deliverTo).toContain('joinHeldTurn(session, [roomMessageCause(frame.convo_id, frame.seq)]);');
+    expect(deliverTo).toContain('joinHeldTurn(session, [roomFrameCause(frame.convo_id, frame.seq, frame.idem)]);');
     const fire = fnBody('async function fireTimer(');
     // The user's /timer is a reminder turn; the agent's own reminder names
     // the turn that set it beside it.
