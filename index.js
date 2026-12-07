@@ -183,7 +183,7 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { bridgeCause, harnessTurnCauses, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomMessageCause, queueCauses, tagCauses } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomMessageCause, queueCauses, tagCauses } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
@@ -5446,14 +5446,12 @@ function handleClaudeEvent(session, event) {
 
   // Agent output with no turn on the session is a turn the bridge did not
   // start: the harness runs one by itself (after a background task's
-  // notification, a scheduled wakeup). What prompted it is unknown: it carries
-  // `other`/`bridge:harness` plus the causes of the session's recent turns
-  // (harnessTurnCauses), since the wakeup answers background work one of them
-  // started, so the journal can trace it — and a message sent while it runs
+  // notification, a scheduled wakeup). What prompted it is unknown, so it is
+  // counted as `other` (lib/turn-cause.js) — and a message sent while it runs
   // merges into it instead of beginning a fresh, cleaner-looking turn. The
   // result event (or onTurnEnd) ends it like any other.
   if (!session.busy && !session.currentTurn && (event.type === 'assistant' || event.type === 'stream_event')) {
-    beginTurn(session, harnessTurnCauses(session));
+    beginTurn(session, [plainCause('other')]);
   }
 
   // Capture the current model from any event that carries message.model.
