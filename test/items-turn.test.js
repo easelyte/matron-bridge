@@ -269,6 +269,12 @@ describe('createItemTurnRouter', () => {
     expect(retireActions).toHaveBeenCalledTimes(1);
   });
 
+  it('does not hold a typed reply behind a hung journal retire call', async () => {
+    const { deps, route } = fixture({ retireActions: vi.fn(() => new Promise(() => {})), retireTimeoutMs: 20 });
+    await route({ busy: false, journalConvoId: 'c1' }, { payload: { ...base, action: 'commented', comment: { id: 'typed', body: 'My answer' } } }, { username: 'alice' });
+    expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
+  });
+
   it('still delivers typed words when the journal does not support retirement', async () => {
     const { deps, route } = fixture({ retireActions: vi.fn(async () => ({ status: 400 })) });
     await route({ busy: false, journalConvoId: 'c1' }, { payload: { ...base, action: 'commented', comment: { id: 'typed', body: 'My answer' } } }, { username: 'alice' });
