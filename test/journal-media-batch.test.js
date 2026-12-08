@@ -225,6 +225,37 @@ describe('createJournalMediaRouter — multi-attachment batches', () => {
       .toEqual(['saved:mine-1.png', 'saved:mine-2.png']);
   });
 
+  it('a picked audio file in a batch deposits file blocks in its slot, without transcription', async () => {
+    const buffer = Buffer.from('mp3');
+    const fetchMedia = vi.fn()
+      .mockImplementationOnce(async () => ({ buffer, contentType: 'audio/mpeg' }))
+      .mockImplementationOnce(async () => ({ buffer: Buffer.from('img'), contentType: 'image/png' }));
+    const { route, deps } = makeRouter({
+      fetchMedia,
+      fetchTranscript: vi.fn(async () => ({ status: 'done', transcript: 'words' })),
+      requestTranscript: vi.fn(),
+      mirrorText: vi.fn(),
+      hasLocalWhisper: () => false,
+    });
+
+    await route(session, frame('music.mp3', { id: 'B-audio', index: 2, total: 2 },
+      { type: 'file', contentType: 'audio/mpeg', as_file: true }), ctx);
+    expect(deps.buildSavedBlocks).toHaveBeenCalledWith(session, expect.objectContaining({
+      buffer, mime: 'audio/mpeg', isImage: false, name: 'music.mp3',
+    }));
+    expect(deps.injectBlocks).not.toHaveBeenCalled();
+
+    await route(session, frame('pic.png', { id: 'B-audio', index: 1, total: 2 }), ctx);
+    expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
+    expect(deps.injectBlocks.mock.calls[0][1].map((b) => b.text)).toEqual(['saved:pic.png', 'saved:music.mp3']);
+    expect(deps.fetchTranscript).not.toHaveBeenCalled();
+    expect(deps.requestTranscript).not.toHaveBeenCalled();
+    expect(deps.transcribe).not.toHaveBeenCalled();
+    expect(deps.injectText).not.toHaveBeenCalled();
+    expect(deps.mirrorText).not.toHaveBeenCalled();
+    expect(deps.publishNotice).not.toHaveBeenCalled();
+  });
+
   it('a voice note in a batch joins the one injection: typed text, transcript, then the attachments', async () => {
     const fetchMedia = vi.fn()
       .mockImplementationOnce(async () => ({ buffer: Buffer.from('ogg'), contentType: 'audio/ogg' }))

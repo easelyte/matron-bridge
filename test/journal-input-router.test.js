@@ -1252,7 +1252,7 @@ describe('promptExpectsReply', () => {
 // Client-sent media (file/image/voice-note) events: a `type:'file'|'image'`
 // frame from a user:* sender carries a blob_ref the caller fetches out of the
 // journal blob store. The router only CLASSIFIES and resolves the frame into a
-// {type, blobRef, contentType, name, size, dims} shape and hands it to the
+// {type, blobRef, contentType, name, size, dims, as_file, caption, batch} shape and hands it to the
 // injected routeMediaToSession seam (the fetch + transcribe/save + inject
 // lives in index.js/lib/journal-media.js, exercised separately). Media routing
 // is gated on the seam being present, so a bridge without it keeps the old
@@ -1287,11 +1287,27 @@ describe('createJournalInputConsumer — media (file/image) routing', () => {
     expect(session).toEqual({ claudeSessionId: 'convo-1' });
     expect(media).toEqual({
       type: 'file', blobRef: 'blob-1', contentType: 'application/pdf',
-      name: 'report.pdf', size: 1234, dims: null, caption: null, batch: null,
+      name: 'report.pdf', size: 1234, dims: null, as_file: false, caption: null, batch: null,
     });
     // seq + convoId name the message for the turn's cause, as for text.
     expect(ctx).toEqual({ username: 'alice', seq: 1, convoId: 'convo-1' });
     expect(deps.routeTextToSession).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false, undefined, 'true', 1])('opts out of voice-note routing only for boolean as_file:true (got %s)', (as_file) => {
+    const deps = makeDeps();
+    const consumer = createJournalInputConsumer(deps);
+    consumer(fileFrame({
+      payload: {
+        blob_ref: 'music', content_type: 'audio/mpeg', name: 'music.mp3',
+        ...(as_file === undefined ? {} : { as_file }),
+        batch_id: 'B1', batch_index: 1, batch_total: 2,
+      },
+    }));
+    expect(deps.routeMediaToSession).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      blobRef: 'music', contentType: 'audio/mpeg', name: 'music.mp3', as_file: as_file === true,
+      batch: { id: 'B1', index: 1, total: 2 },
+    }), expect.anything());
   });
 
   it('carries the composer caption off the payload', () => {
@@ -1333,7 +1349,7 @@ describe('createJournalInputConsumer — media (file/image) routing', () => {
     const [, media] = deps.routeMediaToSession.mock.calls[0];
     expect(media).toEqual({
       type: 'image', blobRef: 'img-9', contentType: 'image/png',
-      name: 'shot.png', size: 55, dims: { w: 800, h: 600 }, caption: null, batch: null,
+      name: 'shot.png', size: 55, dims: { w: 800, h: 600 }, as_file: false, caption: null, batch: null,
     });
   });
 
