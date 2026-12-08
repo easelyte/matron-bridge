@@ -275,7 +275,7 @@ Private reasoning, hidden provider context, pending tool state, and provider-spe
 Matron journal media follows the same saved-file pipeline for both providers:
 
 - text and voice-note transcriptions are sent as text;
-- uploaded files and images are saved locally; and
+- uploaded files and images are saved locally, including audio files marked with `as_file: true` in the media payload; and
 - native Codex receives supported images as image inputs as well as saved-path annotations (legacy exec receives the path only).
 
 Codex can inspect the saved file with its normal local tools when the sandbox permits it. Keep the conversation's working directory and file permissions accessible to the bridge service user.

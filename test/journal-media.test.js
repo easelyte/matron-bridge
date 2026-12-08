@@ -143,6 +143,65 @@ describe('createJournalMediaRouter — file/image', () => {
     expect(deps.buildSavedBlocks.mock.calls[0][1].mime).toBe('text/plain');
   });
 
+  it.each([
+    ['audio/mpeg', 'audio/mpeg'],
+    ['audio/mpeg', 'application/octet-stream'],
+    ['application/octet-stream', 'audio/mpeg'],
+  ])('delivers picked audio as a file (declared %s, fetched %s) without transcription', async (contentType, fetchedType) => {
+    const buffer = Buffer.from('mp3');
+    const blocks = [{ type: 'text', text: 'File saved to /w/music.mp3' }];
+    const { route, deps } = makeRouter({
+      fetchMedia: vi.fn(async () => ({ buffer, contentType: fetchedType })),
+      fetchTranscript: vi.fn(async () => ({ status: 'done', transcript: 'words' })),
+      requestTranscript: vi.fn(),
+      buildSavedBlocks: vi.fn(() => blocks),
+    });
+    await route(session, {
+      type: 'file', blobRef: 'music', contentType, name: 'music.mp3', as_file: true,
+      caption: 'listen to this',
+    }, ctx);
+
+    expect(deps.fetchMedia).toHaveBeenCalledWith('music');
+    expect(deps.buildSavedBlocks).toHaveBeenCalledWith(session, expect.objectContaining({
+      buffer, mime: 'audio/mpeg', isImage: false, name: 'music.mp3', caption: 'listen to this',
+    }));
+    expect(deps.injectBlocks).toHaveBeenCalledWith(session, blocks);
+    expect(deps.fetchTranscript).not.toHaveBeenCalled();
+    expect(deps.requestTranscript).not.toHaveBeenCalled();
+    expect(deps.transcribe).not.toHaveBeenCalled();
+    expect(deps.hasLocalWhisper).not.toHaveBeenCalled();
+    expect(deps.injectText).not.toHaveBeenCalled();
+    expect(deps.publishNotice).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, false, 'true'])('still transcribes audio when as_file is %s', async (as_file) => {
+    const { route, deps } = makeRouter({
+      fetchTranscript: vi.fn(async () => ({ status: 'done', transcript: 'hello world' })),
+    });
+    await route(session, {
+      type: 'file', blobRef: 'music', contentType: 'audio/mpeg', name: 'music.mp3',
+      ...(as_file === undefined ? {} : { as_file }),
+    }, ctx);
+    expect(deps.fetchTranscript).toHaveBeenCalledWith('music');
+    expect(deps.injectText).toHaveBeenCalledWith(session, '[Voice note transcription]: hello world');
+    expect(deps.buildSavedBlocks).not.toHaveBeenCalled();
+  });
+
+  it('does not guess from a music filename and an empty transcript when as_file is absent', async () => {
+    const { route, deps } = makeRouter({
+      fetchMedia: vi.fn(async () => ({ buffer: Buffer.from('mp3'), contentType: 'audio/mpeg' })),
+      fetchTranscript: vi.fn(async () => ({ status: 'done', transcript: '' })),
+      transcribe: vi.fn(async () => '   '),
+    });
+    await route(session, { type: 'file', blobRef: 'music', contentType: 'audio/mpeg', name: 'music.mp3' }, ctx);
+    expect(deps.fetchTranscript).toHaveBeenCalledWith('music');
+    expect(deps.transcribe).toHaveBeenCalledTimes(1);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', EMPTY_VOICE_NOTICE);
+    expect(deps.buildSavedBlocks).not.toHaveBeenCalled();
+    expect(deps.injectBlocks).not.toHaveBeenCalled();
+    expect(deps.injectText).not.toHaveBeenCalled();
+  });
+
   it('a failed fetch (null) warns and drops — no inject, no placeholder', async () => {
     const warnings = [];
     const { route, deps } = makeRouter({
