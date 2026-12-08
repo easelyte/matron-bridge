@@ -120,6 +120,7 @@ import {
   parseDefaultExtras,
   resolveDefaultExtras,
 } from './lib/mcp-config.js';
+import { messageModel, sessionMessageModel, withMessageModel } from './lib/message-model.js';
 import { aliasLabel, crashRestartModel, extractModelFlag, isValidModelArg, modelFromEvent, modelOptions, normalizeModelArg, VALID_ALIAS_HINT } from './lib/model-aliases.js';
 import { switchModelInSession, modelButtons, planPrintModelSwitch } from './lib/model-command.js';
 import { writeSavedMediaFile, makeIdentityAwareCleanup } from './lib/saved-media-file.js';
@@ -4004,6 +4005,7 @@ function finishCodexTurn(session, {
     flushResponse(session);
   } else {
     session.responseBuffer = '';
+    session._responseModel = undefined;
   }
   session.toolCalls = [];
   journalStreamClear(session);
@@ -4585,7 +4587,7 @@ async function handleInteractivePrompt(session, prompt) {
         // Self-clear so a stale capture can't suppress an unrelated later message.
         session.suppressPreambleTimer = setTimeout(() => { session._suppressPreambleText = null; }, 600_000);
         if (typeof session.suppressPreambleTimer.unref === 'function') session.suppressPreambleTimer.unref();
-        session.sendCallback(preamble);
+        withMessageModel(session, sessionMessageModel(session), () => session.sendCallback(preamble));
       }
     } catch (e) { debug('extractPreamble failed:', e?.message); }
   }
@@ -5386,7 +5388,7 @@ function handleSubagentEvent(session, { agentId, label, agentType, workflowRunId
         // Route to the child convo, no 🔀[label] prefix (spec PR B: drop the
         // parent-prefixed path). splitMessage keeps a long dump under the cap.
         for (const chunk of splitMessage(text)) {
-          journalPublisher.publishText(convoId, { body: chunk, from: 'assistant' });
+          journalPublisher.publishText(convoId, { body: chunk, from: 'assistant', ...messageModel(child.model) });
         }
         session.lastActivityAt = Date.now();
       }
@@ -5656,6 +5658,7 @@ function handleClaudeEvent(session, event) {
           session.responseBuffer = session.waitingForAnswer ? '' : textParts.join('');
         }
         session._lastAssistantMsgId = messageId;
+        session._responseModel = sessionMessageModel(session);
 
         // Stream in-progress assistant text to viewing Matron clients. Only on
         // isPartial (stop_reason === null): those are the growing-text deltas
@@ -5696,6 +5699,7 @@ function handleClaudeEvent(session, event) {
           if (matchesPreamble) {
             debug('Suppressing post-answer duplicate of surfaced preamble');
             session.responseBuffer = '';
+            session._responseModel = undefined;
           } else {
             flushResponse(session);
           }
@@ -5751,6 +5755,7 @@ function handleClaudeEvent(session, event) {
           if (!parsed.questions.length || !parsed.questions[0].question) continue;
 
           session.responseBuffer = '';
+          session._responseModel = undefined;
 
           session.waitingForAnswer = 'text-reply';
           session.pendingQuestions = parsed.questions;
@@ -6035,10 +6040,12 @@ function handleClaudeEvent(session, event) {
         if (isLoginExpiredText(text)) text = noteLoginExpired(session);
         if (text) {
           session.responseBuffer = text;
+          session._responseModel = sessionMessageModel(session);
         }
         flushResponse(session);
       } else {
         session.responseBuffer = '';
+        session._responseModel = undefined;
       }
       // Retire any streaming overlay the flush above didn't (an interrupted or
       // text-less turn streamed partials but published no durable final
@@ -6518,7 +6525,9 @@ function reportSessionSendFailure(session, message, { restoreJournalState = fals
 
 function flushResponse(session) {
   let text = session.responseBuffer.trim();
+  const stamp = session._responseModel ?? sessionMessageModel(session);
   session.responseBuffer = '';
+  session._responseModel = undefined;
 
   if (!text) return;
 
@@ -6555,9 +6564,11 @@ function flushResponse(session) {
 
   if (session.sendCallback) {
     const chunks = splitMessage(text);
-    for (const chunk of chunks) {
-      session.sendCallback(chunk);
-    }
+    withMessageModel(session, stamp, () => {
+      for (const chunk of chunks) {
+        session.sendCallback(chunk);
+      }
+    });
   }
   // Remember which ref this reply's text event carried (session._lastReplyRef)
   // for the turn-end summary pass — unless the pass will never see this reply
@@ -6669,6 +6680,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   session.lastActivityAt = Date.now();
   if (!steering) {
     session.responseBuffer = '';
+    session._responseModel = undefined;
     session.toolCalls = [];
   }
   // causes (lib/turn-cause.js): what started this turn, as the bridge saw
@@ -7000,6 +7012,7 @@ function beginHeldSteerTurn(session) {
   // The turn that just ended resolved any interrupt armed for it.
   clearPendingInterrupt(session);
   session.responseBuffer = '';
+  session._responseModel = undefined;
   session.toolCalls = [];
   bumpTurnGeneration(session);
   // The CLI has not opened the held turn yet (its system/init does).
@@ -7704,7 +7717,7 @@ async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = nu
   if (!skipJournalMirror) {
     const journalSession = sessions.get(roomId);
     if (journalSession) {
-      const payload = { body: text, from: 'assistant', ...(notice ? { notice } : {}) };
+      const payload = { body: text, from: 'assistant', ...journalSession._journalMessageModel, ...(notice ? { notice } : {}) };
       // Thread the streaming overlay's ref into the durable message so a
       // viewing client retires its overlay by ref (payload.message_ref is the
       // only channel the server exposes to a client — the durable event shape

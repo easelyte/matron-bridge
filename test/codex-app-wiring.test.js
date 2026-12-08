@@ -158,6 +158,17 @@ describe('Codex journal publication', () => {
     h.codex.emit('children-state', { agentsStates: { child: { status: 'completed' } } });
     expect(h.publisher.upsertConvo).toHaveBeenLastCalledWith('convo:sub:codex-child', { sessionState: 'done', sessionOutcome: 'completed', parentConvoId: 'convo' });
   });
+  it('attributes child prose to its own reported model, not the parent pick', async () => {
+    const h = setup();
+    h.codex.model = 'gpt-5.6-sol';
+    h.codex.rpc.mockResolvedValue({ model: 'gpt-5-codex', reasoningEffort: 'medium' });
+    h.codex.emit('child-discovered', { id: 'child', item: {} });
+    await settle();
+    h.codex.emit('child-event', { method: 'item/completed', params: { threadId: 'child', turnId: 't', item: { id: 'm', type: 'agentMessage', text: 'Child result' } } });
+    expect(h.publisher.publishText).toHaveBeenCalledWith('convo:sub:codex-child', expect.objectContaining({
+      body: 'Child result', model: 'gpt-5-codex', effort: 'medium',
+    }));
+  });
   it('routes root approvals and refuses foreign-thread approvals', async () => {
     const h = setup(); h.codex.emit('request', { id: 1, method: 'item/commandExecution/requestApproval', params: { threadId: 'foreign' } });
     expect(h.codex.client.rejectRequest).toHaveBeenCalledWith(1);
