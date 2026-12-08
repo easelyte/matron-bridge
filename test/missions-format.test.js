@@ -92,8 +92,8 @@ describe('missions-format', () => {
   it('join, leave and update acks', () => {
     expect(formatJoinAck({ mission })).toBe("Joined mission #61 \"Missions\" (id ms_1) — it is now this conversation's current mission: milestones and new items go there by default. Missions it was already on stay linked; mission_leave N ends one");
     expect(formatJoinAck({})).toBe("Joined — it is now this conversation's current mission");
-    expect(formatJoinAck({ mission: { ...mission, name: 'UI' }, role: 'Track D' })).toMatch(/\. Your role on it is "Track D", shown after the mission name in this chat's name$/);
-    expect(formatJoinAck({ mission, role: null })).toMatch(/\. Role cleared: this chat shows the mission name alone$/);
+    expect(formatJoinAck({ mission: { ...mission, name: 'UI' }, role: 'Track D' })).toMatch(/\. Your role on it is "Track D"\. Chats named after the mission show it after the mission name; sub-chats, rooms and private missions' chats keep their own names$/);
+    expect(formatJoinAck({ mission, role: null })).toMatch(/\. Role cleared$/);
     expect(formatJoinAck({ mission, role_ignored: 'old journal' })).toMatch(/\. old journal$/);
     expect(formatLeaveAck({ left: 61, current: { num: 3, title: 'Other' } })).toBe('Left mission #61 — the current mission is now #3 "Other"');
     expect(formatLeaveAck({ left: 61, current: null })).toBe('Left mission #61 — this conversation has no current mission now; mission_join one before posting milestones');

@@ -476,9 +476,83 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   per-machine; e.g. `circleci`). Enable per session with `!start --<name>`
   (e.g. `!start --browser --circleci`). Sessions run with `--strict-mcp-config`,
   so servers from your personal `~/.claude.json` do NOT leak in.
+- **Secrets for extras** — a stdio extra can name a secret instead of holding
+  a literal: `"env": {"CIRCLECI_TOKEN": {"secret": "circleci-token"}}` (names
+  are lower-case words joined by dashes). The value is entered through the
+  secure form: the agent calls `request_secret` with `store_as` set to the
+  name, and the bridge keeps the submission in a 0600 file under
+  `~/.secrets/mcp-extras/` instead of handing it to the agent. The server is
+  started through `bin/mcp-secret-exec.js`, which reads the file at server
+  start and puts the value in that server's environment only, so it is kept
+  out of chat, config, argv and the agent's environment. It is not protected
+  from a same-user agent's file tools: agents run as the same user as the
+  bridge and could read the file or the server's process environment. Real
+  isolation needs a separate system user or a proxy, which is a follow-up. A
+  session
+  that starts with an extra whose secret is not stored yet leaves that extra
+  out and says so in chat; start a new session once the secret is saved. Secret
+  refs are supported only for stdio servers inside `mcpExtras`: a ref on an
+  HTTP server (`bearerToken`) or in `mcpServers` drops that server, with a
+  warning at boot.
+- **Extra metadata** — an extra may carry an optional `_meta` entry (not a
+  server): `{"description": "...", "ram": <rough MB per session>, "needsSecret":
+  true|false}`, validated at boot and exposed by `mcpExtrasCatalogue()` in
+  `lib/mcp-config.js` for a client that lists extras.
 - **Per-machine default** — `MCP_DEFAULT_EXTRAS=circleci` turns an extra on for
   every session on this machine. Explicit `--flags` stack on top (no per-session
   opt-out; change the env and restart to go lean).
+- **claude.ai connectors** (Claude sessions only; opt-in, allow-list) — the
+  connectors on your claude.ai login (Notion, Gmail, ...) are blocked by
+  `--strict-mcp-config`. List the connector tools you want in `mcp-config.json`
+  or `mcp-config.local.json`:
+
+  ```json
+  "connectors": { "Claude Docs": { "allow": ["guide", "read"] } }
+  ```
+
+  `mcp-config.local.example.json` carries this block under the inert name
+  `_connectors_example`; rename it to `connectors` to turn the feature on.
+  A connector listed in `mcp-config.local.json` replaces the committed
+  `mcp-config.json` entry for that connector, whichever spelling either uses; the
+  local file can widen the list as well as narrow it, since it is the operator's
+  own. Entries for one connector within the same file are combined.
+
+  Names are as claude.ai shows them; tools are bare names, no `mcp__` prefix,
+  no wildcards. Find a connector's real tool names in the `tools` array of a
+  session's stream-json `init` event (they appear as
+  `mcp__claude_ai_<Name>__<tool>`); a name that matches nothing allows nothing. A connector, or a tool the provider adds later, that is not
+  listed stays off. Then `!start --connectors` turns it on for a session, or
+  `BRIDGE_CLAUDEAI_CONNECTORS=1` for every session on this machine (the flag
+  exists only while at least one tool is listed). Such a session drops
+  `--strict-mcp-config`, forces `ENABLE_TOOL_SEARCH=true` (connector tool
+  definitions are otherwise sent with every request), keeps `ask-user` and
+  `show-file` fully loaded, and blocks every MCP call that is not a bridge
+  server or a listed connector tool, in bypass mode too. The box needs a
+  claude.ai subscription login with the connectors permission and Claude Code
+  2.1.295 or newer (older releases ignore the hook's `onFailure`; on an older or
+  unreadable version the opt-in is refused and the session stays strict). Codex sessions
+  are not affected. The three built-in MCP resource tools (`ListMcpResourcesTool`,
+  `ReadMcpResourceTool`, `ReadMcpResourceDirTool`) are disallowed in these
+  sessions, and `connectors` is reserved as a name (an `mcpExtras` group of
+  that name is ignored with a warning). If Claude Code's managed settings
+  stop the bridge's inline hooks (`disableAllHooks`, `allowManagedHooksOnly`),
+  the opt-in is refused: the session stays strict, says why in chat once it has
+  started, and does not list `connectors` among its extras.
+
+  What the gate guarantees: a Claude Code hook denies every `mcp__` call that
+  is not a bridge server's tool or a listed connector tool. The hook entry
+  carries `onFailure: "block"`, so a call is also denied when the hook times
+  out (10 s limit), is killed, cannot load or read its policy, or is missing
+  (without that field Claude Code lets a call through on a timeout or on any
+  exit code other than 2). What it does not cover: managed policy that only a
+  macOS configuration profile or the Windows registry carries is not read (the
+  bridge looks at the managed settings files only), so such a policy that turns
+  inline hooks off is not noticed and connectors would run without the gate; unlisted tools stay visible
+  to the model by name and are refused when called; `deniedMcpServers` only
+  covers servers found in `~/.claude.json` and `.mcp.json`, so the hook is the
+  real fence; and a local server named `claude_ai_<Name>` that appears after
+  spawn would share that connector's allow list. Details:
+  `lib/claudeai-connectors.js`.
 - **Plugin MCP servers** (context7, serena, …) — disabled by default via an
   empty `CLAUDE_CODE_PLUGIN_CACHE_DIR`. Set `BRIDGE_PLUGIN_CACHE_DIR` to
   `~/.claude/plugins` (all plugins) or a curated dir to re-enable. Your
