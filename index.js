@@ -10344,6 +10344,7 @@ const itemTurnRouter = createItemTurnRouter({
   // item arrives with transcript:null and only the bridge can fill it in.
   setTranscript: (id, commentId, body) => itemsClient.setTranscript(id, commentId, body),
   getItem: (id) => itemsClient.get(id),
+  retireActions: (id, replyId) => itemsClient.update(id, { retire_actions_for: replyId }),
   verifyTap: tapVerifier ? (payload) => tapVerifier.forMarker(payload) : null,
   // A turn held for the journal's transcript may outlive its session.
   resolveSession: (convoId) => findSessionByClaudeSessionId(convoId),

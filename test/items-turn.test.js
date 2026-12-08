@@ -255,6 +255,32 @@ describe('createItemTurnRouter', () => {
     return { deps, route: createItemTurnRouter(deps) };
   }
 
+  it('retires offers before delivering a typed reply, but not for taps or agent comments', async () => {
+    const retireActions = vi.fn(async () => ({ status: 200 }));
+    const { deps, route } = fixture({ retireActions });
+    const session = { busy: false, journalConvoId: 'c1' };
+    const send = (comment, over = {}) => route(session, { payload: { ...base, action: 'commented', ...over, comment } }, { username: 'alice' });
+    await send({ id: 'typed', body: 'My own answer' });
+    expect(retireActions).toHaveBeenCalledExactlyOnceWith(base.item_id, 'typed');
+    expect(retireActions.mock.invocationCallOrder[0]).toBeLessThan(deps.injectBlocks.mock.invocationCallOrder[0]);
+    await send({ id: 'tap', body: 'Go', action: 'Go' });
+    await send({ id: 'multi', body: 'A', action: 'A', selected: ['A', 'B'] });
+    await send({ id: 'agent', body: 'Context' }, { by: 'agent', agent_comment: true });
+    expect(retireActions).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not hold a typed reply behind a hung journal retire call', async () => {
+    const { deps, route } = fixture({ retireActions: vi.fn(() => new Promise(() => {})), retireTimeoutMs: 20 });
+    await route({ busy: false, journalConvoId: 'c1' }, { payload: { ...base, action: 'commented', comment: { id: 'typed', body: 'My answer' } } }, { username: 'alice' });
+    expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
+  });
+
+  it('still delivers typed words when the journal does not support retirement', async () => {
+    const { deps, route } = fixture({ retireActions: vi.fn(async () => ({ status: 400 })) });
+    await route({ busy: false, journalConvoId: 'c1' }, { payload: { ...base, action: 'commented', comment: { id: 'typed', body: 'My answer' } } }, { username: 'alice' });
+    expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
+  });
+
   it('injects immediately when idle, skipping the journal mirror', async () => {
     const { deps, route } = fixture();
     await route({ busy: false, journalConvoId: 'c1' }, { payload: { ...base, action: 'commented', comment: { id: 'ic', body: 'use A', attachments: [] } } }, { username: 'alice' });
