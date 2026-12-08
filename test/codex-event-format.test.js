@@ -135,7 +135,7 @@ describe('formatAndRoute', () => {
           method: 'publishText',
           args: [
             ctx.convoId,
-            { body: finalMessage, from: 'assistant' },
+            { body: finalMessage, from: 'assistant', model: 'gpt-5.6-sol' },
             { idemKey: 'run-1:final', onDelivered: expect.any(Function) },
           ],
         },
@@ -318,7 +318,7 @@ describe('formatAndRoute', () => {
         method: 'publishText',
         args: [
           ctx.convoId,
-          { body: 'The durable result', from: 'assistant' },
+          { body: 'The durable result', from: 'assistant', model: 'gpt-5.6-sol' },
           { idemKey: 'run-1:final', onDelivered: expect.any(Function) },
         ],
       },
@@ -521,13 +521,13 @@ describe('formatAndRoute', () => {
         method: 'publishText',
         args: [
           ctx.convoId,
-          { body: 'Review complete: LGTM', from: 'assistant' },
+          { body: 'Review complete: LGTM', from: 'assistant', model: 'legacy-model' },
           expect.objectContaining({ idemKey: `${ctx.runId}:final` }),
         ],
       },
     ]);
     expect(retained).toEqual([
-      { runId: ctx.runId, payload: { body: 'Review complete: LGTM', from: 'assistant' } },
+      { runId: ctx.runId, payload: { body: 'Review complete: LGTM', from: 'assistant', model: 'legacy-model' } },
     ]);
     // turn.completed still marks the session idle under passthrough.
     expect(calls.filter(call => call.method === 'publishActivity')).toContainEqual({
@@ -674,6 +674,9 @@ describe('formatAndRoute', () => {
 
     expect(calls.find(call => call.method === 'publishStatus')).toBeUndefined();
     expect(calls[0].args[1]).not.toHaveProperty('model');
+    formatAndRoute({ type: 'item.completed', item: { id: 'answer', type: 'agent_message', text: 'Done' } }, ctx);
+    formatAndRoute({ type: 'turn.completed' }, ctx);
+    expect(calls.find(call => call.method === 'publishText').args[1]).toEqual({ body: 'Done', from: 'assistant' });
   });
 });
 

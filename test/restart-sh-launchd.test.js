@@ -76,7 +76,8 @@ describe.skipIf(process.platform === 'win32')('restart.sh on a launchd install',
   });
 
   afterEach(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
+    // The stubbed bridge start runs in the background and may still be writing here.
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   it('restarts the installed service through launchd and starts no copy of its own', () => {
