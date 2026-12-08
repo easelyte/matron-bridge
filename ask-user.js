@@ -76,14 +76,15 @@ server.tool(
   {
     label: z.string().describe('A short label describing what secret is needed, e.g. "AWS access key" or "database password"'),
     context: z.string().trim().min(1).max(SECRET_CONTEXT_MAX_LENGTH).describe('Required non-secret explanation: identify and link the related task, explain why this credential is needed, and give the exact permissions and resource scope (or say when scope is not applicable). Displayed with the request and on the secure form. Use plain text; URLs are shown literally. The bridge adds the originating conversation automatically and labels your explanation as unverified. Never include a secret value.'),
+    store_as: z.string().optional().describe('Only for a secret an MCP extra needs (the session notice names it, e.g. "circleci-token"): keep the value in the bridge for that extra instead of returning it to you. The session needs a restart after it is saved.'),
     multiline: z.boolean().optional().describe('Render a multi-line box instead of a masked one-line field. Use for PEM keys, certificates and JSON service-account files, whose newlines a one-line field would destroy.'),
   },
-  async ({ label, context, multiline }) => {
+  async ({ label, context, multiline, store_as }) => {
     try {
       const postRes = await bridgeFetch(`${BRIDGE_API}/secret`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label, context, roomId: ROOM_ID, multiline: multiline === true }),
+        body: JSON.stringify({ label, context, roomId: ROOM_ID, multiline: multiline === true, ...(store_as !== undefined ? { storeAs: store_as } : {}) }),
       });
 
       if (!postRes.ok) {
@@ -1611,7 +1612,7 @@ server.tool(
   "Join a mission by number and make it this conversation's current mission — milestones and new items go there by default. Use it when you move on to other work (mission_create the new mission first if it does not exist yet), or to pick up work handed over from another session. The missions this conversation was already on stay linked; mission_leave ends one. When other sessions work on the same mission, pass `role` (e.g. \"hub\", \"Track D\") so this chat is named \"[xx] <mission name> · <role>\" and can be told apart from theirs; calling it again on your current mission with a new role just renames the chat. The role belongs to this mission only and survives automatic re-titling.",
   {
     num: z.number().int().min(1).describe('The mission number, e.g. 61'),
-    role: z.string().max(200).optional().describe("This session's role on the mission, shown after the mission name in the chat's name (≤30 chars, e.g. \"Track D\"); '' clears it; omit to leave it as it is"),
+    role: z.string().max(200).optional().describe("This session's role on the mission, shown after the mission name in the chat's name (one line, ≤30 chars, e.g. \"Track D\"; sub-chats, rooms and private missions keep their own names); '' clears it; omit to leave it as it is"),
   },
   async (args) => callMissions('join', args, formatJoinAck),
 );

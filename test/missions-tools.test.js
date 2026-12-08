@@ -666,7 +666,18 @@ describe('missions handlers', () => {
       expect(client.join.mock.calls[1]).toEqual([9, { convo_id: 'c1', role: '' }]);
       expect((await h.join({ roomId: '!r:s', num: 9, role: 'x'.repeat(31) })).status).toBe(400);
       expect((await h.join({ roomId: '!r:s', num: 9, role: 5 })).status).toBe(400);
-      expect(client.join).toHaveBeenCalledTimes(2);
+      // The journal's rule: control characters refused with a reason, format characters stripped.
+      const nul = await h.join({ roomId: '!r:s', num: 9, role: 'Track\u0000D' });
+      expect(nul.status).toBe(400);
+      expect(nul.body.error).toMatch(/control characters/);
+      expect((await h.join({ roomId: '!r:s', num: 9, role: '\u001b[31mred' })).body.error).toMatch(/control characters/);
+      expect((await h.join({ roomId: '!r:s', num: 9, role: 'x'.repeat(31) })).body.error).toMatch(/at most 30/);
+      const calls = client.join.mock.calls.length;
+      await h.join({ roomId: '!r:s', num: 9, role: 'Track\u202e E\u200b' });
+      expect(client.join.mock.calls[calls]).toEqual([9, { convo_id: 'c1', role: 'Track E' }]);
+      await h.join({ roomId: '!r:s', num: 9, role: '\u200b\u200b' });
+      expect(client.join.mock.calls[calls + 1]).toEqual([9, { convo_id: 'c1', role: '' }]);
+      expect(client.join).toHaveBeenCalledTimes(4);
       const old = fixture({ join: vi.fn(async () => ({ status: 200, data: { mission: joined } })) });
       const o = await old.h.join({ roomId: '!r:s', num: 9, role: 'hub' });
       expect(o.status).toBe(200);

@@ -80,7 +80,7 @@ describe('work in flight holds the session and the box', () => {
     expect(decl).toBeGreaterThan(-1);
     const block = index.slice(decl, decl + 600);
     expect(block).toMatch(/KNOWN_MCP_EXTRAS\.map\(/);
-    expect(block).toMatch(/buildMcpServers\(\{ baseConfig: RAW_MCP_CONFIG, extras, askUserBaseDir: __dirname \}\)/);
+    expect(block).toMatch(/buildMcpServers\(\{ baseConfig: RAW_MCP_CONFIG, extras, askUserBaseDir: __dirname,/);
   });
 
   it('reads the process table with ps, failing closed to an empty table', () => {

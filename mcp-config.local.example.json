@@ -1,10 +1,15 @@
 {
-  "_comment": "Per-machine, gitignored overlay. Copy to mcp-config.local.json. Adds machine-specific opt-in MCP servers as `mcpExtras` (enable a `--<name>` flag) and/or always-on `mcpServers`. Keep secrets out of literals. Edits take effect on the next bridge restart.",
+  "_comment": "Per-machine, gitignored overlay. Copy to mcp-config.local.json. Adds machine-specific opt-in MCP servers as `mcpExtras` (enable a `--<name>` flag) and/or always-on `mcpServers`. Keep secrets out of literals: name them as a secret ref (see README) and enter the value through the secure form. Edits take effect on the next bridge restart. `_connectors_example` is inert: rename it to `connectors` to list the claude.ai connector tools a `--connectors` session may call (unlisted tools are blocked by a hook; see the README for what that does not cover).",
+  "_connectors_example": {
+    "Claude Docs": { "allow": ["guide", "read"] }
+  },
   "mcpExtras": {
     "circleci": {
+      "_meta": { "description": "CircleCI pipelines and jobs", "ram": 80, "needsSecret": true },
       "circleci": {
         "command": "node",
-        "args": ["/absolute/path/to/circleci-mcp/server.js"]
+        "args": ["/absolute/path/to/circleci-mcp/server.js"],
+        "env": { "CIRCLECI_TOKEN": { "secret": "circleci-token" } }
       }
     }
   }
