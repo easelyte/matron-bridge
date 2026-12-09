@@ -7,6 +7,7 @@ import {
   formatElapsed,
   renderSlowToolNotice,
   slowToolNoticeSummary,
+  slowToolFilePath,
   DEFAULT_SLOW_TOOL_NOTICE_MS,
   DEFAULT_SLOW_TOOL_REMINDER_MS,
   MAX_SLOW_TOOL_NOTICE_MS,
@@ -87,6 +88,22 @@ describe('isNoticeEligible', () => {
   });
 });
 
+describe('slowToolFilePath', () => {
+  it('selects only the appropriate path input of the built-in file tools', () => {
+    const input = { file_path: '/example/file.txt', notebook_path: '/example/notebook.ipynb' };
+    for (const toolName of ['Read', 'Edit', 'Write', 'MultiEdit']) {
+      expect(slowToolFilePath(toolName, input)).toBe(input.file_path);
+      expect(slowToolFilePath(toolName, { notebook_path: input.notebook_path })).toBeUndefined();
+    }
+    expect(slowToolFilePath('NotebookEdit', input)).toBe(input.notebook_path);
+    expect(slowToolFilePath('NotebookEdit', { file_path: input.file_path })).toBeUndefined();
+    for (const toolName of ['Bash', 'Glob', 'Grep', 'mcp__example__Read', 'read', undefined]) {
+      expect(slowToolFilePath(toolName, input)).toBeUndefined();
+    }
+    expect(slowToolFilePath('Read', undefined)).toBeUndefined();
+  });
+});
+
 describe('formatElapsed / renderSlowToolNotice', () => {
   it('formats seconds, minutes, hours', () => {
     expect(formatElapsed(45_000)).toBe('45s');
@@ -132,6 +149,26 @@ describe('createSlowToolNotices', () => {
     expect(fired.find((e) => e.toolUseId === 't1').description).toBe('Run the unit tests');
     expect(fired.find((e) => e.toolUseId === 't2')).not.toHaveProperty('description');
     expect(fired.find((e) => e.toolUseId === 't3')).not.toHaveProperty('description');
+  });
+
+  it('passes the file path through on both notices, omitting missing or non-string values', () => {
+    const { tracker, advance, fired } = makeHarness();
+    tracker.toolStarted('t1', 'Edit', 'Update the file', '/example/file.txt');
+    tracker.toolStarted('t2', 'Read');
+    tracker.toolStarted('t3', 'Write', undefined, 42);
+    tracker.toolStarted('t4', 'Read', undefined, '');
+    // A replay does not replace the original metadata.
+    tracker.toolStarted('t1', 'Edit', 'Replay', '/example/other.txt');
+    advance(1000);
+    advance(2000);
+    expect(fired.filter(e => e.toolUseId === 't1')).toEqual([
+      { toolUseId: 't1', toolName: 'Edit', elapsedMs: 1000, reminder: false, description: 'Update the file', file: '/example/file.txt' },
+      { toolUseId: 't1', toolName: 'Edit', elapsedMs: 3000, reminder: true, description: 'Update the file', file: '/example/file.txt' },
+    ]);
+    expect(fired).toHaveLength(8);
+    for (const event of fired.filter(e => e.toolUseId !== 't1')) {
+      expect(event).not.toHaveProperty('file');
+    }
   });
 
   it('a reminder at or before the notice, or disabled, arms only the notice', () => {

@@ -240,7 +240,7 @@ import { handlePickerValue, isResumeConvoId } from './lib/picker-dispatch.js';
 import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal, permissionButtons, permissionSpawnArgs, resolveBypassMode, resolvePermissionTimeoutMs, isRootOutsideSandbox, guardSpawnBypass, ROOT_BYPASS_WARNING, MANAGED_BYPASS_WARNING, resolvePermissionRequest, resolvePermissionCheck, buildPrintSessionSettings, connectorGateEntry, foreignGateEntry, listSessionGrants, revokeSessionGrant } from './lib/permission-prompt.js';
 import { createPlanApprovalItems } from './lib/plan-approval-items.js';
 import { sessionPermissionSnapshot } from './lib/permission-eval.js';
-import { createSlowToolNotices, renderSlowToolNotice, slowToolNoticeSummary, resolveSlowToolNoticeMs, resolveSlowToolReminderMs, SLOW_TOOL_DESCRIPTION_MAX } from './lib/slow-tool-notice.js';
+import { createSlowToolNotices, renderSlowToolNotice, slowToolNoticeSummary, resolveSlowToolNoticeMs, resolveSlowToolReminderMs, SLOW_TOOL_DESCRIPTION_MAX, slowToolFilePath } from './lib/slow-tool-notice.js';
 import { createJournalInputConsumer, resolvePromptChoice, resolvePromptChoices } from './lib/journal-input-router.js';
 import { createAgentRooms, INVITE_TTL_MS } from './lib/agent-rooms.js';
 import { createAgentInvites, formatInviteRequestNotice, formatAutoJoinedRequest, selectJoinBacklog, INVITE_WAKE_NOTICE } from './lib/agent-invites.js';
@@ -3442,7 +3442,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   session.slowToolNotices = createSlowToolNotices({
     thresholdMs: resolveSlowToolNoticeMs(process.env.MATRON_SLOW_TOOL_NOTICE_MS),
     reminderMs: resolveSlowToolReminderMs(process.env.MATRON_SLOW_TOOL_REMINDER_MS),
-    notify: ({ toolName, elapsedMs, reminder, description, toolUseId }) => {
+    notify: ({ toolName, elapsedMs, reminder, description, toolUseId, file }) => {
       if (!session.alive || typeof session.sendCallback !== 'function') return;
       const text = renderSlowToolNotice({ toolName, elapsedMs, reminder });
       const meta = noticeMeta('slow_tool', text, {
@@ -3450,6 +3450,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
         description,
         descriptionMax: SLOW_TOOL_DESCRIPTION_MAX,
         toolUseId,
+        file,
       });
       if (!sendKindNotice(session, 'slow_tool', text, meta)) session.sendCallback(text);
     },
@@ -5843,7 +5844,7 @@ function handleClaudeEvent(session, event) {
         // Arm the slow-tool notice for this call. Print-mode stream only
         // (iv-mode replays transcripts on its own clock); idempotent across
         // the partial/final replays of the same content block.
-        if (!session.iv) session.slowToolNotices?.toolStarted(block.id, toolName, input.description);
+        if (!session.iv) session.slowToolNotices?.toolStarted(block.id, toolName, input.description, slowToolFilePath(toolName, input));
 
         if (toolName === 'ExitPlanMode' && !session.iv) {
           // Print-mode only: stash the tool_use_id so a "build" reply can

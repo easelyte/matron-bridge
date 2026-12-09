@@ -28,9 +28,9 @@ describe('extra notice kinds are set where the events already happen', () => {
   });
 
   it('tags the slow-tool notice and falls back to the plain callback', () => {
-    expect(index).toMatch(/notify: \(\{ toolName, elapsedMs, reminder, description, toolUseId \}\) => \{/);
-    expect(index).toMatch(/noticeMeta\('slow_tool', text, \{\s*summary: slowToolNoticeSummary\(\{ toolName, elapsedMs, reminder \}\),\s*description,\s*descriptionMax: SLOW_TOOL_DESCRIPTION_MAX,\s*toolUseId,\s*\}\)/);
-    expect(index).toMatch(/slowToolNotices\?\.toolStarted\(block\.id, toolName, input\.description\)/);
+    expect(index).toMatch(/notify: \(\{ toolName, elapsedMs, reminder, description, toolUseId, file \}\) => \{/);
+    expect(index).toMatch(/noticeMeta\('slow_tool', text, \{\s*summary: slowToolNoticeSummary\(\{ toolName, elapsedMs, reminder \}\),\s*description,\s*descriptionMax: SLOW_TOOL_DESCRIPTION_MAX,\s*toolUseId,\s*file,\s*\}\)/);
+    expect(index).toMatch(/if \(!session\.iv\) session\.slowToolNotices\?\.toolStarted\(block\.id, toolName, input\.description, slowToolFilePath\(toolName, input\)\)/);
     expect(index).toMatch(/if \(!sendKindNotice\(session, 'slow_tool', text, meta\)\) session\.sendCallback\(text\);/);
   });
 
