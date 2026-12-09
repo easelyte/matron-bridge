@@ -123,6 +123,17 @@ describe('createSlowToolNotices', () => {
     expect(fired).toHaveLength(2);
   });
 
+  it('passes the tool call description through, and leaves it out when there is none', () => {
+    const { tracker, advance, fired } = makeHarness();
+    tracker.toolStarted('t1', 'Bash', 'Run the unit tests');
+    tracker.toolStarted('t2', 'Read');
+    tracker.toolStarted('t3', 'Bash', 42);
+    advance(1000);
+    expect(fired.find((e) => e.toolUseId === 't1').description).toBe('Run the unit tests');
+    expect(fired.find((e) => e.toolUseId === 't2')).not.toHaveProperty('description');
+    expect(fired.find((e) => e.toolUseId === 't3')).not.toHaveProperty('description');
+  });
+
   it('a reminder at or before the notice, or disabled, arms only the notice', () => {
     for (const reminderMs of [0, 500, 1000]) {
       const { tracker, advance, fired, pending } = makeHarness({ reminderMs });
