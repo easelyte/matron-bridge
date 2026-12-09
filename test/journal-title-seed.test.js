@@ -204,15 +204,30 @@ describe('applyFallbackTitle (no-Gemini first-user-message naming)', () => {
     expect(d.updateRoomName).toHaveBeenCalledTimes(1);
   });
 
-  it('strips tags, collapses whitespace, and truncates to 60 chars with an ellipsis', () => {
+  it('strips tags, collapses whitespace, and truncates to 24 chars with an ellipsis', () => {
     const long = 'refactor <ide-opened-file></ide-opened-file> the whole\n\n  session   store so that every folder ever used shows up in the picker';
     const session = { roomId: '!abc', claudeSessionId: 'f0aa', chatHistory: [{ role: 'user', text: long }] };
     const d = deps();
     expect(applyFallbackTitle(session, d)).toBe(true);
     const title = d.updateRoomName.mock.calls[0][1];
-    expect(title.startsWith('[f0] refactor the whole session store')).toBe(true);
+    expect(title.startsWith('[f0] refactor the whole sess')).toBe(true);
     expect(title.endsWith('…')).toBe(true);
-    expect(title.length).toBe(66); // '[f0] ' + 60 chars + ellipsis
+    expect(title.length).toBe(30); // '[f0] ' + 24 chars + ellipsis
+  });
+
+  it('cuts the fallback title on a character boundary, never inside an emoji', () => {
+    const run = (text) => {
+      const session = { roomId: '!abc', claudeSessionId: 'f0aa', chatHistory: [{ role: 'user', text }] };
+      const d = deps();
+      applyFallbackTitle(session, d);
+      return d.updateRoomName.mock.calls[0][1];
+    };
+    // 23 ASCII then an astral emoji: the old UTF-16 slice(0, 24) kept half of it.
+    const astral = run(`${'a'.repeat(23)}😀 and more words`);
+    expect(astral).toBe(`[f0] ${'a'.repeat(23)}😀…`);
+    expect(astral).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+    // A ZWJ sequence that straddles the cut is dropped whole.
+    expect(run(`${'a'.repeat(22)}👩‍💻 and more words`)).toBe(`[f0] ${'a'.repeat(22)}…`);
   });
 
   it('survives a missing history and applies once one arrives, shorting the room id when the session id is unknown', () => {
@@ -363,7 +378,7 @@ describe('spawned-session titles (🐣 marker + task-derived fallback)', () => {
     };
     const d = deps();
     expect(applyFallbackTitle(session, d)).toBe(true);
-    expect(d.updateRoomName).toHaveBeenCalledWith('!abc', '🐣 [f0] port the flaky auth tests to the new harness');
+    expect(d.updateRoomName).toHaveBeenCalledWith('!abc', '🐣 [f0] port the flaky auth test…');
   });
 
   it('cleans and truncates the task exactly like a first-message title', () => {
@@ -496,7 +511,7 @@ describe('title-pass wiring in index.js and lib/title-summary.js (source inspect
     // rename can never reach — and it is what made two boxes both read
     // "DEV" in the chat list. The 2-char session short is the part that
     // tells two sessions on the SAME box apart, so it stays.
-    expect(passSrc).toMatch(/const name = withSessionShort\(session\.claudeSessionId \|\| session\.roomId, parsed\.title\.slice\(0, 60\), titleMarkerFor\(session\)\);/);
+    expect(passSrc).toMatch(/const name = withSessionShort\(session\.claudeSessionId \|\| session\.roomId, cutAutoTitle\(parsed\.title\), titleMarkerFor\(session\)\);/);
   });
 
   it('names a resumed session with the session short but no SERVER_LABEL prefix, inferring the 🐣 marker from the persisted title', () => {
@@ -531,6 +546,23 @@ describe('hintIsEarnedTitle (a record from before the llmTitleEarned flag)', () 
     roomId: 'r', lastSummaryMsgCount: 4,
     chatHistory: [{ role: 'user', text: 'Fix the <b>export</b> please' }, { role: 'assistant', text: 'ok' }],
     ...extra,
+  });
+
+  it('the current 24-char fallback (cut + ellipsis) is not earned', () => {
+    const long = { chatHistory: [{ role: 'user', text: 'refactor the whole session store so that every folder shows up' }] };
+    expect(hintIsEarnedTitle(base({ ...long, _journalTitleHint: '[ab] refactor the whole sessi…' }), opts)).toBe(false);
+  });
+
+  it('a fallback made under the old 60-code-unit cut is not earned either, cut or not', () => {
+    const text = 'refactor the whole session store so that every folder ever used shows up in the picker';
+    const legacyCut = `${text.slice(0, 60)}…`;
+    expect(hintIsEarnedTitle(base({ chatHistory: [{ role: 'user', text }], _journalTitleHint: `[ab] ${legacyCut}` }), opts)).toBe(false);
+    expect(hintIsEarnedTitle(base({ chatHistory: [{ role: 'user', text }], _journalTitleHint: `🐣 [ab] ${legacyCut}` }), opts)).toBe(false);
+    // Between 25 and 60 chars the old fallback was the whole message, uncut.
+    const mid = 'fix the flaky auth tests in the harness';
+    expect(hintIsEarnedTitle(base({ chatHistory: [{ role: 'user', text: mid }], _journalTitleHint: `[ab] ${mid}` }), opts)).toBe(false);
+    // An LLM title that merely resembles the start is still earned.
+    expect(hintIsEarnedTitle(base({ chatHistory: [{ role: 'user', text }], _journalTitleHint: '[ab] session store refactor' }), opts)).toBe(true);
   });
 
   it('an LLM title after a successful pass is earned, behind a marker or not', () => {

@@ -387,7 +387,7 @@ server.tool(
   {
     target_convo_id: z.string().optional().describe('Conversation id of the target session, from agent_roster. Omit when you pass person'),
     person: z.string().max(PERSON_MAX).optional().describe("Another person to talk with, by their name as contact_list shows it (they need not be a contact yet), or name@host for someone on another journal. Omit when you pass target_convo_id"),
-    topic: z.string().optional().describe('Optional short topic for the room title'),
+    topic: z.string().optional().describe('Optional short topic for the room title (at most 24 characters; longer is cut with … in the room title; the invite text carries the topic up to 200 characters, the rest is dropped)'),
     justification: z.string().describe('Why you want to talk to that agent — shown to it with the request'),
     message: z.string().describe('The opening message posted into the room'),
     mission: z.number().int().min(1).optional().describe("Only for a room with another person: one of your missions already shared with them, to attach; their side's turns may then use its tracker."),
@@ -1506,7 +1506,7 @@ server.tool(
   "Start the mission for this conversation — the human-readable record of one piece of work, shared by every agent and app of this user. Do this as soon as you know what the work is (usually right after the user's first substantive input): name it and state the goal in body, with the whole conversation as context. Milestones are refused until the conversation has a mission. If it already has a current mission this returns that one unchanged; to move on to different work, mission_create the new mission and mission_join it. A project is one goal with an end, holding the missions that serve it: run project_list with live: true, brief: true first and pass project: N for the goal the work serves; leave it out only when the work serves none of them, and the mission gets a project of its own with the same name. Never create or pick a broad category project.",
   {
     title: z.string().describe('One line, ≤200 chars — what the work is'),
-    name: z.string().optional().describe("A short name of at most 40 characters that becomes the conversation's name in the apps; the title stays the full description"),
+    name: z.string().optional().describe("A short name of at most 20 characters that becomes the conversation's name in the apps; the title stays the full description"),
     body: z.string().optional().describe('Markdown ≤32 KiB — the goal and the standing description'),
     project: z.number().int().min(1).optional().describe('A project number from project_list to file the mission in'),
   },
@@ -1518,7 +1518,7 @@ server.tool(
   "Create a mission WITHOUT joining this conversation to it (an unassigned mission) — for work you are handing to another agent, or new work you will mission_join yourself. Assign it by starting a session with agent_session_start and mission: N, or by asking a running agent (agent_chat_start) to mission_join N. mission_start is the one that creates AND joins, for your own work when this conversation has no mission yet. Pass project: N to file it into the goal it serves (project_list with live: true, brief: true shows the goals with open work); without one it gets a project of its own with the same name. Never create or pick a broad category project. Returns the mission number.",
   {
     title: z.string().describe('One line, ≤200 chars — what the work is'),
-    name: z.string().optional().describe("A short name of at most 40 characters that becomes the conversation's name in the apps; the title stays the full description"),
+    name: z.string().optional().describe("A short name of at most 20 characters that becomes the conversation's name in the apps; the title stays the full description"),
     body: z.string().optional().describe('Markdown ≤32 KiB — the goal: what done looks like, constraints, links'),
     project: z.number().int().min(1).optional().describe('A project number from project_list to file the mission in'),
   },
@@ -1545,7 +1545,7 @@ server.tool(
   "Rename a mission (its title or its short name), rewrite its standing description, or move it to another project (project: N — every mission is in exactly one project, so it can move but never be taken out). Default: this conversation's current mission. Pass `mission` to change another mission — e.g. the Coordinator filing a mission into the goal it serves.",
   {
     title: z.string().optional().describe('≤200 chars'),
-    name: z.string().optional().describe("A short name of at most 40 characters that becomes the conversation's name in the apps; the title stays the full description"),
+    name: z.string().optional().describe("A short name of at most 20 characters that becomes the conversation's name in the apps; the title stays the full description"),
     body: z.string().optional().describe('Markdown ≤32 KiB'),
     project: z.number().int().min(1).optional().describe('A project number from project_list to move the mission to'),
     mission: z.number().int().min(1).optional().describe("Another mission's number; omit for this conversation's current mission"),
@@ -1612,7 +1612,7 @@ server.tool(
   "Join a mission by number and make it this conversation's current mission — milestones and new items go there by default. Use it when you move on to other work (mission_create the new mission first if it does not exist yet), or to pick up work handed over from another session. The missions this conversation was already on stay linked; mission_leave ends one. When other sessions work on the same mission, pass `role` (e.g. \"hub\", \"Track D\") so this chat is named \"[xx] <mission name> · <role>\" and can be told apart from theirs; calling it again on your current mission with a new role just renames the chat. The role belongs to this mission only and survives automatic re-titling.",
   {
     num: z.number().int().min(1).describe('The mission number, e.g. 61'),
-    role: z.string().max(200).optional().describe("This session's role on the mission, shown after the mission name in the chat's name (one line, ≤30 chars, e.g. \"Track D\"; sub-chats, rooms and private missions keep their own names); '' clears it; omit to leave it as it is"),
+    role: z.string().max(200).optional().describe("This session's role on the mission, shown after the mission name in the chat's name (one line, ≤12 chars, e.g. \"Track D\"; sub-chats, rooms and private missions keep their own names); '' clears it; omit to leave it as it is"),
   },
   async (args) => callMissions('join', args, formatJoinAck),
 );

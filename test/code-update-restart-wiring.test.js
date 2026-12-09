@@ -39,7 +39,7 @@ describe('code-update self-restart wiring', () => {
     expect(fn).toMatch(/if \(!CODE_UPDATE_RESTART\) \{/);
     expect(fn).toMatch(/resolveGitDir\(__dirname\)/);
     expect(fn).toMatch(/readHeadReflog\(gitDir\)/);
-    expect(fn).toMatch(/defaultPreflight\(__dirname\)/);
+    expect(fn).toMatch(/defaultPreflight\(__dirname, \{ bootDotenvKeys: BOOT_DOTENV_KEYS, bootDotenvPrior: BOOT_DOTENV_PRIOR \}\)/);
     expect(index).toMatch(/const CODE_UPDATE_RESTART = codeUpdateRestartEnabled\(process\.env\.MATRON_CODE_UPDATE_RESTART\)/);
   });
 

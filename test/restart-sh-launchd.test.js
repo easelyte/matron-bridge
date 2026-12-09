@@ -20,6 +20,17 @@ const DOMAIN = `gui/${UID}`;
 
 let dir;
 let calls;
+// Pids of the bridges restart.sh started with nohup, stopped before cleanup.
+let started = [];
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 function stub(name, body) {
   const file = path.join(dir, 'stubs', name);
@@ -40,6 +51,8 @@ function run({ services = '', kickstartExit = 0, servicePid = '', portPids = '' 
       FAKE_PORT_PIDS: String(portPids),
     },
   });
+  const pid = /Bridge started with PID: (\d+)/.exec(res.stdout ?? '')?.[1];
+  if (pid) started.push(Number(pid));
   const log = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean) : [];
   return { ...res, log };
 }
@@ -75,9 +88,22 @@ describe.skipIf(process.platform === 'win32')('restart.sh on a launchd install',
     ].join('\n'));
   });
 
-  afterEach(() => {
-    // The stubbed bridge start runs in the background and may still be writing here.
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  afterEach(async () => {
+    // The bridge restart.sh starts with nohup can still be creating files in
+    // `dir` (its log, its start line) as cleanup runs: a loaded runner may
+    // schedule it well after restart.sh returns, and the rmdir then failed
+    // with ENOTEMPTY. Stop it and wait for it to exit first.
+    for (const pid of started) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }
+    const deadline = Date.now() + 5000;
+    while (started.some(alive) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    started = [];
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('restarts the installed service through launchd and starts no copy of its own', () => {
