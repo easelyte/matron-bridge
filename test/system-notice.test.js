@@ -105,3 +105,26 @@ describe('noticeMeta description', () => {
     expect(noticeMeta('slow_tool', 'x', { summary: 'y', description: '   ' })).not.toHaveProperty('description');
   });
 });
+
+describe('noticeMeta tool_use_id', () => {
+  it('correlates slow-tool notices without changing their summary or description', () => {
+    const options = { description: 'Build the app', toolUseId: 'toolu_example' };
+    for (const summary of ['Bash still running (5m)', 'Bash is STILL running (10m)']) {
+      expect(noticeMeta('slow_tool', '⏳ Still working', { ...options, summary })).toEqual({
+        kind: 'slow_tool', icon: '⏳', summary, description: 'Build the app', tool_use_id: 'toolu_example',
+      });
+    }
+  });
+  it('omits the id unless it is a non-empty string on a slow-tool notice', () => {
+    expect(noticeMeta('slow_tool', 'Still working')).not.toHaveProperty('tool_use_id');
+    for (const toolUseId of [undefined, null, '', ' \t\n', 42, true, {}, ['toolu_example']]) {
+      expect(noticeMeta('slow_tool', 'Still working', { toolUseId })).not.toHaveProperty('tool_use_id');
+    }
+    expect(noticeMeta('routine', 'Routine fired', { toolUseId: 'toolu_example' })).not.toHaveProperty('tool_use_id');
+  });
+  it('flattens and caps the id like other peer fields', () => {
+    const meta = noticeMeta('slow_tool', 'Still working', { toolUseId: `toolu_\n${'x'.repeat(200)}` });
+    expect(meta.tool_use_id).toBe(`toolu_ ⏎ ${'x'.repeat(118)}…`);
+    expect(meta.tool_use_id.length).toBe(128);
+  });
+});
