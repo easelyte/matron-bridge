@@ -133,3 +133,208 @@ describe('summary-model-nag', () => {
     await expect(nag.maybeFile('convo-1')).resolves.toBeUndefined();
   });
 });
+
+// A summary chain can exist and still never answer: a journal with no key
+// of its own answers 503 to every pass, and with no local key behind it
+// titles and summaries stop just as surely as with no model at all.
+describe('summary-model-nag: every provider failing', () => {
+  const HOUR = 60 * 60_000;
+  const journal503 = [{ provider: 'journal', reason: 'HTTP 503' }];
+
+  function clock(start = 1_000_000) {
+    let t = start;
+    return { now: () => t, advance: (ms) => { t += ms; } };
+  }
+
+  it('files only once failures have lasted the threshold', async () => {
+    const client = fakeClient();
+    const c = clock();
+    const nag = createSummaryModelNag({ client, box: 'gale', now: c.now });
+
+    await nag.noteFailure('convo-1', journal503);
+    c.advance(HOUR - 1);
+    await nag.noteFailure('convo-1', journal503);
+    expect(client.create).not.toHaveBeenCalled();
+
+    c.advance(1);
+    await nag.noteFailure('convo-2', journal503);
+    expect(client.create).toHaveBeenCalledTimes(1);
+    const { body, opts } = client.calls[0];
+    expect(body.kind).toBe('notice');
+    expect(body.title).toContain('gale');
+    expect(body.title).toMatch(/failing/i);
+    expect(body.body).toContain('`journal` (HTTP 503)');
+    expect(body.body).toContain('MATRON_SUMMARY_ANTHROPIC_KEY');
+    expect(body.convo_id).toBe('convo-2');
+    expect(opts.idemKey).toBe('summary-providers-failing:1970-01-01');
+  });
+
+  it('starts over after a success', async () => {
+    const client = fakeClient();
+    const c = clock();
+    const nag = createSummaryModelNag({ client, box: 'gale', now: c.now });
+
+    await nag.noteFailure('convo-1', journal503);
+    c.advance(HOUR / 2);
+    nag.noteSuccess();
+    c.advance(HOUR / 2);
+    await nag.noteFailure('convo-1', journal503);
+    c.advance(HOUR - 1);
+    await nag.noteFailure('convo-1', journal503);
+    expect(client.create).not.toHaveBeenCalled();
+
+    c.advance(1);
+    await nag.noteFailure('convo-1', journal503);
+    expect(client.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('files once per process', async () => {
+    const client = fakeClient();
+    const c = clock();
+    const nag = createSummaryModelNag({ client, box: 'gale', now: c.now });
+
+    await nag.noteFailure('convo-1', journal503);
+    for (let i = 0; i < 4; i++) {
+      c.advance(HOUR);
+      await nag.noteFailure('convo-1', journal503);
+    }
+    nag.noteSuccess();
+    await nag.noteFailure('convo-1', journal503);
+    c.advance(2 * HOUR);
+    await nag.noteFailure('convo-1', journal503);
+
+    expect(client.create).toHaveBeenCalledTimes(1);
+  });
+
+  // The key is per process and per outage: a later outage, after a success,
+  // must file again rather than replay the first notice's key forever.
+  it('files again for a later outage, under the date that outage began', async () => {
+    const client = fakeClient();
+    const c = clock(Date.UTC(2026, 11, 7, 12));
+    const nag = createSummaryModelNag({ client, box: 'gale', now: c.now });
+
+    await nag.noteFailure('convo-1', journal503);
+    c.advance(HOUR);
+    await nag.noteFailure('convo-1', journal503);
+    nag.noteSuccess();
+    c.advance(24 * HOUR);
+    await nag.noteFailure('convo-1', journal503);
+    c.advance(HOUR);
+    await nag.noteFailure('convo-1', journal503);
+
+    expect(client.calls.map((call) => call.opts.idemKey)).toEqual([
+      'summary-providers-failing:2026-12-07',
+      'summary-providers-failing:2026-12-08',
+    ]);
+  });
+
+  // The journal answers "backing off" between real attempts; that says
+  // nothing the user can act on, so the last real reason is what they see.
+  it('names the last real failure, not the back-off', async () => {
+    const client = fakeClient();
+    const c = clock();
+    const nag = createSummaryModelNag({ client, box: 'gale', now: c.now });
+
+    await nag.noteFailure('convo-1', [
+      { provider: 'journal', reason: 'HTTP 503' },
+      { provider: 'anthropic', reason: 'HTTP 401' },
+    ]);
+    c.advance(HOUR);
+    await nag.noteFailure('convo-1', [
+      { provider: 'journal', reason: 'backing off' },
+      { provider: 'anthropic', reason: 'timed out' },
+    ]);
+
+    const { body } = client.calls[0].body;
+    expect(body).toContain('`journal` (HTTP 503)');
+    expect(body).toContain('`anthropic` (timed out)');
+    expect(body).not.toContain('backing off');
+  });
+
+  it('does not share a latch with the no-model notice', async () => {
+    const client = fakeClient();
+    const c = clock();
+    const nag = createSummaryModelNag({ client, box: 'gale', now: c.now });
+
+    await nag.maybeFile('convo-1');
+    await nag.noteFailure('convo-1', journal503);
+    c.advance(HOUR);
+    await nag.noteFailure('convo-1', journal503);
+
+    expect(client.calls.map((call) => call.opts.idemKey)).toEqual(['no-summary-model', 'summary-providers-failing:1970-01-01']);
+  });
+});
+
+// As index.js wires it: the pass in lib/title-summary.js reports a chain that
+// failed outright, and any pass that got an answer, to the nag.
+describe('summary-model-nag: wiring in the title/summary pass', () => {
+  it('reports total failures with their reasons and successes', async () => {
+    const { createTitleSummary } = await import('../lib/title-summary.js');
+    const noted = [];
+    let fail = true;
+    const context = createTitleSummary({
+      applyFallbackTitle: () => {}, SERVER_LABEL: 'bridge', updateRoomName: () => {},
+      summaryModel: {
+        model: 'm',
+        generate: async () => '',
+        generateWithModel: async () => {
+          if (fail) throw Object.assign(new Error('journal HTTP 503'), { summaryFailures: [{ provider: 'journal', reason: 'HTTP 503' }] });
+          return { text: 'NEW: Done.\nROSTER: Doing it.', model: 'm' };
+        },
+      },
+      summaryModelNag: {
+        maybeFile: () => {},
+        noteFailure: (convoId, failures) => noted.push({ convoId, failures }),
+        noteSuccess: () => noted.push('success'),
+      },
+      journalConvoIdFor: () => 'convo', debug: () => {},
+      getPersistedSession: () => ({ llmTitleEarned: true }),
+      journalUpsertConvo: () => {}, persistSession: () => {}, journalPublish: () => {},
+    });
+    const session = { roomId: 'room', chatHistory: [{ role: 'user', text: 'hi' }, { role: 'assistant', text: 'yo' }], lastSummaryMsgCount: 0 };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await context.maybeUpdatePinnedSummary(session);
+      fail = false;
+      await context.maybeUpdatePinnedSummary(session);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(noted).toEqual([{ convoId: 'convo', failures: [{ provider: 'journal', reason: 'HTTP 503' }] }, 'success']);
+  });
+
+  it('counts an answered compaction as a success, even when the main pass then fails', async () => {
+    const { createTitleSummary } = await import('../lib/title-summary.js');
+    const noted = [];
+    const failures = [{ provider: 'journal', reason: 'HTTP 503' }];
+    const context = createTitleSummary({
+      applyFallbackTitle: () => {}, SERVER_LABEL: 'bridge', updateRoomName: () => {},
+      summaryModel: {
+        model: 'm',
+        generate: async () => '• compacted',
+        generateWithModel: async () => { throw Object.assign(new Error('journal HTTP 503'), { summaryFailures: failures }); },
+      },
+      summaryModelNag: {
+        maybeFile: () => {},
+        noteFailure: (convoId, f) => noted.push({ convoId, failures: f }),
+        noteSuccess: () => noted.push('success'),
+      },
+      journalConvoIdFor: () => 'convo', debug: () => {},
+      getPersistedSession: () => ({ llmTitleEarned: true }),
+      journalUpsertConvo: () => {}, persistSession: () => {}, journalPublish: () => {},
+    });
+    const session = {
+      roomId: 'room',
+      pinnedSummaryText: Array.from({ length: 16 }, (_, n) => `• point ${n}`).join('\n'),
+      chatHistory: [{ role: 'user', text: 'hi' }, { role: 'assistant', text: 'yo' }],
+      lastSummaryMsgCount: 0,
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await context.maybeUpdatePinnedSummary(session);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(noted).toEqual(['success', { convoId: 'convo', failures }]);
+  });
+});

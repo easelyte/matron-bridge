@@ -245,18 +245,70 @@ describe('review follow-ups', () => {
       mk(path.join(root, 'new'), 'claude.cmd');
       mk(path.join(root, 'old'), 'claude.exe');
       const sessionPath = `${path.join(root, 'new')};${path.join(root, 'old')}`;
-      expect(resolveClaudeOnPath(sessionPath, { platform: 'win32', delimiter: ';' })).toBe(path.join(root, 'old', 'claude.exe'));
-      expect(resolveClaudeOnPath(path.join(root, 'new'), { platform: 'win32', delimiter: ';' })).toBeNull();
+      expect(resolveClaudeOnPath(sessionPath, { platform: 'win32', delimiter: ';', cwd: root, hostEnv: {} })).toBe(path.join(root, 'old', 'claude.exe'));
+      expect(resolveClaudeOnPath(path.join(root, 'new'), { platform: 'win32', delimiter: ';', cwd: root, hostEnv: {} })).toBeNull();
       const seen = [];
       const out = readClaudeVersion({
         baseEnv: { PATH: sessionPath },
         execPath: path.join(root, 'emptybin', 'node.exe'),
         platform: 'win32',
         pathDelimiter: ';',
+        cwd: root,
+        hostEnv: {},
         exec: (cmd) => { seen.push(cmd); return '2.1.100 (Claude Code)'; },
       });
       expect(seen).toEqual([path.join(root, 'old', 'claude.exe')]);
       expect(claudeVersionAtLeast(out)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('on Windows probes the claude in the session cwd first, as libuv spawn launches it', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ver-wincwd-'));
+    try {
+      const mk = (dir, file) => {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, file), '', { mode: 0o755 });
+      };
+      const repo = path.join(root, 'repo');
+      const onPath = path.join(root, 'new');
+      mk(repo, 'claude.exe');
+      mk(onPath, 'claude.exe');
+      const win = { platform: 'win32', delimiter: ';', hostEnv: {} };
+      expect(resolveClaudeOnPath(onPath, { ...win, cwd: repo })).toBe(path.join(repo, 'claude.exe'));
+      // NoDefaultCurrentDirectoryInExePath in the bridge's own env (any value,
+      // any case) turns libuv's cwd search off, so the probe skips it too.
+      for (const hostEnv of [{ NoDefaultCurrentDirectoryInExePath: '' }, { NODEFAULTCURRENTDIRECTORYINEXEPATH: '1' }]) {
+        expect(resolveClaudeOnPath(onPath, { ...win, hostEnv, cwd: repo })).toBe(path.join(onPath, 'claude.exe'));
+        expect(resolveClaudeOnPath(onPath, { ...win, hostEnv })).toBe(path.join(onPath, 'claude.exe'));
+      }
+      // A .com beats .exe in the same directory; a .cmd in cwd is not launchable.
+      mk(repo, 'claude.com');
+      expect(resolveClaudeOnPath(onPath, { ...win, cwd: repo })).toBe(path.join(repo, 'claude.com'));
+      fs.rmSync(path.join(repo, 'claude.com'));
+      fs.rmSync(path.join(repo, 'claude.exe'));
+      mk(repo, 'claude.cmd');
+      expect(resolveClaudeOnPath(onPath, { ...win, cwd: repo })).toBe(path.join(onPath, 'claude.exe'));
+      // No cwd on Windows: cannot verify.
+      expect(resolveClaudeOnPath(onPath, win)).toBeNull();
+      mk(repo, 'claude.exe');
+      const seen = [];
+      const out = readClaudeVersion({
+        baseEnv: { PATH: onPath },
+        execPath: path.join(root, 'emptybin', 'node.exe'),
+        platform: 'win32',
+        pathDelimiter: ';',
+        cwd: repo,
+        hostEnv: {},
+        exec: (cmd) => { seen.push(cmd); return cmd.startsWith(repo) ? '2.1.100 (Claude Code)' : '2.1.326 (Claude Code)'; },
+      });
+      expect(seen).toEqual([path.join(repo, 'claude.exe')]);
+      expect(claudeVersionAtLeast(out)).toBe(false);
+      // POSIX never searches the cwd.
+      mk(repo, 'claude');
+      mk(onPath, 'claude');
+      expect(resolveClaudeOnPath(onPath, { platform: 'linux', delimiter: path.delimiter, cwd: repo })).toBe(path.join(onPath, 'claude'));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -268,11 +320,11 @@ describe('review follow-ups', () => {
 
   it('probes on every connectors launch, with no cached version', () => {
     expect(indexSource).not.toContain('claudeVersionCache');
-    expect(indexSource).toContain('return readClaudeVersion({ exec: execFileSync });');
+    expect(indexSource).toContain('return readClaudeVersion({ cwd, exec: execFileSync });');
   });
 
   it('reads the installed Claude Code version before dropping strict mode', () => {
-    expect(indexSource).toContain('connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion())');
+    expect(indexSource).toContain('connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion(cwd))');
   });
 });
 
@@ -442,7 +494,7 @@ describe('index.js wiring (source inspection)', () => {
   });
 
   it('refuses the opt-in (stays strict, says why) when the managed settings stop inline hooks', () => {
-    expect(indexSource).toContain('connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion())');
+    expect(indexSource).toContain('connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion(cwd))');
     expect(indexSource).toMatch(/function connectorsEnabledFor[\s\S]*on: !refusal/);
   });
 

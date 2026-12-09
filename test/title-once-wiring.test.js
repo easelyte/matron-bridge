@@ -16,7 +16,7 @@ function harness({ persisted = {}, answer = 'TITLE: export fix\nNEW: Fixed the e
       generate: async (prompt) => { calls.prompts.push(prompt); return answer; },
       generateWithModel: async (prompt) => { calls.prompts.push(prompt); return { text: answer, model: 'test-model' }; },
     },
-    summaryModelNag: { maybeFile: () => {} },
+    summaryModelNag: { maybeFile: () => {}, noteFailure: () => {}, noteSuccess: () => {} },
     journalConvoIdFor: () => 'convo', debug: () => {},
     getPersistedSession: (roomId) => persisted[roomId] || null,
     journalUpsertConvo: (_s, opts) => calls.upserts.push(JSON.parse(JSON.stringify(opts))),
@@ -45,6 +45,19 @@ describe('title generated once (maybeUpdatePinnedSummary)', () => {
     expect(calls.renames).toEqual(['[ab] export fix']);
     expect(s._llmTitleEarned).toBe(true);
     expect(calls.persisted).toContainEqual({ llmTitleEarned: true });
+  });
+
+  it('an overlong TITLE is cut to the 20 characters the prompt asks for, "…" included', async () => {
+    const { calls, pass } = harness({ answer: 'TITLE: Nightly export pipeline repair and cleanup\nNEW: Fixed.\nROSTER: Fixing.' });
+    await pass(session());
+    expect(calls.renames).toEqual(['[ab] Nightly export pipe…']);
+    expect([...calls.renames[0].replace(/^\[ab\] /, '')].length).toBe(20);
+  });
+
+  it('a cut TITLE never splits an emoji', async () => {
+    const { calls, pass } = harness({ answer: 'TITLE: Release notes for 🚀🚀🚀🚀\nNEW: Fixed.\nROSTER: Fixing.' });
+    await pass(session());
+    expect(calls.renames).toEqual(['[ab] Release notes for 🚀…']);
   });
 
   it('later passes leave TITLE out of the prompt and ignore one the model writes anyway; roster and summary still update', async () => {

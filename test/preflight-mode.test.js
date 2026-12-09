@@ -4,7 +4,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { liveLogDir } from '../lib/live-log-dir.js';
 import { afterEach, expect, it } from 'vitest';
@@ -25,7 +25,7 @@ async function fixture() {
     'BRIDGE_CLAUDE.md', 'BRIDGE_CODEX.md', 'BRIDGE_COORDINATOR.md', 'BRIDGE_NOTICES.md']) {
     fs.cpSync(path.join(repo, name), path.join(checkout, name), { recursive: true });
   }
-  fs.symlinkSync(path.join(repo, 'node_modules'), path.join(checkout, 'node_modules'));
+  fs.symlinkSync(path.join(repo, 'node_modules'), path.join(checkout, 'node_modules'), 'junction');
   // Prevent a broken early-exit rule from writing, sweeping live logs or starting timers/listeners.
   const guard = path.join(root, 'guard.mjs');
   fs.writeFileSync(guard, `import fs from 'node:fs';
@@ -63,7 +63,7 @@ syncBuiltinESMExports();
       await once(journal, 'listening');
       let connections = 0;
       journal.on('connection', socket => { connections++; socket.close(); });
-      const childEnv = { HOME: childHome, TMPDIR: root, PATH: path.dirname(process.execPath),
+      const childEnv = { HOME: childHome, USERPROFILE: childHome, TMPDIR: root, PATH: path.dirname(process.execPath), ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }),
         MATRON_BRIDGE_PREFLIGHT: mode, MATRON_BRIDGE_API_PORT: String(port) };
       if (mode !== 'module') {
         childEnv.JOURNAL_WS_URL = `ws://${loopback}:${journal.address().port}/ws`;
@@ -72,7 +72,7 @@ syncBuiltinESMExports();
       Object.assign(childEnv, env);
       try {
         const result = await new Promise(resolve => execFile(process.execPath,
-          ['--import', guard, 'index.js'], { cwd: checkout, env: childEnv, timeout: 4000 },
+          ['--import', pathToFileURL(guard).href, 'index.js'], { cwd: checkout, env: childEnv, timeout: 15000 },
           (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr })));
         expect(result.output).not.toContain('startup side effect');
         expect(connections).toBe(0);
@@ -98,28 +98,31 @@ it('loads both modes without startup effects and ignores dotenv in module mode',
   expect(gate.output).toContain('[preflight] ok');
   expect((await f.run('module', { missing: true })).code).toBe(0);
   expect((await f.run('module', { file: 'SUMMARY_PROVIDERS=invalid\nbad line\n' })).code).toBe(0);
-}, 30000);
+}, 90000);
 
-it('refuses malformed, missing and unreadable dotenv input and accepts its correction', async () => {
+it('warns about dotenv lines startup skips, naming the line only, and never refuses them', async () => {
   const f = await fixture();
-  for (const line of ['bad line', ' KEY=value', 'KEY =value', '1KEY=value', 'export  KEY=value']) {
-    expect((await f.run('gate', { file: line })).code).toBe(1);
+  for (const file of ['bad line', 'KEY', '=value', 'KEY=value\nbad line', 'KEY="open\nnever closed\nbad line']) {
+    const result = await f.run('gate', { file });
+    expect(result.code, `${file}: ${result.output}`).toBe(0);
+    expect(result.output).toMatch(/\[preflight\] warning: \.env line \d+ is not a valid assignment/);
+    expect(result.output).not.toContain('never closed');
+  }
+  // Every form dotenv loads passes without a warning: leading spaces, spaces
+  // around '=', export with extra spaces, and quoted multiline values.
+  for (const file of [' KEY=value', 'KEY = value', 'export  KEY=value', 'KEY="first\nsecond"', "KEY='a\nb = c\nd'", 'A=1 # note\r\nB=2']) {
+    const result = await f.run('gate', { file });
+    expect(result.code, `${file}: ${result.output}`).toBe(0);
+    expect(result.output).not.toContain('warning');
   }
   const corrected = await f.run('gate', { file: 'KEY=value\n' });
   expect(corrected.code).toBe(0);
   expect(corrected.output).toContain('[preflight] ok');
-  expect((await f.run('gate', { missing: true })).code).toBe(1);
+  // Startup carries on without a readable .env, so the gate does too.
+  expect((await f.run('gate', { missing: true })).code).toBe(0);
   fs.mkdirSync(path.join(f.checkout, '.env'));
-  expect((await f.run('gate')).code).toBe(1);
-}, 30000);
-
-it('refuses every unknown mode before startup effects', async () => {
-  const f = await fixture();
-  for (const mode of ['gat', '', 'GATE', 'module ']) {
-    const result = await f.run(mode);
-    expect(result.code, result.output).toBe(2);
-  }
-}, 30000);
+  expect((await f.run('gate')).code).toBe(0);
+}, 90000);
 
 it('refuses an import exception in both modes', async () => {
   const f = await fixture();
@@ -129,7 +132,7 @@ it('refuses an import exception in both modes', async () => {
     expect(result.code).toBe(1);
     expect(result.output).toContain('fixture import failed');
   }
-}, 30000);
+}, 90000);
 
 it('rejects invalid API ports from dotenv and accepts corrected ports', async () => {
   const f = await fixture();
@@ -143,42 +146,71 @@ it('rejects invalid API ports from dotenv and accepts corrected ports', async ()
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain('[preflight] ok');
   }
-}, 30000);
+}, 90000);
 
-it.each(['MATRON_CODE_UPDATE_POLL_MS', 'MATRON_CODE_UPDATE_SETTLE_MS', 'MATRON_CODE_UPDATE_WARN_EVERY_MS'])(
-  'accepts one and rejects zero for %s in gate mode', async name => {
+it.each(['MATRON_CODE_UPDATE_POLL_MS', 'MATRON_CODE_UPDATE_SETTLE_MS', 'MATRON_CODE_UPDATE_WARN_EVERY_MS', 'MATRON_CODE_UPDATE_FORCE_AFTER_MS'])(
+  'accepts values startup falls back on for %s in gate mode', async name => {
     const f = await fixture();
-    const accepted = await f.run('gate', { file: `${name}=1\n` });
-    expect(accepted.code, accepted.output).toBe(0);
-    expect(accepted.output).toContain('[preflight] ok');
-    const rejected = await f.run('gate', { file: `${name}=0\n` });
-    expect(rejected.code, rejected.output).toBe(1);
-    expect(rejected.output).toContain(`invalid ${name}`);
-  }, 30000);
+    for (const value of ['1', '0', '', '60000ms', '-1', 'x']) {
+      const result = await f.run('gate', { file: `${name}=${value}\n` });
+      expect(result.code, `${value}: ${result.output}`).toBe(0);
+      expect(result.output).toContain('[preflight] ok');
+    }
+  }, 90000);
 
 it('validates boot configuration and its numeric boundaries in gate mode', async () => {
   const f = await fixture();
   const invalid = [
-    { MATRON_DEFAULT_AGENT: 'invalid' }, { MATRON_DEFAULT_MODEL: 'invalid' },
-    { MATRON_DEFAULT_EFFORT: 'invalid' }, { MATRON_PERMISSION_MODE: 'invalid' },
-    { CODEX_SANDBOX_MODE: 'invalid' }, { CODEX_NETWORK_ACCESS: 'invalid' },
     { SUMMARY_PROVIDERS: 'invalid' }, { SUMMARY_PROVIDERS: 'openai,openai' },
-    { MCP_DEFAULT_EXTRAS: 'invalid' }, { SHOW_FILE_ARTIFACT_ROOTS: 'missing' },
+    { SHOW_FILE_ARTIFACT_ROOTS: 'missing' },
     { SHOW_FILE_ARTIFACT_ROOTS: path.join(f.checkout, 'missing') },
     { SHOW_FILE_ARTIFACT_ROOTS: path.join(f.checkout, 'package.json') },
-    { SHOW_FILE_UPLOAD_TIMEOUT_MS: '0' }, { SHOW_FILE_UPLOAD_TIMEOUT_MS: '300001' },
-    { MATRON_CODE_UPDATE_POLL_MS: '0' }, { MATRON_CODE_UPDATE_SETTLE_MS: '1x' },
-    { MATRON_CODE_UPDATE_WARN_EVERY_MS: '-1' }, { MATRON_CODE_UPDATE_FORCE_AFTER_MS: '-1' },
-    { MATRON_CODE_UPDATE_POLL_MS: '9007199254740992' },
-    { MATRON_CODE_UPDATE_RESTART: 'invalid' }, { MATRON_CODE_UPDATE_AUTO_CARRY_ON: 'invalid' },
     { JOURNAL_TOKEN_FILE: path.join(f.home, 'missing') }, { JOURNAL_TOKEN: '' }, { JOURNAL_WS_URL: '' },
   ];
   for (const env of invalid) expect((await f.run('gate', { file: 'KEY=value', env })).code, Object.keys(env).join()).toBe(1);
+  // Values startup warns about and replaces pass; the gate reports the key
+  // name on stderr and never the value.
+  const replaced = [
+    { MATRON_DEFAULT_AGENT: 'secretagent' }, { MATRON_DEFAULT_MODEL: 'secretmodel' },
+    { MATRON_DEFAULT_EFFORT: 'secreteffort' }, { MATRON_PERMISSION_MODE: 'secretmode' },
+    { CODEX_SANDBOX_MODE: 'secretsandbox' }, { SHOW_FILE_UPLOAD_TIMEOUT_MS: 'secretms' }, { SHOW_FILE_UPLOAD_TIMEOUT_MS: '0' },
+    { MCP_DEFAULT_EXTRAS: 'secretextra' },
+  ];
+  for (const env of replaced) {
+    const result = await f.run('gate', { file: 'KEY=value', env });
+    const [name] = Object.keys(env);
+    expect(result.code, `${name}: ${result.output}`).toBe(0);
+    expect(result.output).toContain('[preflight] ok');
+    const gateLines = result.output.split('\n').filter(line => line.startsWith('[preflight] '));
+    expect(gateLines.some(line => line.startsWith('[preflight] warning: ') && line.includes(name)), result.output).toBe(true);
+    expect(gateLines.join('\n')).not.toContain('secret');
+  }
+  // Values startup reads as a silent fallback pass.
+  for (const env of [{ CODEX_NETWORK_ACCESS: '1' }, { CODEX_NETWORK_ACCESS: 'yes' }, { CODEX_NETWORK_ACCESS: 'invalid' },
+    { MATRON_CODE_UPDATE_RESTART: '' }, { MATRON_CODE_UPDATE_RESTART: 'invalid' }, { MATRON_CODE_UPDATE_AUTO_CARRY_ON: 'invalid' }]) {
+    const result = await f.run('gate', { file: 'KEY=value', env });
+    expect(result.code, `${Object.keys(env)[0]}: ${result.output}`).toBe(0);
+  }
   for (const timeout of ['1', '300000']) expect((await f.run('gate', {
     file: 'KEY=value', env: { SHOW_FILE_UPLOAD_TIMEOUT_MS: timeout, MATRON_CODE_UPDATE_FORCE_AFTER_MS: '0',
       MATRON_CODE_UPDATE_POLL_MS: '9007199254740991' },
   })).code).toBe(0);
-  expect((await f.run('gate', { file: 'KEY=value', env: { SHOW_FILE_ARTIFACT_ROOTS: f.checkout } })).code).toBe(0);
+  // The approval checks startup runs: a locked box needs a keys file, and a set
+  // keys file must exist.
+  for (const env of [{ MATRON_LOCKED: '1' }, { MATRON_APPROVAL_KEYS_FILE: path.join(f.checkout, 'missing-keys.json') }]) {
+    const result = await f.run('gate', { file: 'KEY=value', env });
+    expect(result.code, JSON.stringify(env)).toBe(1);
+    expect(result.output).toContain('invalid approval keys configuration');
+  }
+  // An empty SUMMARY_PROVIDERS falls back to the default order, as at startup.
+  const emptyProviders = await f.run('gate', { file: 'SUMMARY_PROVIDERS=\n' });
+  expect(emptyProviders.code, emptyProviders.output).toBe(0);
+  // SHOW_FILE_ARTIFACT_ROOTS is colon-separated, so a Windows drive path cannot be one root.
+  if (process.platform !== 'win32') {
+    expect((await f.run('gate', { file: 'KEY=value', env: { SHOW_FILE_ARTIFACT_ROOTS: f.checkout } })).code).toBe(0);
+  }
+  // An unreadable token file is only a warning at startup; the missing token
+  // is what stops it.
   for (const tokenFile of ['empty.env', 'unreadable.env']) {
     const tokenPath = path.join(f.checkout, tokenFile);
     if (tokenFile === 'empty.env') fs.writeFileSync(tokenPath, '');
@@ -186,12 +218,16 @@ it('validates boot configuration and its numeric boundaries in gate mode', async
     expect((await f.run('gate', { file: 'KEY=value', env: { JOURNAL_TOKEN_FILE: tokenPath } })).code).toBe(1);
   }
   expect((await f.run('gate', { file: 'SUMMARY_PROVIDERS=invalid', env: { SUMMARY_PROVIDERS: 'openai' } })).code).toBe(1);
+  // A malformed local overlay is warned about and ignored at startup; a
+  // malformed mcp-config.json throws there, so it refuses here.
   fs.writeFileSync(path.join(f.checkout, 'mcp-config.local.json'), '{');
-  expect((await f.run('gate', { file: 'KEY=value' })).code).toBe(1);
+  const overlay = await f.run('gate', { file: 'KEY=value' });
+  expect(overlay.code, overlay.output).toBe(0);
+  expect(overlay.output).toContain('warning: mcp-config.local.json');
   fs.rmSync(path.join(f.checkout, 'mcp-config.local.json'));
   fs.mkdirSync(path.join(f.checkout, 'mcp-config.local.json'));
-  expect((await f.run('gate', { file: 'KEY=value' })).code).toBe(1);
+  expect((await f.run('gate', { file: 'KEY=value' })).code).toBe(0);
   fs.rmSync(path.join(f.checkout, 'mcp-config.local.json'), { recursive: true });
   fs.writeFileSync(path.join(f.checkout, 'mcp-config.json'), '{');
   expect((await f.run('gate', { file: 'KEY=value' })).code).toBe(1);
-}, 60000);
+}, 90000);

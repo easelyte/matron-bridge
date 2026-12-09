@@ -1,26 +1,59 @@
 import dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
+import { serviceOverrides } from './lib/code-update-restart.js';
+// Deploy preflight. Two modes, both run by lib/code-update-restart.js (and
+// module mode by deploy.sh / deploy.ps1) in a child process before a restart:
+//   module  every static import in this file has loaded by the time this line
+//           runs; exit here, before dotenv, config parsing, timers or
+//           connections. Startup code added to this file must stay below it.
+//   gate    load .env and validate the configuration the way startup reads it,
+//           with no startup effects (no listeners, timers, connections or
+//           writes), then exit 0 or 1. A restart onto a checkout whose .env no
+//           longer loads would otherwise leave the bridge down.
+// The marker line below tells a running bridge that this checkout has a gate
+// mode; an older checkout ignores the variable and would boot for real.
 export const PREFLIGHT_PROTOCOL = 'gate/1';
-const PREFLIGHT_MODE = process.env.MATRON_BRIDGE_PREFLIGHT;
-if (PREFLIGHT_MODE !== undefined && !['gate', 'module'].includes(PREFLIGHT_MODE)) {
-  console.error('[preflight] unknown mode');
-  process.exit(2);
-}
-// Static imports have loaded. Rollback checks must not read the checkout's .env.
+// Any other value, empty included, is ignored and the bridge starts normally,
+// as before gate mode existed.
+const PREFLIGHT_MODE = ['gate', 'module'].includes(process.env.MATRON_BRIDGE_PREFLIGHT)
+  ? process.env.MATRON_BRIDGE_PREFLIGHT : undefined;
 if (PREFLIGHT_MODE === 'module') process.exit(0);
-export const BOOT_DOTENV_KEYS = Object.keys(dotenv.config({ override: true }).parsed || {});
+// The keys .env set at boot, so a restart check can take them out of the
+// child's environment and let the new checkout's own .env decide. A key the
+// service environment set to a different value keeps that value
+// (BOOT_DOTENV_PRIOR), which is what the new checkout boots with if its .env
+// no longer sets the key.
+const BOOT_DOTENV = dotenv.config({ processEnv: {}, override: true }).parsed || {};
+export const BOOT_DOTENV_KEYS = Object.keys(BOOT_DOTENV);
+export const BOOT_DOTENV_PRIOR = serviceOverrides(BOOT_DOTENV, process.env);
+Object.assign(process.env, BOOT_DOTENV);
 if (PREFLIGHT_MODE === 'gate') {
+  // dotenv silently skips a line it cannot parse, and so does startup, so this
+  // only warns, naming the line number and never echoing content. It uses
+  // dotenv's own line pattern, so a value it loads (leading spaces, spaces
+  // around '=', quoted multiline values) is not reported.
+  let text = null;
   try {
-    const lines = fs.readFileSync(path.join(process.cwd(), '.env'), 'utf8').split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
+    text = fs.readFileSync(path.join(process.cwd(), '.env'), 'utf8').replace(/\r\n?/g, '\n');
+  } catch { /* no readable .env: startup carries on without one too */ }
+  if (text !== null) {
+    const assignment = /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/mg;
+    const covered = [];
+    for (let match; (match = assignment.exec(text));) {
+      if (match[0].length === 0) { assignment.lastIndex++; continue; }
+      covered.push([match.index, match.index + match[0].length]);
+    }
+    let offset = 0;
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; offset += lines[i].length + 1, i++) {
       const line = lines[i];
       if (!line.trim() || line.trimStart().startsWith('#')) continue;
-      if (!/^(export )?[A-Za-z_][A-Za-z0-9_]*=/.test(line)) {
-        throw new Error(`malformed .env line ${i + 1}`);
+      const start = offset + line.length - line.trimStart().length;
+      if (!covered.some(([from, to]) => start >= from && start < to)) {
+        console.error(`[preflight] warning: .env line ${i + 1} is not a valid assignment and is skipped at startup`);
       }
     }
-  } catch (error) {
-    console.error(`[preflight] ${error.code ? 'cannot read .env' : error.message}`);
-    process.exit(1);
   }
 }
 import { spawn, execFileSync, execFile } from 'child_process';
@@ -95,8 +128,6 @@ import { createCleanupService, discardQuestion, verifyDiscardTap } from './lib/w
 import { extractWorktreeFlag, worktreeHeaderLine, worktreeNoticeBlock } from './lib/worktree.js';
 import { createServer } from 'http';
 import { createHmac, randomUUID, randomBytes } from 'crypto';
-import fs from 'fs';
-import path from 'path';
 import { fileURLToPath } from 'url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import os from 'os';
@@ -338,28 +369,27 @@ const FALLBACK_CODEX_BRIDGE_PROMPT = 'You are running through Matron chat. Work 
 
 const API_PORT = parseInt(process.env.MATRON_BRIDGE_API_PORT || '9802', 10);
 
-// Gate mode rejects values that normal startup would warn about and replace.
+// Gate mode refuses only what startup itself fails on. A value startup warns
+// about and replaces is reported on stderr (key name only, never the value) and
+// still passes.
 if (PREFLIGHT_MODE === 'gate') {
   try {
-    if (!Number.isInteger(API_PORT) || API_PORT < 0 || API_PORT > 65535) throw new Error('invalid MATRON_BRIDGE_API_PORT');
     const env = process.env;
-    const valid = (name, check) => {
-      if (env[name] !== undefined && !check(env[name])) throw new Error(`invalid ${name}`);
+    const warnInvalid = (name, check) => {
+      if (env[name] !== undefined && !check(env[name])) console.error(`[preflight] warning: ${name} is invalid and is replaced at startup`);
     };
-    valid('MATRON_DEFAULT_AGENT', value => !value || !!normalizeAgent(value));
-    valid('MATRON_DEFAULT_MODEL', value => !value.trim() || isValidModelArg(value));
-    valid('MATRON_DEFAULT_EFFORT', value => !value.trim() || isSpawnEffortArg(value));
-    valid('MATRON_PERMISSION_MODE', value => !value || ['bypass', 'auto'].includes(value));
-    valid('CODEX_SANDBOX_MODE', value => !value || ['read-only', 'workspace-write', 'danger-full-access'].includes(value.trim().toLowerCase()));
-    valid('CODEX_NETWORK_ACCESS', value => !value || normalizeCodexNetworkAccess(value) !== null);
-    parseSummaryProviders(env.SUMMARY_PROVIDERS);
-    valid('SHOW_FILE_UPLOAD_TIMEOUT_MS', value => Number.isInteger(Number(value)) && Number(value) > 0 && Number(value) <= 300000);
-    for (const name of ['MATRON_CODE_UPDATE_POLL_MS', 'MATRON_CODE_UPDATE_SETTLE_MS', 'MATRON_CODE_UPDATE_WARN_EVERY_MS', 'MATRON_CODE_UPDATE_FORCE_AFTER_MS']) {
-      valid(name, value => /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) >= (name === 'MATRON_CODE_UPDATE_FORCE_AFTER_MS' ? 0 : 1));
-    }
-    for (const name of ['MATRON_CODE_UPDATE_RESTART', 'MATRON_CODE_UPDATE_AUTO', 'MATRON_CODE_UPDATE_AUTO_CARRY_ON']) {
-      valid(name, value => /^(0|1|false|true|off|on|no|yes)$/i.test(value.trim()));
-    }
+    const port = parseInt(env.MATRON_BRIDGE_API_PORT || '9802', 10);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('invalid MATRON_BRIDGE_API_PORT');
+    warnInvalid('MATRON_DEFAULT_AGENT', value => !value || !!normalizeAgent(value));
+    warnInvalid('MATRON_DEFAULT_MODEL', value => !value.trim() || isValidModelArg(value));
+    warnInvalid('MATRON_DEFAULT_EFFORT', value => !value.trim() || isSpawnEffortArg(value));
+    warnInvalid('MATRON_PERMISSION_MODE', value => !value || ['bypass', 'auto'].includes(value));
+    warnInvalid('CODEX_SANDBOX_MODE', value => !value.trim() || ['read-only', 'workspace-write', 'danger-full-access'].includes(value.trim().toLowerCase()));
+    // CODEX_NETWORK_ACCESS and the MATRON_CODE_UPDATE_* values fall back
+    // silently at startup, so there is nothing to refuse or report.
+    // Startup throws on this one.
+    try { parseSummaryProviders(env.SUMMARY_PROVIDERS || undefined); } catch { throw new Error('invalid SUMMARY_PROVIDERS'); }
+    warnInvalid('SHOW_FILE_UPLOAD_TIMEOUT_MS', value => Number.isInteger(Number(value)) && Number(value) > 0 && Number(value) <= 300000);
   } catch (error) {
     console.error(`[preflight] ${error.message}`);
     process.exit(1);
@@ -575,7 +605,7 @@ function loadLocalMcpOverlay() {
   try {
     return JSON.parse(fs.readFileSync(p, 'utf-8'));
   } catch (e) {
-    if (PREFLIGHT_MODE === 'gate') throw new Error('invalid mcp-config.local.json', { cause: e });
+    if (PREFLIGHT_MODE === 'gate') console.error('[preflight] warning: mcp-config.local.json is malformed and is ignored at startup');
     console.warn(`[mcp-config] Ignoring malformed mcp-config.local.json: ${e.message}`);
     return null;
   }
@@ -659,14 +689,15 @@ const INFRA_ALWAYS_LOAD_SERVERS = ['ask-user', 'show-file'];
 // inline hooks). When it cannot, the session stays strict and says why.
 // `claude --version` for the binary a session would launch, read on every
 // connectors launch (no cache: a later install or PATH change must be seen).
-// With the PATH a session gets (node's bin first), not the bridge's own.
-function installedClaudeVersion() {
-  return readClaudeVersion({ exec: execFileSync });
+// With the PATH a session gets (node's bin first), not the bridge's own, and
+// the session's workdir, which Windows searches before PATH.
+function installedClaudeVersion(cwd) {
+  return readClaudeVersion({ cwd, exec: execFileSync });
 }
 
-function connectorsEnabledFor(extras) {
+function connectorsEnabledFor(extras, cwd) {
   if (!CONNECTORS_AVAILABLE || !extras.includes(CONNECTORS_EXTRA)) return { on: false, refusal: null };
-  const refusal = connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion());
+  const refusal = connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion(cwd));
   if (refusal) console.warn(`[connectors] ${refusal}`);
   return { on: !refusal, refusal };
 }
@@ -707,7 +738,7 @@ const MCP_SERVER_SIGNATURES = mcpServerSignatures(
 // here keeps /start and /restart from advertising an extra that never loads.
 const DEFAULT_MCP_EXTRAS = DEFAULT_MCP_EXTRAS_RAW.filter((ex) => {
   if (KNOWN_MCP_EXTRAS.includes(ex)) return true;
-  if (PREFLIGHT_MODE === 'gate') throw new Error('invalid MCP_DEFAULT_EXTRAS');
+  if (PREFLIGHT_MODE === 'gate') console.error('[preflight] warning: MCP_DEFAULT_EXTRAS names an unknown extra, ignored at startup');
   console.warn(`[mcp-config] MCP_DEFAULT_EXTRAS lists "${ex}" but no mcpExtras["${ex}"] block exists (in mcp-config.json or mcp-config.local.json); it will be ignored.`);
   return false;
 });
@@ -874,17 +905,30 @@ function resolveJournalToken() {
     try {
       return fs.readFileSync(file, 'utf-8').trim();
     } catch (e) {
-      if (PREFLIGHT_MODE === 'gate') throw new Error('cannot read JOURNAL_TOKEN_FILE', { cause: e });
-      console.warn(`[journal] Could not read JOURNAL_TOKEN_FILE ${file}: ${e.message}`);
+      if (PREFLIGHT_MODE === 'gate') console.error('[preflight] warning: JOURNAL_TOKEN_FILE cannot be read');
+      // The gate's output is relayed, so it never carries the path or the error text.
+      else console.warn(`[journal] Could not read JOURNAL_TOKEN_FILE ${file}: ${e.message}`);
       return '';
     }
   }
   return (process.env.JOURNAL_TOKEN || '').trim();
 }
 const _journalToken = resolveJournalToken();
+// Gate mode ends here: everything above is configuration; below is startup.
 if (PREFLIGHT_MODE === 'gate') {
   if (!JOURNAL_WS_URL || !_journalToken) {
     console.error('[preflight] JOURNAL_WS_URL and journal token required');
+    process.exit(1);
+  }
+  // The approval checks startup runs below: MATRON_LOCKED=1 needs a keys file,
+  // and a set keys file must be usable. No nonce ledger, so nothing is read or
+  // written beyond the keys file itself.
+  try {
+    const approval = readApprovalConfig(process.env, { journalWsUrl: JOURNAL_WS_URL });
+    createApprovalGate({ keysFile: approval.keysFile, maxAgeMs: approval.maxAgeMs, noncesFile: null,
+      journalHost: approval.journalHost, user: () => null, log: console });
+  } catch {
+    console.error('[preflight] invalid approval keys configuration');
     process.exit(1);
   }
   console.error('[preflight] ok');
@@ -1330,8 +1374,8 @@ function trackerLinksNow(text) {
 // summary and its summary events (lib/summary-model-nag.js). Nothing said so
 // until now — a 2026-09-10 fleet survey found ten of eleven boxes in that
 // state — so file one tracker notice per box (a task on an older journal)
-// instead of a log line nobody reads. Built unconditionally; it no-ops when
-// a model IS configured.
+// instead of a log line nobody reads. Built unconditionally: with a model
+// configured it only speaks up once every provider has failed for an hour.
 const summaryModelNag = createSummaryModelNag({
   client: itemsClient,
   // The hostname, not SERVER_LABEL: that one is a room-name abbreviation
@@ -3193,7 +3237,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   const { bypass: bypassMode, warning: bypassDowngradeWarning } = guardSpawnBypass(requestedBypassMode);
   if (bypassDowngradeWarning) console.warn(`[permissions] ${roomId}: ${bypassDowngradeWarning}`);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
-  const connectors = connectorsEnabledFor(effectiveMcpExtras);
+  const connectors = connectorsEnabledFor(effectiveMcpExtras, cwd);
   const connectorsOn = connectors.on;
   const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras) : null;
   const printMcp = mcpForSpawn(effectiveMcpExtras, { connectors: connectorsOn });
@@ -4175,7 +4219,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     ? options.mcpExtras
     : (Array.isArray(persistedForRoom?.mcpExtras) ? persistedForRoom.mcpExtras : []);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
-  const connectors = connectorsEnabledFor(effectiveMcpExtras);
+  const connectors = connectorsEnabledFor(effectiveMcpExtras, cwd);
   const connectorsOn = connectors.on;
   const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras) : null;
   const ivMcp = mcpForSpawn(effectiveMcpExtras, { connectors: connectorsOn });
@@ -11627,7 +11671,7 @@ function startCodeUpdateWatcher() {
     // Share the idle reaper's age cap for background work, while a running
     // turn always holds the update unless forcing is explicitly enabled.
     busySessions: () => sessionsHoldingRestart().holders.length,
-    preflight: () => defaultPreflight(__dirname),
+    preflight: () => defaultPreflight(__dirname, { bootDotenvKeys: BOOT_DOTENV_KEYS, bootDotenvPrior: BOOT_DOTENV_PRIOR }),
     // Optional hook; unset = no gate. Never consulted for a forced restart.
     // POST /restart and deploy.sh --when-quiet go through this watcher and
     // are held by the gate like an update; POST /restart with { "force": true }

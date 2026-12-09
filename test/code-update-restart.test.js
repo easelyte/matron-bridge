@@ -13,6 +13,8 @@ import {
   resolveGitDir,
   readHeadReflog,
   defaultPreflight,
+  CONFIG_RETRY_MS,
+  serviceOverrides,
   createCommandGate,
   gateEnv,
   createCodeUpdateWatcher,
@@ -144,6 +146,84 @@ describe('defaultPreflight', () => {
     await defaultPreflight('/srv/bridge', { exec, readFileSync: unreadable });
     expect(calls[1].args[0]).toBe('--input-type=module');
   });
+
+  describe('gate step', () => {
+    const marker = "export const PREFLIGHT_PROTOCOL = 'gate/1';\nif (process.env.MATRON_BRIDGE_PREFLIGHT === 'module') process.exit(0);";
+    const recorder = () => {
+      const calls = [];
+      const exec = (bin, args, opts, cb) => { calls.push({ args, env: opts.env }); cb(null, '', ''); };
+      return { calls, exec };
+    };
+
+    it("runs the gate after the module check, on the checkout's own config, only for a tree that advertises it", async () => {
+      const { calls, exec } = recorder();
+      const env = { PATH: '/bin', STALE_KEY: 'from the boot .env', KEPT: 'x' };
+      expect(await defaultPreflight('/srv/bridge', { exec, readFileSync: () => marker, bootDotenvKeys: ['STALE_KEY'], env })).toEqual({ ok: true });
+      expect(calls.map(c => c.args)).toEqual([['--check', 'index.js'], ['index.js'], ['index.js']]);
+      expect(calls[1].env.MATRON_BRIDGE_PREFLIGHT).toBe('module');
+      expect(calls[2].env.MATRON_BRIDGE_PREFLIGHT).toBe('gate');
+      expect(calls[2].env.STALE_KEY).toBeUndefined();
+      expect(calls[2].env.KEPT).toBe('x');
+    });
+
+    it('skips the gate for a module-mode tree without the marker', async () => {
+      const { calls, exec } = recorder();
+      const older = () => "if (process.env.MATRON_BRIDGE_PREFLIGHT === 'module') process.exit(0);";
+      expect(await defaultPreflight('/srv/bridge', { exec, readFileSync: older })).toEqual({ ok: true });
+      expect(calls.map(c => c.args)).toEqual([['--check', 'index.js'], ['index.js']]);
+    });
+
+    it('does not run the gate when the module check failed', async () => {
+      const calls = [];
+      const exec = (bin, args, opts, cb) => { calls.push(args); cb(args[0] === 'index.js' ? new Error('exit 1') : null, '', 'Cannot find module'); };
+      const res = await defaultPreflight('/srv/bridge', { exec, readFileSync: () => marker });
+      expect(res.ok).toBe(false);
+      expect(calls).toHaveLength(2);
+    });
+
+    const failingGate = stderr => (bin, args, opts, cb) => {
+      const gate = opts.env?.MATRON_BRIDGE_PREFLIGHT === 'gate';
+      cb(gate ? new Error('exit 1') : null, '', gate ? stderr : '');
+    };
+
+    it("carries the gate's key-name reason and nothing else from its stderr", async () => {
+      const stderr = '[preflight] warning: MATRON_DEFAULT_MODEL is invalid\nSECRET_VALUE=hunter2\n[preflight] invalid MATRON_BRIDGE_API_PORT\n';
+      const res = await defaultPreflight('/srv/bridge', { exec: failingGate(stderr), readFileSync: () => marker });
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/gate preflight failed/);
+      expect(res.error).toContain('invalid MATRON_BRIDGE_API_PORT');
+      expect(res.error).not.toContain('hunter2');
+    });
+
+    it('restores a boot key to the service value, or removes it, and keeps the explicit mode over a boot one', async () => {
+      const { calls, exec } = recorder();
+      const env = { PATH: '/bin', FROM_SERVICE: 'dotenv-value', DOTENV_ONLY: 'dotenv-value', MATRON_BRIDGE_PREFLIGHT: 'boot-value' };
+      await defaultPreflight('/srv/bridge', {
+        exec, readFileSync: () => marker, env,
+        bootDotenvKeys: ['FROM_SERVICE', 'DOTENV_ONLY', 'MATRON_BRIDGE_PREFLIGHT'],
+        bootDotenvPrior: { FROM_SERVICE: 'service-value', DOTENV_ONLY: undefined, MATRON_BRIDGE_PREFLIGHT: undefined },
+      });
+      expect(calls[2].env.MATRON_BRIDGE_PREFLIGHT).toBe('gate');
+      expect(calls[2].env.FROM_SERVICE).toBe('service-value');
+      expect(calls[2].env).not.toHaveProperty('DOTENV_ONLY');
+      expect(calls[1].env.MATRON_BRIDGE_PREFLIGHT).toBe('module');
+    });
+
+    it('lists only known setting names, so a line injected through a value cannot carry one out', async () => {
+      const stderr = '[preflight] invalid ABCD1234\n[preflight] invalid SUMMARY_PROVIDERS\n';
+      const res = await defaultPreflight('/srv/bridge', { exec: failingGate(stderr), readFileSync: () => marker });
+      expect(res.error).toContain('invalid SUMMARY_PROVIDERS');
+      expect(res.error).not.toContain('ABCD1234');
+    });
+
+    it('falls back to the fixed message when the gate says nothing it recognises', async () => {
+      const stderr = '[preflight] invalid thing=hunter2\nError: boom hunter2\n    at file:///x.js:1\n';
+      const res = await defaultPreflight('/srv/bridge', { exec: failingGate(stderr), readFileSync: () => marker });
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/gate preflight failed/);
+      expect(res.error).not.toContain('hunter2');
+    });
+  });
 });
 
 describe('createCodeUpdateWatcher — when nothing has changed', () => {
@@ -259,7 +339,149 @@ describe('createCodeUpdateWatcher — a landed update', () => {
   });
 });
 
+describe('serviceOverrides', () => {
+  it('keeps only service values that differ from the boot .env, since an equal one came from the file', () => {
+    expect(serviceOverrides(
+      { FILE_ONLY: 'a', SAME: 'b', OVERRIDDEN: 'c', UNSET: 'd' },
+      { FILE_ONLY: 'a', SAME: 'b', OVERRIDDEN: 'service' },
+    )).toEqual({ OVERRIDDEN: 'service' });
+  });
+});
+
 describe('createCodeUpdateWatcher — code that will not boot', () => {
+  it('runs the preflight again before restarting when an earlier pass was cached while sessions held the update', async () => {
+    let ok = true;
+    const state = { now: T0, preflights: 0, busy: 1, restarts: [] };
+    const watcher = createCodeUpdateWatcher({
+      readHead: () => ({ sha: NEW, at: T0 - DEFAULT_SETTLE_MS }),
+      busySessions: () => state.busy,
+      preflight: async () => { state.preflights++; return ok ? { ok: true } : { ok: false, retry: true, error: 'gate preflight failed' }; },
+      restart: (info) => state.restarts.push(info), now: () => state.now, log: () => {}, warn: () => {}, bootSha: OLD,
+    });
+    expect((await watcher.tick()).action).toBe('waiting');
+    expect(state.preflights).toBe(1);
+    // .env is edited while the bridge waits, then the holds clear.
+    ok = false;
+    state.busy = 0;
+    state.now += 60_000;
+    expect((await watcher.tick()).action).toBe('refused');
+    expect(state.preflights).toBe(2);
+    expect(state.restarts).toEqual([]);
+    // Repaired: after the retry delay it checks again and restarts.
+    ok = true;
+    state.now += CONFIG_RETRY_MS;
+    expect((await watcher.tick()).action).toBe('restart');
+    expect(state.restarts).toHaveLength(1);
+  });
+
+  it('re-checks once per session hold, quietly, and never on each poll while a restart gate holds', async () => {
+    const state = { now: T0, preflights: 0, busy: 0, restarts: [], logs: [] };
+    let hold = true;
+    const watcher = createCodeUpdateWatcher({
+      readHead: () => ({ sha: NEW, at: T0 - DEFAULT_SETTLE_MS }),
+      busySessions: () => state.busy,
+      preflight: async () => { state.preflights++; return { ok: true }; },
+      gate: async () => (hold ? { hold: true, reason: 'quiet hours' } : { hold: false }),
+      restart: (info) => state.restarts.push(info), now: () => state.now,
+      log: (line) => state.logs.push(line), warn: () => {}, bootSha: OLD,
+    });
+    for (let i = 0; i < 5; i++) {
+      expect((await watcher.tick()).action).toBe('waiting');
+      state.now += 60_000;
+    }
+    expect(state.preflights).toBe(1);
+    expect(state.logs.filter(line => line.includes('new code on disk'))).toHaveLength(1);
+    // A session holds the update for a while, then lets go: one quiet re-check.
+    state.busy = 1;
+    expect((await watcher.tick()).action).toBe('waiting');
+    state.busy = 0;
+    state.now += 60_000;
+    expect((await watcher.tick()).action).toBe('waiting');
+    expect(state.preflights).toBe(2);
+    state.now += 60_000;
+    expect((await watcher.tick()).action).toBe('waiting');
+    expect(state.preflights).toBe(2);
+    expect(state.logs.filter(line => line.includes('new code on disk'))).toHaveLength(1);
+    // The gate's go after a hold re-checks once, quietly, then restarts.
+    hold = false;
+    expect((await watcher.tick()).action).toBe('restart');
+    expect(state.preflights).toBe(3);
+    expect(state.logs.filter(line => line.includes('new code on disk'))).toHaveLength(1);
+  });
+
+  it('does not restart onto a configuration that broke while the restart gate held the update', async () => {
+    let ok = true;
+    let hold = true;
+    const state = { now: T0, preflights: 0, restarts: [] };
+    const watcher = createCodeUpdateWatcher({
+      readHead: () => ({ sha: NEW, at: T0 - DEFAULT_SETTLE_MS }),
+      busySessions: () => 0,
+      preflight: async () => { state.preflights++; return ok ? { ok: true } : { ok: false, retry: true, error: 'gate preflight failed' }; },
+      gate: async () => (hold ? { hold: true, reason: 'quiet hours' } : { hold: false }),
+      gateMaxMs: 0,
+      restart: (info) => state.restarts.push(info), now: () => state.now, log: () => {}, warn: () => {}, bootSha: OLD,
+    });
+    expect((await watcher.tick()).action).toBe('waiting');
+    state.now += 60 * 60_000;
+    expect((await watcher.tick()).action).toBe('waiting');
+    // .env breaks during the hold, then the gate says go.
+    ok = false;
+    hold = false;
+    state.now += 60 * 60_000;
+    expect((await watcher.tick()).action).toBe('refused');
+    expect(state.restarts).toEqual([]);
+  });
+
+  it('re-checks before restarting when the gate hold lapses past its cap', async () => {
+    let ok = true;
+    const state = { now: T0, preflights: 0, restarts: [] };
+    const watcher = createCodeUpdateWatcher({
+      readHead: () => ({ sha: NEW, at: T0 - DEFAULT_SETTLE_MS }),
+      busySessions: () => 0,
+      preflight: async () => { state.preflights++; return ok ? { ok: true } : { ok: false, retry: true, error: 'gate preflight failed' }; },
+      gate: async () => ({ hold: true, reason: 'quiet hours' }),
+      gateMaxMs: 30 * 60_000,
+      restart: (info) => state.restarts.push(info), now: () => state.now, log: () => {}, warn: () => {}, bootSha: OLD,
+    });
+    expect((await watcher.tick()).action).toBe('waiting');
+    ok = false;
+    state.now += 31 * 60_000;
+    expect((await watcher.tick()).action).toBe('refused');
+    expect(state.restarts).toEqual([]);
+  });
+
+  it('checks a config refusal again after a delay, without HEAD moving, but never a syntax or import one', async () => {
+    let result = { ok: false, retry: true, error: 'gate preflight failed' };
+    const state = { now: T0, preflights: 0 };
+    const watcher = createCodeUpdateWatcher({
+      readHead: () => ({ sha: NEW, at: T0 - DEFAULT_SETTLE_MS }),
+      busySessions: () => 0,
+      preflight: async () => { state.preflights++; return result; },
+      restart: () => {}, now: () => state.now, log: () => {}, warn: () => {}, bootSha: OLD,
+    });
+    expect((await watcher.tick()).action).toBe('refused');
+    state.now += 60_000;
+    expect((await watcher.tick()).action).toBe('refused');
+    expect(state.preflights).toBe(1);
+    result = { ok: true };
+    state.now += CONFIG_RETRY_MS;
+    expect((await watcher.tick()).action).not.toBe('refused');
+    expect(state.preflights).toBe(2);
+
+    // A refusal without `retry` (syntax, import) stays cached for that HEAD.
+    result = { ok: false, error: 'index.js: SyntaxError' };
+    const other = createCodeUpdateWatcher({
+      readHead: () => ({ sha: NEW, at: T0 - DEFAULT_SETTLE_MS }), busySessions: () => 0,
+      preflight: async () => { state.preflights++; return result; },
+      restart: () => {}, now: () => state.now, log: () => {}, warn: () => {}, bootSha: OLD,
+    });
+    await other.tick();
+    const before = state.preflights;
+    state.now += 10 * CONFIG_RETRY_MS;
+    expect((await other.tick()).action).toBe('refused');
+    expect(state.preflights).toBe(before);
+  });
+
   it('never restarts onto a tree that fails its preflight, and warns once', async () => {
     const { state, watcher } = harness({ head: { sha: NEW, at: T0 - DEFAULT_SETTLE_MS }, preflightOk: false });
     const res = await watcher.tick();

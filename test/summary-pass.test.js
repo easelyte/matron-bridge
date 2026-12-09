@@ -72,6 +72,14 @@ describe('buildSummaryPrompt', () => {
   });
 });
 
+describe('buildSummaryPrompt title length', () => {
+  it('asks for a 2-4 word title of at most 20 chars', () => {
+    const p = buildSummaryPrompt({ messages: msgs(2), priorRoster: 'r', hasCumulative: false });
+    expect(p).toContain('a 2-4 word title (max 20 chars)');
+    expect(p).not.toContain('3-5 word');
+  });
+});
+
 describe('buildSummaryPrompt wantTitle (title generated once)', () => {
   it.each([
     [true, 'NEW'],

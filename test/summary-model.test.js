@@ -124,6 +124,24 @@ describe('Claude summaries and the SUMMARY_PROVIDERS order', () => {
     expect(JSON.stringify(onFallback.mock.calls)).not.toContain('sensitive');
   });
 
+  // What lib/summary-model-nag.js tells the user when nothing answers: which
+  // providers were tried and a coarse reason each, never the error text.
+  it('tags a total failure with each provider and a reason, without error details', async () => {
+    const fetchImpl = vi.fn(async (url) => {
+      if (url.endsWith('/summarise')) return { ok: false, status: 503, headers: new Headers() };
+      throw new Error('sensitive transport detail');
+    });
+    const model = createSummaryModel({ journalBaseUrl: 'https://j.example', journalToken: 't', anthropicApiKey: 'test', fetchImpl });
+    const err = await model.generate('p').catch((e) => e);
+    expect(err.summaryFailures).toEqual([
+      { provider: 'journal', reason: 'HTTP 503' },
+      { provider: 'anthropic', reason: 'request failed' },
+    ]);
+    const again = await model.generate('p').catch((e) => e);
+    expect(again.summaryFailures[0]).toEqual({ provider: 'journal', reason: 'backing off' });
+    expect(JSON.stringify([err.summaryFailures, again.summaryFailures])).not.toContain('sensitive');
+  });
+
   it('rejects HTTP errors and empty completions when no fallback is available', async () => {
     const bad = createSummaryModel({ anthropicApiKey: 'test', fetchImpl: async () => ({ ok: false, status: 429, text: async () => 'private' }) });
     await expect(bad.generate('p')).rejects.toThrow('anthropic HTTP 429');

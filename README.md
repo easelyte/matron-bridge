@@ -277,6 +277,17 @@ before it reads `.env` or starts anything. `deploy.sh`, `deploy.ps1` and the
 self-restart check below all use it. Startup code added to `index.js` must stay
 below that early exit.
 
+**Config preflight:** `MATRON_BRIDGE_PREFLIGHT=gate node index.js` loads
+`.env` from the working directory and validates the configuration the way
+startup reads it (malformed `.env` lines, an invalid port, an unknown agent,
+model, effort or permission mode, bad `MATRON_CODE_UPDATE_*` values, a
+malformed `mcp-config.local.json`, a missing journal URL or token), then exits
+0 or 1 without starting anything. The self-restart check runs it after the
+import preflight, against the new checkout's current `.env`, when that
+checkout's `index.js` has the `PREFLIGHT_PROTOCOL` line (older revisions skip
+it). A move onto a tree whose `.env` no longer loads is refused like one
+whose imports no longer resolve.
+
 **Self-restart onto new code (every platform):** a deploy that finds a live
 session (`deploy.sh --dry-run`, a fleet updater script) leaves the
 new code on disk and the old process running. The bridge notices by itself:
