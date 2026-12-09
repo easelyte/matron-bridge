@@ -128,3 +128,39 @@ describe('noticeMeta tool_use_id', () => {
     expect(meta.tool_use_id.length).toBe(128);
   });
 });
+
+describe('noticeMeta file', () => {
+  it.each([
+    ['/example/project/report.txt', 'report.txt'],
+    ['relative/report.txt', 'report.txt'],
+    ['report.txt', 'report.txt'],
+    ['C:\\example\\project\\report.txt', 'report.txt'],
+    ['C:\\example/project\\report.txt', 'report.txt'],
+    ['\\\\box-a\\share\\report.txt', 'report.txt'],
+    ['C:report.txt', 'report.txt'],
+    ['/example/report\u0085draft\u2028final.txt', 'report draft final.txt'],
+  ])('extracts only the basename of %s', (file, basename) => {
+    expect(noticeMeta('slow_tool', 'Still working', { file }).file).toBe(basename);
+  });
+  it('extracts before applying the one-line peer field cap, preserving other metadata', () => {
+    const options = {
+      summary: 'Edit still running (5m)',
+      description: 'Update the file',
+      toolUseId: 'toolu_example',
+      file: `/example/${'d'.repeat(200)}\nother/report\r\n${'x'.repeat(100)}.txt`,
+    };
+    expect(noticeMeta('slow_tool', '⏳ Still working', options)).toEqual({
+      kind: 'slow_tool', icon: '⏳', summary: options.summary,
+      description: options.description, tool_use_id: options.toolUseId,
+      file: `report ${'x'.repeat(72)}…`,
+    });
+  });
+  it('omits the file for empty basenames, unusable paths and other notice kinds', () => {
+    for (const file of [undefined, null, '', ' \t\n', 42, true, {}, ['report.txt'],
+      '/', '/example/project/', 'C:\\example\\project\\', 'C:', '/example/   ',
+      '/example/\u0085', '/example/\u0000\n', '/example/\u2028']) {
+      expect(noticeMeta('slow_tool', 'Still working', { file })).not.toHaveProperty('file');
+    }
+    expect(noticeMeta('routine', 'Routine fired', { file: '/example/report.txt' })).not.toHaveProperty('file');
+  });
+});
