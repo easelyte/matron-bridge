@@ -2634,9 +2634,9 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
         if (auth?.loggedIn === false) claudeLogin.fail('logged_out', { expires_at: auth.expires_at });
         return auth;
       }),
-      fetchUsageLimitsText(cwd).catch(() => null),
+      fetchUsageLimitsText(cwd).catch((e) => ({ error: e })),
     ]);
-    if (raw === null) throw new Error('usage query failed');
+    if (raw?.error) throw raw.error;
     const parsed = parseUsageLimits(raw);
     if (auth?.loggedIn !== false && parsed.ok && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
       claudeLogin.ok(auth ? { expires_at: auth.expires_at } : {});
@@ -2647,9 +2647,9 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
       if (probe?.code === 0) claudeLogin.ok({ expires_at: auth.expires_at });
       else if (probe?.kind) claudeLogin.fail(probe.kind, { expires_at: auth.expires_at });
     }
-    return parsed;
+    return { parsed, raw };
   })()
-    .then((parsed) => {
+    .then(({ parsed, raw }) => {
       usageLimitsCache.attemptedAt = Date.now();
       const identityAfter = accountKey(getAccountIdentity({ fresh: true }));
       if (parsed.ok && identityAfter !== identityBefore) {
@@ -2667,13 +2667,13 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
         // the moment they land.
         publishBoxStatus('limits refresh');
       } else {
-        usageMissLog.miss({ error: new Error('no limit lines') });
+        usageMissLog.miss({ raw });
       }
       return parsed.ok;
     })
-    .catch(() => {
-      debug('Usage limits refresh failed');
-      usageMissLog.miss({ error: new Error('usage query failed') });
+    .catch((e) => {
+      debug(`Usage limits refresh failed: ${e.message}`);
+      usageMissLog.miss({ error: e });
       usageLimitsCache.attemptedAt = Date.now();
       return false;
     })

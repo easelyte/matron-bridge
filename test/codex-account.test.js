@@ -97,7 +97,7 @@ describe('Codex account metadata', () => {
     expect(first.models).toHaveLength(2);
     expect(first.model).toBe('gpt-test');
     expect(first.effort).toBe('high');
-    expect(first.limitsError).toBe('Codex could not provide rate limits.');
+    expect(first.limitsError).toBe('No subscription data');
     expect(JSON.stringify(first)).not.toContain('must not escape');
     expect(request).toHaveBeenCalledWith('config/read', { cwd: '/repo', includeLayers: false });
     await reader.read('/repo');
@@ -240,5 +240,16 @@ describe('Codex login health readings', () => {
       method === 'account/read' ? account : { data: [] }) }).read('/repo');
     expect(await read({ account: null, requiresOpenaiAuth: true })).toMatchObject({ limitsAuth: 'logged_out' });
     expect(await read({ account: { type: 'apiKey' } })).toMatchObject({ nonSubscription: true });
+  });
+  it('reports a dead token as expired even when account/read names no account', async () => {
+    const harness = fakeServer((request, child) => {
+      const reply = request.method === 'account/rateLimits/read'
+        ? { error: { code: -32603, message: 'failed to fetch codex rate limits: 401 Unauthorized' } }
+        : { result: request.method === 'model/list' ? { data: [] }
+          : request.method === 'account/read' ? { account: null, requiresOpenaiAuth: true } : {} };
+      child.stdout.write(JSON.stringify({ id: request.id, ...reply }) + '\n');
+    });
+    const value = await createCodexAccountReader({ query: cb => withCodexAppServer(cb, harness) }).read('/repo');
+    expect(value.limitsAuth).toBe('expired');
   });
 });
