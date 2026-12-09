@@ -3442,13 +3442,14 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   session.slowToolNotices = createSlowToolNotices({
     thresholdMs: resolveSlowToolNoticeMs(process.env.MATRON_SLOW_TOOL_NOTICE_MS),
     reminderMs: resolveSlowToolReminderMs(process.env.MATRON_SLOW_TOOL_REMINDER_MS),
-    notify: ({ toolName, elapsedMs, reminder, description }) => {
+    notify: ({ toolName, elapsedMs, reminder, description, toolUseId }) => {
       if (!session.alive || typeof session.sendCallback !== 'function') return;
       const text = renderSlowToolNotice({ toolName, elapsedMs, reminder });
       const meta = noticeMeta('slow_tool', text, {
         summary: slowToolNoticeSummary({ toolName, elapsedMs, reminder }),
         description,
         descriptionMax: SLOW_TOOL_DESCRIPTION_MAX,
+        toolUseId,
       });
       if (!sendKindNotice(session, 'slow_tool', text, meta)) session.sendCallback(text);
     },
