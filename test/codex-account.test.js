@@ -97,7 +97,7 @@ describe('Codex account metadata', () => {
     expect(first.models).toHaveLength(2);
     expect(first.model).toBe('gpt-test');
     expect(first.effort).toBe('high');
-    expect(first.limitsError).toBe('No subscription data');
+    expect(first.limitsError).toBe('Codex could not provide rate limits.');
     expect(JSON.stringify(first)).not.toContain('must not escape');
     expect(request).toHaveBeenCalledWith('config/read', { cwd: '/repo', includeLayers: false });
     await reader.read('/repo');
@@ -215,5 +215,30 @@ describe('Codex account metadata', () => {
       if (prev === undefined) delete process.env.DEEPINFRA_API_KEY; else process.env.DEEPINFRA_API_KEY = prev;
       if (prevFile === undefined) delete process.env.DEEPINFRA_API_KEY_FILE; else process.env.DEEPINFRA_API_KEY_FILE = prevFile;
     }
+  });
+});
+
+describe('Codex login health readings', () => {
+  it.each([
+    [-32600, 'codex account authentication required to read rate limits', 'logged_out'],
+    [-32603, 'failed to fetch codex rate limits: 401 Unauthorized', 'expired'],
+    [-32603, 'network timeout', null],
+  ])('classifies RPC failure %s (%s)', async (code, message, kind) => {
+    const harness = fakeServer((request, child) => {
+      const reply = request.method === 'account/rateLimits/read'
+        ? { error: { code, message: message + ' private diagnostic' } }
+        : { result: request.method === 'model/list' ? { data: [] } : {} };
+      child.stdout.write(JSON.stringify({ id: request.id, ...reply }) + '\n');
+    });
+    const reader = createCodexAccountReader({ query: cb => withCodexAppServer(cb, harness) });
+    const value = await reader.read('/repo');
+    expect(value.limitsAuth).toBe(kind);
+    expect(JSON.stringify(value)).not.toContain('private diagnostic');
+  });
+  it('recognizes absent login and excludes non-subscription accounts', async () => {
+    const read = account => createCodexAccountReader({ query: cb => cb(async method =>
+      method === 'account/read' ? account : { data: [] }) }).read('/repo');
+    expect(await read({ account: null, requiresOpenaiAuth: true })).toMatchObject({ limitsAuth: 'logged_out' });
+    expect(await read({ account: { type: 'apiKey' } })).toMatchObject({ nonSubscription: true });
   });
 });

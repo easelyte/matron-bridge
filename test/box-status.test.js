@@ -108,6 +108,20 @@ describe('createCodexLimitsRefresher', () => {
     expect(onFresh).toHaveBeenCalledTimes(1);
   });
 
+  it('delivers failed readings and unavailability to the health observer', async () => {
+    let available = true;
+    const onReading = vi.fn();
+    const { r, read, onFresh } = mk({ available: () => available, onReading });
+    const failed = { limits: [], limitsError: 'unavailable', limitsAuth: 'expired' };
+    read.mockResolvedValueOnce(failed);
+    await expect(r.refresh()).resolves.toBe(false);
+    expect(onReading).toHaveBeenCalledWith(failed);
+    expect(onFresh).not.toHaveBeenCalled();
+    available = false;
+    expect(r.refresh()).toBeNull();
+    expect(onReading).toHaveBeenLastCalledWith(null);
+  });
+
   it('passes force on to read, so a forced refresh bypasses the reader cache too', async () => {
     const { r, read, advance } = mk();
     await r.refresh();

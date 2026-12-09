@@ -57,7 +57,7 @@ describe('usage miss logger wiring', async () => {
   it('logs a parse with no lines, a failed fetch, and recovery', () => {
     expect(index).toMatch(/const usageMissLog = createUsageMissLogger\(\(m\) => console\.warn\(m\)\);/);
     expect(fn).toMatch(/usageMissLog\.ok\(\);/);
-    expect(fn).toMatch(/\} else \{\n\s*usageMissLog\.miss\(\{ raw \}\);/);
-    expect(fn).toMatch(/usageMissLog\.miss\(\{ error: e \}\);/);
+    expect(fn).toMatch(/\} else \{\n\s*usageMissLog\.miss\(\{ error: new Error\('no limit lines'\) \}\);/);
+    expect(fn).toMatch(/usageMissLog\.miss\(\{ error: new Error\('usage query failed'\) \}\);/);
   });
 });

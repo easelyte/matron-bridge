@@ -854,3 +854,14 @@ hits depend on the model's minimum prompt length. Provider failures log a
 fallback event without prompt or response content. Roll back by removing the
 key, or by setting `SUMMARY_PROVIDERS` to an order without `anthropic`, and
 restarting the bridge.
+
+### Box login health
+
+The bridge includes an optional `logins` block in `box_status`, with
+`claude` and `codex` entries when a reading is available. Each entry has
+a `state` (`ok`, `expired`, or `logged_out`) and `checked_at` (epoch
+milliseconds). Broken logins also include `since`, which remains unchanged
+until the login works again. Claude may include `expires_at` (epoch
+milliseconds). Transient connection failures do not change the last confirmed
+state; unavailable Codex installations and non-subscription Codex logins are
+omitted. The report contains no credential values.

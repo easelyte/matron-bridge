@@ -89,6 +89,7 @@ function setup({ session: overrides = {}, steerEnabled = true } = {}) {
     commitDispatchedUserTurn: vi.fn(),
     sendTextToSession: vi.fn(() => true),
     extractTextContent: (event) => event.result || '',
+    claudeLogin: { ok: vi.fn(), fail: vi.fn() },
     noteAssistantUsage: () => {},
     takeTurnUsage: () => [],
     isLoginExpiredText: () => false,
