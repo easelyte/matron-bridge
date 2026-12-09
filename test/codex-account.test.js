@@ -217,3 +217,39 @@ describe('Codex account metadata', () => {
     }
   });
 });
+
+describe('Codex login health readings', () => {
+  it.each([
+    [-32600, 'codex account authentication required to read rate limits', 'logged_out'],
+    [-32603, 'failed to fetch codex rate limits: 401 Unauthorized', 'expired'],
+    [-32603, 'network timeout', null],
+  ])('classifies RPC failure %s (%s)', async (code, message, kind) => {
+    const harness = fakeServer((request, child) => {
+      const reply = request.method === 'account/rateLimits/read'
+        ? { error: { code, message: message + ' private diagnostic' } }
+        : { result: request.method === 'model/list' ? { data: [] } : {} };
+      child.stdout.write(JSON.stringify({ id: request.id, ...reply }) + '\n');
+    });
+    const reader = createCodexAccountReader({ query: cb => withCodexAppServer(cb, harness) });
+    const value = await reader.read('/repo');
+    expect(value.limitsAuth).toBe(kind);
+    expect(JSON.stringify(value)).not.toContain('private diagnostic');
+  });
+  it('recognizes absent login and excludes non-subscription accounts', async () => {
+    const read = account => createCodexAccountReader({ query: cb => cb(async method =>
+      method === 'account/read' ? account : { data: [] }) }).read('/repo');
+    expect(await read({ account: null, requiresOpenaiAuth: true })).toMatchObject({ limitsAuth: 'logged_out' });
+    expect(await read({ account: { type: 'apiKey' } })).toMatchObject({ nonSubscription: true });
+  });
+  it('reports a dead token as expired even when account/read names no account', async () => {
+    const harness = fakeServer((request, child) => {
+      const reply = request.method === 'account/rateLimits/read'
+        ? { error: { code: -32603, message: 'failed to fetch codex rate limits: 401 Unauthorized' } }
+        : { result: request.method === 'model/list' ? { data: [] }
+          : request.method === 'account/read' ? { account: null, requiresOpenaiAuth: true } : {} };
+      child.stdout.write(JSON.stringify({ id: request.id, ...reply }) + '\n');
+    });
+    const value = await createCodexAccountReader({ query: cb => withCodexAppServer(cb, harness) }).read('/repo');
+    expect(value.limitsAuth).toBe('expired');
+  });
+});

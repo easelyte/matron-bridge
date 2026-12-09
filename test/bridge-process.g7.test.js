@@ -49,7 +49,9 @@ ShutdownWebSocket.prototype.send = function(data, callback) {
     expect(session.alive).toBe(true);
     await bridge.echo('shutdown ready');
     expect(bridge.stubLaunches().filter(launch => launch.args.includes(session.claudeSessionId))).toHaveLength(1);
-    const launches = () => bridge.stubLaunches().length;
+    // Background account/usage reads are one-shots, not session respawns.
+    const launches = () => bridge.stubLaunches().filter(launch =>
+      launch.args.includes('--session-id') || launch.args.includes('--resume')).length;
     const before = launches();
     const started = Date.now();
     const exit = await bridge.terminate();

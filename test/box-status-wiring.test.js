@@ -20,9 +20,10 @@ describe('box status wiring', () => {
     expect(fn).toMatch(/journalPublisher\.sendRoomOp\(\{\n\s*op: 'box_status',/);
     // Blocks are omitted, never sent null: the journal rejects a report with
     // no valid block, and a null block would be "malformed", not "absent".
+    expect(fn).toMatch(/\.\.\.\(logins \? \{ logins \} : \{\}\)/);
     expect(fn).toMatch(/\.\.\.\(activity \? \{ activity \} : \{\}\)/);
     expect(fn).toMatch(/\.\.\.\(accountEmail \? \{ account: \{ email: accountEmail,/);
-    expect(fn).toMatch(/if \(!activity && !limits && !disk && !accountEmail && !vitals && !defaults\) return false;/);
+    expect(fn).toMatch(/if \(!activity && !limits && !disk && !accountEmail && !vitals && !defaults && !logins\) return false;/);
     // Host CPU/RAM ride the same report (omitted until both readings exist).
     expect(fn).toMatch(/vitals = boxVitals\(\)/);
     expect(fn).toMatch(/\.\.\.\(vitals \? \{ vitals \} : \{\}\)/);
@@ -35,7 +36,7 @@ describe('box status wiring', () => {
   it('reports on every hello_ok, after a successful usage-limits refresh, and first thing at shutdown', () => {
     const reconnect = index.slice(index.indexOf('function handleJournalReconnect()'), index.indexOf('function publishBoxStatus('));
     expect(reconnect).toMatch(/journalOnReconnect\(\);\n[\s\S]*?publishBoxStatus\('reconnect'\);/);
-    const refresh = index.slice(index.indexOf('function refreshUsageLimits('), index.indexOf('function refreshUsageLimits(') + 2400);
+    const refresh = index.slice(index.indexOf('function refreshUsageLimits('), index.indexOf('function refreshUsageLimits(') + 4000);
     expect(refresh).toMatch(/if \(parsed\.ok\) \{\n\s*usageLimitsCache\.lines = mergeUsageReading\(usageLimitsCache, parsed\.lines, startedAt\);[\s\S]*?publishBoxStatus\('limits refresh'\);/);
     const shutdownStart = index.indexOf('async function gracefulShutdown(');
     const shutdown = index.slice(shutdownStart, index.indexOf('\n}\n', shutdownStart) + 2);
@@ -54,7 +55,7 @@ describe('box status wiring', () => {
     expect(block).toMatch(/refreshMs: LIMITS_REFRESH_MS/);
     expect(block).toMatch(/onFresh: \(\) => publishBoxStatus\('codex limits refresh'\)/);
     // Claude cache: throttle on attemptedAt, as_of (fetchedAt) only on success.
-    const claudeRefresh = index.slice(index.indexOf('function refreshUsageLimits('), index.indexOf('function refreshUsageLimits(') + 2400);
+    const claudeRefresh = index.slice(index.indexOf('function refreshUsageLimits('), index.indexOf('function refreshUsageLimits(') + 4000);
     expect(claudeRefresh).toMatch(/Date\.now\(\) - usageLimitsCache\.attemptedAt < LIMITS_REFRESH_MS/);
     expect(claudeRefresh).toMatch(/if \(parsed\.ok\) \{\n\s*usageLimitsCache\.lines = mergeUsageReading\(usageLimitsCache, parsed\.lines, startedAt\);\n\s*usageLimitsCache\.fetchedAt = usageLimitsCache\.attemptedAt;/);
     expect(claudeRefresh.match(/usageLimitsCache\.fetchedAt =/g)).toHaveLength(1);
@@ -107,7 +108,7 @@ describe('box status wiring', () => {
   });
 
   it('ties the Claude reading to the login it was read under', () => {
-    const refresh = index.slice(index.indexOf('function refreshUsageLimits('), index.indexOf('function refreshUsageLimits(') + 2400);
+    const refresh = index.slice(index.indexOf('function refreshUsageLimits('), index.indexOf('function refreshUsageLimits(') + 4000);
     // A re-login clears the cache before the throttle is consulted...
     expect(refresh).toMatch(/syncClaudeIdentity\(\);\n\s*if \(!force && Date\.now\(\) - usageLimitsCache\.attemptedAt < LIMITS_REFRESH_MS\) return null;/);
     // ...a read that straddles one is dropped, and a kept one is stamped.

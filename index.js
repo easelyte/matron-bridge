@@ -223,6 +223,7 @@ import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
 import { formatSubagentToolBody, subagentToolStep } from './lib/subagent-tool-format.js';
 import { ivUploadDir, ivUploadAnnotation, ivUploadsRoot } from './lib/iv-uploads.js';
 import { matronFilesDir, matronFilesRoot, sessionDownloadDir } from './lib/matron-files.js';
+import { classifyClaudeAuthText, createLoginTracker, buildLogins, isClaudeSubscriptionBanner } from './lib/login-health.js';
 import { parseUsageLimits, createRateLimitParser, mergeStreamLimits, mergeUsageReading, formatLimits, createUsageMissLogger, usageFetchTimeoutMs } from './lib/usage-limits.js';
 import { resolveSpawnCwd, attachSpawnErrorHandler, attachStdinErrorHandler, failedSpawnProcess } from './lib/spawn-guard.js';
 import { respondApiError, guardApiListener, installUnhandledRejectionLogger } from './lib/api-guard.js';
@@ -1576,9 +1577,12 @@ function publishBoxStatus(reason) {
   // Count and (cached) size of the worktrees this box made; omitted when none.
   let worktreeSummary = null;
   try { worktreeSummary = worktreeCleanup.summary(); } catch { /* best-effort */ }
-  if (!activity && !limits && !disk && !accountEmail && !vitals && !defaults) return false;
+  if (!detectCodexBinary()) codexLogin.clear();
+  const logins = buildLogins({ claude: claudeLogin, codex: codexLogin });
+  if (!activity && !limits && !disk && !accountEmail && !vitals && !defaults && !logins) return false;
   const sent = journalPublisher.sendRoomOp({
     op: 'box_status',
+    ...(logins ? { logins } : {}),
     ...(activity ? { activity } : {}),
     ...(limits ? { limits } : {}),
     ...(disk ? { disk } : {}),
@@ -2493,6 +2497,15 @@ const usageFetchProcs = new Set();
 // A refresh that yields no limits is logged once per streak, not only under
 // DEBUG: a box whose /usage never prints them otherwise just shows no limits.
 const usageMissLog = createUsageMissLogger((m) => console.warn(m));
+const claudeLogin = createLoginTracker();
+const codexLogin = createLoginTracker();
+for (const [provider, tracker] of [['claude', claudeLogin], ['codex', codexLogin]]) {
+  tracker.onChange(state => {
+    console.log(`Login health: ${provider} ${state}`);
+    publishBoxStatus('login health');
+  });
+}
+let lastClaudeLoginProbe = -Infinity;
 const codexAccountReader = createCodexAccountReader();
 // Codex quota lines for box_status: the account-scoped `account/rateLimits/read`
 // query via the shared reader, on the Claude cache's LIMITS_REFRESH_MS throttle,
@@ -2503,6 +2516,11 @@ const codexLimits = createCodexLimitsRefresher({
   available: () => detectCodexBinary(),
   refreshMs: LIMITS_REFRESH_MS,
   onFresh: () => publishBoxStatus('codex limits refresh'),
+  onReading: value => {
+    if (!value || value.nonSubscription || !detectCodexBinary()) codexLogin.clear();
+    else if (value.limitsAuth) codexLogin.fail(value.limitsAuth);
+    else if (!value.limitsError && Array.isArray(value.limits)) codexLogin.ok();
+  },
 });
 function refreshCodexLimits() {
   // Same gate as refreshUsageLimits: nothing consumes it without the journal.
@@ -2610,9 +2628,28 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
   // reading that straddles a re-login cannot be told apart, so it is dropped.
   const identityBefore = accountKey(getAccountIdentity({ fresh: true }));
   const startedAt = Date.now();
-  usageLimitsCache.inflight = fetchUsageLimitsText(cwd)
-    .then((raw) => {
-      const parsed = parseUsageLimits(raw);
+  usageLimitsCache.inflight = (async () => {
+    const [auth, raw] = await Promise.all([
+      readClaudeLogin(cwd).then(auth => {
+        if (auth?.loggedIn === false) claudeLogin.fail('logged_out', { expires_at: auth.expires_at });
+        return auth;
+      }),
+      fetchUsageLimitsText(cwd).catch((e) => ({ error: e })),
+    ]);
+    if (raw?.error) throw raw.error;
+    const parsed = parseUsageLimits(raw);
+    if (auth?.loggedIn !== false && parsed.ok && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
+      claudeLogin.ok(auth ? { expires_at: auth.expires_at } : {});
+    } else if (!shuttingDown && !parsed.ok && auth?.loggedIn === true && auth.authMethod === 'claude.ai' &&
+        !isClaudeSubscriptionBanner(raw) && Date.now() - lastClaudeLoginProbe >= 3600_000) {
+      lastClaudeLoginProbe = Date.now();
+      const probe = await runClaudeLoginCommand(cwd, ['-p', '--model', 'haiku', 'Reply with the word OK.', '--output-format', 'text'], 90_000);
+      if (probe?.code === 0) claudeLogin.ok({ expires_at: auth.expires_at });
+      else if (probe?.kind) claudeLogin.fail(probe.kind, { expires_at: auth.expires_at });
+    }
+    return { parsed, raw };
+  })()
+    .then(({ parsed, raw }) => {
       usageLimitsCache.attemptedAt = Date.now();
       const identityAfter = accountKey(getAccountIdentity({ fresh: true }));
       if (parsed.ok && identityAfter !== identityBefore) {
@@ -5611,6 +5648,20 @@ function handleClaudeEvent(session, event) {
   // contextTokensFromAssistantEvent) stay as belt-and-braces.
   if (isSidechainEvent(event)) return;
 
+  // Only inspect structured API errors and turn results, never ordinary
+  // assistant prose (which may itself discuss login errors).
+  if (event.type === 'assistant' && event.isApiErrorMessage === true) {
+    const content = event.message?.content;
+    const text = Array.isArray(content) ? content.filter(b => b.type === 'text').map(b => b.text).join(' ') : content;
+    const kind = classifyClaudeAuthText(text);
+    if (kind) claudeLogin.fail(kind);
+  } else if (event.type === 'result') {
+    if (event.is_error) {
+      const kind = classifyClaudeAuthText([event.result, ...(event.errors || [])].join(' '));
+      if (kind) claudeLogin.fail(kind);
+    } else claudeLogin.ok();
+  }
+
   // Agent output with no turn on the session is a turn the bridge did not
   // start: the harness runs one by itself (after a background task's
   // notification, a scheduled wakeup). What prompted it is unknown, so it is
@@ -8253,6 +8304,57 @@ function buildSavedMediaBlocks(session, { buffer, mime, dims, isImage, ivFilenam
 }
 
 // --- Command Handler ---
+
+// Auth status and the rare subscription probe are bounded one-shots. Only
+// allowlisted status fields or a classified error escape their output buffers.
+function runClaudeLoginCommand(cwd, args, timeoutMs) {
+  return new Promise(resolve => {
+    let proc;
+    try {
+      proc = spawn('claude', args, {
+        cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+        env: stripJournalCreds({ ...process.env, CLAUDECODE: '' }),
+      });
+    } catch { resolve(null); return; }
+    usageFetchProcs.add(proc);
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      usageFetchProcs.delete(proc);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      void killProcessTree(proc.pid, 'SIGKILL', { kill: sig => { try { proc.kill(sig); } catch { /* gone */ } } });
+      finish(null);
+    }, timeoutMs);
+    proc.stdout.on('data', d => { stdout += d; });
+    proc.stderr.on('data', d => { stderr += d; });
+    proc.on('error', () => finish(null));
+    proc.on('close', code => {
+      if (code === null) { finish(null); return; }
+      if (args[0] !== 'auth') {
+        finish({ code, kind: classifyClaudeAuthText(stdout + '\n' + stderr) });
+        return;
+      }
+      if (code !== 0 && code !== 1) { finish(null); return; }
+      try {
+        const { loggedIn, authMethod, loginExpiresAt } = JSON.parse(stdout);
+        if (typeof loggedIn !== 'boolean') { finish(null); return; }
+        const expiry = typeof loginExpiresAt === 'string' ? Date.parse(loginExpiresAt) : NaN;
+        finish({ loggedIn, authMethod: typeof authMethod === 'string' ? authMethod : undefined,
+          expires_at: Number.isFinite(expiry) ? expiry : undefined });
+      } catch { finish(null); }
+    });
+  });
+}
+
+function readClaudeLogin(cwd) {
+  return runClaudeLoginCommand(cwd, ['auth', 'status', '--json'], 20_000);
+}
 
 // Run `claude -p "/usage"` as a one-shot and return its stdout. stdin is
 // ignored (not a pipe) so Claude Code doesn't wait ~3s for stdin data. Rejects
