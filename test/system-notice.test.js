@@ -87,3 +87,21 @@ describe('restart and slow-tool kinds', () => {
     expect(noticeMeta('slow_tool', 'no emoji here').icon).toBe('⏳');
   });
 });
+
+describe('noticeMeta description', () => {
+  it('adds a one-line, capped description only when given', () => {
+    const plain = noticeMeta('slow_tool', '⏳ Still working', { summary: 'Bash still running (5m)' });
+    expect(plain).not.toHaveProperty('description');
+    const meta = noticeMeta('slow_tool', '⏳ Still working', {
+      summary: 'Bash still running (5m)',
+      description: 'Build the app\nand run\tthe tests ' + 'x'.repeat(200),
+      descriptionMax: 80,
+    });
+    expect(meta.summary).toBe('Bash still running (5m)');
+    expect(meta.description).not.toMatch(/\n/);
+    expect(meta.description.startsWith('Build the app and run')).toBe(true);
+    expect(meta.description.length).toBeLessThanOrEqual(80);
+    expect(meta.description.endsWith('…')).toBe(true);
+    expect(noticeMeta('slow_tool', 'x', { summary: 'y', description: '   ' })).not.toHaveProperty('description');
+  });
+});
