@@ -176,13 +176,16 @@ describe('login-expiry wiring (source inspection)', () => {
   it('swaps the error record text in the assistant case', () => {
     const c = slice("    case 'assistant': {", "    case 'result': {");
     expect(c).toContain('if (loginExpiredFromAssistantEvent(event)) {');
+    expect(c).toContain('if (claudeLoginConfirmed(event)) claudeLogin.ok();');
+    expect(c).toContain('claudeLogin.fail(classifyClaudeAuthText(textParts[0]));');
     expect(c).toContain("const line = noteLoginExpired(session, messageId ?? Symbol('login-card'));");
     expect(c).toContain('textParts = line ? [line] : [];');
   });
 
   it('swaps a login error in the print-mode result text', () => {
     const c = slice("    case 'result': {", '    default:');
-    expect(c).toContain('if (isLoginExpiredText(text)) text = noteLoginExpired(session);');
+    expect(c).toMatch(/if \(isLoginExpiredText\(text\)\) \{\s*claudeLogin\.fail\(classifyClaudeAuthText\(text\)\);\s*text = noteLoginExpired\(session\);/);
+    expect(c).toContain('if (!event.is_error) claudeLogin.ok();');
   });
 
   it('files the notice against the session conversation', () => {
