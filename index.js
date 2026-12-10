@@ -223,7 +223,7 @@ import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
 import { formatSubagentToolBody, subagentToolStep } from './lib/subagent-tool-format.js';
 import { ivUploadDir, ivUploadAnnotation, ivUploadsRoot } from './lib/iv-uploads.js';
 import { matronFilesDir, matronFilesRoot, sessionDownloadDir } from './lib/matron-files.js';
-import { classifyClaudeAuthText, createLoginTracker, buildLogins, isClaudeSubscriptionBanner } from './lib/login-health.js';
+import { classifyClaudeAuthText, createLoginTracker, buildLogins, isClaudeSubscriptionBanner, CLAUDE_SUBSCRIPTION_PROBE_ARGS } from './lib/login-health.js';
 import { parseUsageLimits, createRateLimitParser, mergeStreamLimits, mergeUsageReading, formatLimits, createUsageMissLogger, usageFetchTimeoutMs, USAGE_PROBE_ARGS } from './lib/usage-limits.js';
 import { resolveSpawnCwd, attachSpawnErrorHandler, attachStdinErrorHandler, failedSpawnProcess } from './lib/spawn-guard.js';
 import { respondApiError, guardApiListener, installUnhandledRejectionLogger } from './lib/api-guard.js';
@@ -2643,7 +2643,7 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
     } else if (!shuttingDown && !parsed.ok && auth?.loggedIn === true && auth.authMethod === 'claude.ai' &&
         !isClaudeSubscriptionBanner(raw) && Date.now() - lastClaudeLoginProbe >= 3600_000) {
       lastClaudeLoginProbe = Date.now();
-      const probe = await runClaudeLoginCommand(cwd, ['-p', '--model', 'haiku', 'Reply with the word OK.', '--output-format', 'text', '--strict-mcp-config'], 90_000);
+      const probe = await runClaudeLoginCommand(cwd, [...CLAUDE_SUBSCRIPTION_PROBE_ARGS], 90_000);
       if (probe?.code === 0) claudeLogin.ok({ expires_at: auth.expires_at });
       else if (probe?.kind) claudeLogin.fail(probe.kind, { expires_at: auth.expires_at });
     }
