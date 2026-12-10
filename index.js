@@ -224,7 +224,7 @@ import { formatSubagentToolBody, subagentToolStep } from './lib/subagent-tool-fo
 import { ivUploadDir, ivUploadAnnotation, ivUploadsRoot } from './lib/iv-uploads.js';
 import { matronFilesDir, matronFilesRoot, sessionDownloadDir } from './lib/matron-files.js';
 import { classifyClaudeAuthText, createLoginTracker, buildLogins, isClaudeSubscriptionBanner } from './lib/login-health.js';
-import { parseUsageLimits, createRateLimitParser, mergeStreamLimits, mergeUsageReading, formatLimits, createUsageMissLogger, usageFetchTimeoutMs } from './lib/usage-limits.js';
+import { parseUsageLimits, createRateLimitParser, mergeStreamLimits, mergeUsageReading, formatLimits, createUsageMissLogger, usageFetchTimeoutMs, USAGE_PROBE_ARGS } from './lib/usage-limits.js';
 import { resolveSpawnCwd, attachSpawnErrorHandler, attachStdinErrorHandler, failedSpawnProcess } from './lib/spawn-guard.js';
 import { respondApiError, guardApiListener, installUnhandledRejectionLogger } from './lib/api-guard.js';
 import { readSessionSummary, listSessionSummaries, listSessionIdsByMtime, pathExists } from './lib/session-summary.js';
@@ -8356,14 +8356,15 @@ function readClaudeLogin(cwd) {
   return runClaudeLoginCommand(cwd, ['auth', 'status', '--json'], 20_000);
 }
 
-// Run `claude -p "/usage"` as a one-shot and return its stdout. stdin is
+// Run `claude -p "/usage"` as a one-shot (USAGE_PROBE_ARGS: no MCP servers)
+// and return its stdout. stdin is
 // ignored (not a pipe) so Claude Code doesn't wait ~3s for stdin data. Rejects
 // on spawn error, non-zero exit, or a timeout (usageFetchTimeoutMs: 180 s by
 // default, USAGE_FETCH_TIMEOUT_MS to change it). Used by the /limits command
 // and the status-frame refresh.
 function fetchUsageLimitsText(cwd) {
   return new Promise((resolve, reject) => {
-    const proc = spawn('claude', ['-p', '/usage', '--output-format', 'text'], {
+    const proc = spawn('claude', [...USAGE_PROBE_ARGS], {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,

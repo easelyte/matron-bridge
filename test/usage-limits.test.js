@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
   parseUsageLimits, parseResetsAt, resetsAtMs, deriveLimitId, formatLimits,
-  usageFetchTimeoutMs, DEFAULT_USAGE_FETCH_TIMEOUT_MS,
+  usageFetchTimeoutMs, DEFAULT_USAGE_FETCH_TIMEOUT_MS, USAGE_PROBE_ARGS,
 } from '../lib/usage-limits.js';
 
 // Real `claude -p "/usage" --output-format text` output (subscription account).
@@ -381,5 +381,24 @@ describe('usageFetchTimeoutMs', () => {
     const fn = index.slice(start, index.indexOf('\n}\n', start));
     expect(fn).toMatch(/\}, usageFetchTimeoutMs\(\)\);/);
     expect(fn).not.toMatch(/\}, \d+\);/);
+  });
+});
+
+describe('USAGE_PROBE_ARGS', () => {
+  it('runs /usage as a text one-shot', () => {
+    expect(USAGE_PROBE_ARGS.slice(0, 4)).toEqual(['-p', '/usage', '--output-format', 'text']);
+  });
+
+  it('starts no MCP servers: strict MCP config and no --mcp-config', () => {
+    // A browser MCP registered for the probe's working directory used to start
+    // an Xvfb on every probe that outlived it.
+    expect(USAGE_PROBE_ARGS).toContain('--strict-mcp-config');
+    expect(USAGE_PROBE_ARGS).not.toContain('--mcp-config');
+  });
+
+  it('is the argument list index.js spawns', () => {
+    const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    expect(src).toContain("spawn('claude', [...USAGE_PROBE_ARGS],");
+    expect(src).not.toMatch(/spawn\('claude', \['-p', '\/usage'/);
   });
 });
