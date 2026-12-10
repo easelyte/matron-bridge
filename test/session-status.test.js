@@ -676,8 +676,13 @@ describe('index.js wiring', () => {
     expect(body).toContain('hostVitals()');
     expect(body).toMatch(/vitals[,\n]/);
     // Each provider supplies its own account limits, never host vitals.
-    expect(body).toContain('codexStreamFresh(codexLimits.cache)');
-    expect(body).toContain('? codexLimits.cache.lines : session._codexMetadata?.limits || []) : (usageLimitsCache.lines || [])');
+    // Codex: a fresh stream reading on the session's account beats the
+    // metadata read, and the frame publishes that same choice (the final
+    // Codex clean-up must not swap the metadata limits back in).
+    expect(body).toContain('(sessionHasFreshCodexLimits(session) ? codexLimits.cache.lines : session._codexMetadata?.limits) || []');
+    expect(body).toContain('limits: isCodex ? codexStatusLimits : (usageLimitsCache.lines || [])');
+    expect(body).toContain('status.limits = codexStatusLimits;');
+    expect(body).not.toContain('status.limits = session._codexMetadata');
   });
 
   it('every status publisher in the tree builds its frame with buildSessionStatus', () => {
