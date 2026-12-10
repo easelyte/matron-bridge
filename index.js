@@ -2643,7 +2643,7 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
     } else if (!shuttingDown && !parsed.ok && auth?.loggedIn === true && auth.authMethod === 'claude.ai' &&
         !isClaudeSubscriptionBanner(raw) && Date.now() - lastClaudeLoginProbe >= 3600_000) {
       lastClaudeLoginProbe = Date.now();
-      const probe = await runClaudeLoginCommand(cwd, ['-p', '--model', 'haiku', 'Reply with the word OK.', '--output-format', 'text'], 90_000);
+      const probe = await runClaudeLoginCommand(cwd, ['-p', '--model', 'haiku', 'Reply with the word OK.', '--output-format', 'text', '--strict-mcp-config'], 90_000);
       if (probe?.code === 0) claudeLogin.ok({ expires_at: auth.expires_at });
       else if (probe?.kind) claudeLogin.fail(probe.kind, { expires_at: auth.expires_at });
     }
