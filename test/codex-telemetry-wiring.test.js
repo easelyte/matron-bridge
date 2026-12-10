@@ -71,16 +71,25 @@ describe('Codex telemetry lifecycle', () => {
     expect(cache.streamAt).toBe(now);
     await refresh(session);
     expect(changed).toHaveBeenCalledTimes(1);
-    const periodic = helper('refreshCodexLimits', { JOURNAL_ENABLED: true, codexLimits, codexStreamFresh, sessions, AGENT_CODEX: 'codex' });
+    const sessionHasFreshCodexLimits = helper('sessionHasFreshCodexLimits', { codexLimits, accountKey, codexStreamFresh });
+    const periodic = helper('refreshCodexLimits', {
+      JOURNAL_ENABLED: true, codexLimits, codexStreamFresh, sessions, AGENT_CODEX: 'codex', sessionHasFreshCodexLimits,
+    });
     periodic();
     expect(codexLimits.refresh).not.toHaveBeenCalled();
     cache.streamAt = now - 300_001;
     periodic();
     expect(codexLimits.refresh).toHaveBeenCalledTimes(1);
     cache.streamAt = now;
-    sessions.clear();
+    // The live session moved to another account: the cache still describes
+    // the old one, so the read must go ahead and pick up the change.
+    session._codexMetadata = { account: { id: 'other-workspace' } };
     periodic();
     expect(codexLimits.refresh).toHaveBeenCalledTimes(2);
+    session._codexMetadata = { account };
+    sessions.clear();
+    periodic();
+    expect(codexLimits.refresh).toHaveBeenCalledTimes(3);
   });
 
   it('restores effort when resuming into a new room from inherited provider state', () => {

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { classifyClaudeAuthText, claudeLoginConfirmed, classifyCodexAuthError, createLoginTracker, buildLogins, isClaudeSubscriptionBanner, CLAUDE_LOGIN_PROBE_MIN_MS } from '../lib/login-health.js';
+import { mergeUsageReading } from '../lib/usage-limits.js';
 
 describe('login health', () => {
   it.each(['Failed to authenticate: OAuth session expired and could not be refreshed', 'OAuth token has expired', 'Invalid API key · Please run /login'])('classifies Claude %s', text => {
@@ -132,7 +133,7 @@ describe('Claude refresh login races', () => {
       JOURNAL_ENABLED: true, refreshCodexLimits() {}, syncClaudeIdentity() {},
       usageLimitsCache: {}, LIMITS_REFRESH_MS: 1, accountKey: x => x, getAccountIdentity: () => identity.current,
       claudeLogin: tracker, readClaudeLogin: () => auth.promise, fetchUsageLimitsText: () => usage.promise,
-      parseUsageLimits: raw => ({ ok: raw === 'ok', lines: [] }), isClaudeSubscriptionBanner,
+      parseUsageLimits: raw => ({ ok: raw === 'ok', lines: [] }), mergeUsageReading, isClaudeSubscriptionBanner,
       shuttingDown: false, lastClaudeLoginProbe: lastProbe, USAGE_PROBE_ARGS: [], CLAUDE_LOGIN_PROBE_MIN_MS,
       runClaudeLoginCommand: () => { calls.n++; started.resolve(); return probe.promise; },
       usageMissLog: { ok() {}, miss() {} }, publishBoxStatus() {}, debug() {},

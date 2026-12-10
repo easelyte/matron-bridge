@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { createRateLimitParser, mergeStreamLimits, mergeUsageReading, parseUsageLimits } from '../lib/usage-limits.js';
 import { createStreamStatusDebouncer, codexStreamFresh } from '../lib/box-status.js';
 import { parseCodexTelemetry } from '../lib/codex-telemetry.js';
@@ -35,6 +37,45 @@ describe('stream limits', () => {
     const lines = mergeStreamLimits(usage, parse(event({ seven_day: { utilization: .2, resetsAt: 1797066017 } })));
     expect(lines).toMatchObject([{ id: 'week_all', percent: 20 }, { id: 'week_fable', percent: 3 }]);
     expect(mergeUsageReading({ lines, streamAt: 100 }, usage, 90)).toEqual(lines);
+  });
+
+  it('keeps a racing read\'s values for fields the stream did not touch', () => {
+    const parse = createRateLimitParser();
+    const reset = new Date(1797066017000).toISOString();
+    const before = parseUsageLimits('Current session: 10% used\nCurrent week (all models): 10% used').lines;
+    // During the read, the stream updates only week_all's percent.
+    const lines = mergeStreamLimits(before, parse(event({ seven_day: { utilization: .25 } })));
+    const cache = { lines, streamAt: 100, streamFieldAt: { 'week_all:percent': 100 } };
+    const read = parseUsageLimits('Current session: 30% used\nCurrent week (all models): 20% used').lines;
+    expect(mergeUsageReading(cache, read, 90)).toMatchObject([{ id: 'session', percent: 30 }, { id: 'week_all', percent: 25 }]);
+    // A reset-only patch keeps its exact reset but not an old percentage.
+    const resetOnly = mergeStreamLimits(before, parse(event({ seven_day: { resetsAt: 1797066017 } })));
+    const merged = mergeUsageReading({ lines: resetOnly, streamAt: 100, streamFieldAt: { 'week_all:resets_at': 100 } }, read, 90);
+    expect(merged).toMatchObject([{ id: 'session', percent: 30 }, { id: 'week_all', percent: 20, resets_at: reset }]);
+    // Only reset-only patches so far (streamAt still 0): a read rounded to the
+    // minute keeps the exact stream reset.
+    const rounded = parseUsageLimits('Current week (all models): 20% used').lines.map(l => ({ ...l, resets_at: new Date(1797066000000).toISOString() }));
+    const early = mergeUsageReading({ lines: resetOnly, streamAt: 0, streamFieldAt: { 'week_all:resets_at': 50 } }, rounded, 90);
+    expect(early).toMatchObject([{ id: 'week_all', percent: 20, resets_at: reset }]);
+  });
+
+  it('lets only a measured percentage renew the reading time', () => {
+    const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    const start = source.indexOf('function receiveClaudeLimits(');
+    const cache = { streamAt: 5, fetchedAt: 5, streamFieldAt: {}, lines: parseUsageLimits('Current session: 10% used').lines };
+    const changed = vi.fn();
+    const receive = runInNewContext(`(${source.slice(start, source.indexOf('\n}\n', start) + 2)})`, {
+      JOURNAL_ENABLED: true, parseRateLimitEvent: createRateLimitParser(), syncClaudeIdentity() {}, mergeStreamLimits,
+      usageLimitsCache: cache, accountKey: x => x, getAccountIdentity: () => 'account', streamLimitsStatus: { changed }, Date,
+    });
+    receive(event({ five_hour: { resetsAt: 1797066017 } }));
+    expect(cache.lines).toMatchObject([{ id: 'session', percent: 10, resets_at: new Date(1797066017000).toISOString() }]);
+    expect(cache).toMatchObject({ streamAt: 5, fetchedAt: 5 });
+    expect(cache.streamFieldAt['session:resets_at']).toBeGreaterThan(5);
+    expect(cache.streamFieldAt['session:percent']).toBeUndefined();
+    receive(event({ five_hour: { utilization: .4 } }));
+    expect(cache.streamAt).toBeGreaterThan(5);
+    expect(cache.fetchedAt).toBe(cache.streamAt);
   });
 
   it('converts token_count limits using the app-server line builder and actual event time', () => {
