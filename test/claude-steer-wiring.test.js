@@ -93,6 +93,7 @@ function setup({ session: overrides = {}, steerEnabled = true } = {}) {
     noteAssistantUsage: () => {},
     takeTurnUsage: () => [],
     isLoginExpiredText: () => false,
+    claudeLogin: { ok: vi.fn(), fail: vi.fn() },
     isSidechainEvent: () => false,
     sessionHasBackgroundWork: () => false,
     loadPersistedSessions: () => ({}),

@@ -223,7 +223,7 @@ import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
 import { formatSubagentToolBody, subagentToolStep } from './lib/subagent-tool-format.js';
 import { ivUploadDir, ivUploadAnnotation, ivUploadsRoot } from './lib/iv-uploads.js';
 import { matronFilesDir, matronFilesRoot, sessionDownloadDir } from './lib/matron-files.js';
-import { classifyClaudeAuthText, createLoginTracker, buildLogins, isClaudeSubscriptionBanner, CLAUDE_SUBSCRIPTION_PROBE_ARGS } from './lib/login-health.js';
+import { classifyClaudeAuthText, claudeLoginConfirmed, createLoginTracker, buildLogins, isClaudeSubscriptionBanner, CLAUDE_LOGIN_PROBE_MIN_MS } from './lib/login-health.js';
 import { parseUsageLimits, createRateLimitParser, mergeStreamLimits, mergeUsageReading, formatLimits, createUsageMissLogger, usageFetchTimeoutMs, USAGE_PROBE_ARGS } from './lib/usage-limits.js';
 import { resolveSpawnCwd, attachSpawnErrorHandler, attachStdinErrorHandler, failedSpawnProcess } from './lib/spawn-guard.js';
 import { respondApiError, guardApiListener, installUnhandledRejectionLogger } from './lib/api-guard.js';
@@ -2629,23 +2629,34 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
   const identityBefore = accountKey(getAccountIdentity({ fresh: true }));
   const startedAt = Date.now();
   usageLimitsCache.inflight = (async () => {
+    const loginRevision = claudeLogin.revision();
     const [auth, raw] = await Promise.all([
       readClaudeLogin(cwd).then(auth => {
-        if (auth?.loggedIn === false) claudeLogin.fail('logged_out', { expires_at: auth.expires_at });
+        // A logout seen across a re-login belongs to the old account.
+        if (auth?.loggedIn === false && claudeLogin.revision() === loginRevision &&
+            accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
+          claudeLogin.fail('logged_out', { expires_at: auth.expires_at });
+        }
         return auth;
       }),
-      fetchUsageLimitsText(cwd).catch((e) => ({ error: e })),
+      fetchUsageLimitsText(cwd).catch(e => ({ error: e })),
     ]);
     if (raw?.error) throw raw.error;
     const parsed = parseUsageLimits(raw);
-    if (auth?.loggedIn !== false && parsed.ok && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
+    // A newer observation wins, except that a fresh ok may still refresh the
+    // expiry of a login that is ok now (busy boxes confirm ok on every reply).
+    const loginFresh = claudeLogin.revision() === loginRevision || claudeLogin.snapshot()?.state === 'ok';
+    if (loginFresh && auth?.loggedIn !== false && parsed.ok && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
       claudeLogin.ok(auth ? { expires_at: auth.expires_at } : {});
-    } else if (!shuttingDown && !parsed.ok && auth?.loggedIn === true && auth.authMethod === 'claude.ai' &&
-        !isClaudeSubscriptionBanner(raw) && Date.now() - lastClaudeLoginProbe >= 3600_000) {
+    } else if (claudeLogin.revision() === loginRevision && !shuttingDown && !parsed.ok && auth?.loggedIn === true && auth.authMethod === 'claude.ai' &&
+        !isClaudeSubscriptionBanner(raw) && Date.now() - lastClaudeLoginProbe >= CLAUDE_LOGIN_PROBE_MIN_MS) {
       lastClaudeLoginProbe = Date.now();
-      const probe = await runClaudeLoginCommand(cwd, [...CLAUDE_SUBSCRIPTION_PROBE_ARGS], 90_000);
-      if (probe?.code === 0) claudeLogin.ok({ expires_at: auth.expires_at });
-      else if (probe?.kind) claudeLogin.fail(probe.kind, { expires_at: auth.expires_at });
+      const probeRevision = claudeLogin.revision();
+      const probe = await runClaudeLoginCommand(cwd, ['-p', '--model', 'haiku', 'Reply with the word OK.', ...USAGE_PROBE_ARGS.slice(2)], 90_000);
+      if (claudeLogin.revision() === probeRevision && accountKey(getAccountIdentity({ fresh: true })) === identityBefore) {
+        if (probe?.code === 0) claudeLogin.ok({ expires_at: auth.expires_at });
+        else if (probe?.kind) claudeLogin.fail(probe.kind, { expires_at: auth.expires_at });
+      }
     }
     return { parsed, raw };
   })()
@@ -5738,6 +5749,7 @@ function handleClaudeEvent(session, event) {
       receiveClaudeLimits(event);
       break;
     case 'assistant': {
+      if (claudeLoginConfirmed(event)) claudeLogin.ok();
       // Track the context gauge from each parent assistant event's usage —
       // the last one standing when the turn ends is the final request's
       // footprint, which is what the header should show. The result event's
@@ -5849,6 +5861,7 @@ function handleClaudeEvent(session, event) {
       let textParts = content.filter(b => b.type === 'text' && b.text).map(b => b.text);
       // An expired login: say what to do instead of posting the raw error.
       if (loginExpiredFromAssistantEvent(event)) {
+        claudeLogin.fail(classifyClaudeAuthText(textParts[0]));
         const line = noteLoginExpired(session, messageId ?? Symbol('login-card'));
         textParts = line ? [line] : [];
       }
@@ -6131,6 +6144,7 @@ function handleClaudeEvent(session, event) {
         turn_id: event.uuid || randomUUID(), ts: Date.now(), models,
         account: getAccountEmail() || undefined,
       });
+      if (!event.is_error) claudeLogin.ok();
       // The turn is over however it ended (success, error, interrupt): no
       // tool call is in flight, so no slow-tool notice may survive it.
       session.slowToolNotices?.reset();
@@ -6253,7 +6267,10 @@ function handleClaudeEvent(session, event) {
         // Print mode's result repeats the error record's text (already
         // swapped in the assistant case); a login error that only arrives
         // here is swapped the same way.
-        if (isLoginExpiredText(text)) text = noteLoginExpired(session);
+        if (isLoginExpiredText(text)) {
+          claudeLogin.fail(classifyClaudeAuthText(text));
+          text = noteLoginExpired(session);
+        }
         if (text) {
           session.responseBuffer = text;
           session._responseModel = sessionMessageModel(session);
