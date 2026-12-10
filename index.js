@@ -223,8 +223,8 @@ import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
 import { formatSubagentToolBody, subagentToolStep } from './lib/subagent-tool-format.js';
 import { ivUploadDir, ivUploadAnnotation, ivUploadsRoot } from './lib/iv-uploads.js';
 import { matronFilesDir, matronFilesRoot, sessionDownloadDir } from './lib/matron-files.js';
-import { classifyClaudeAuthText, createLoginTracker, buildLogins, isClaudeSubscriptionBanner } from './lib/login-health.js';
-import { parseUsageLimits, createRateLimitParser, mergeStreamLimits, mergeUsageReading, formatLimits, createUsageMissLogger, usageFetchTimeoutMs } from './lib/usage-limits.js';
+import { classifyClaudeAuthText, createLoginTracker, buildLogins, isClaudeSubscriptionBanner, CLAUDE_SUBSCRIPTION_PROBE_ARGS } from './lib/login-health.js';
+import { parseUsageLimits, createRateLimitParser, mergeStreamLimits, mergeUsageReading, formatLimits, createUsageMissLogger, usageFetchTimeoutMs, USAGE_PROBE_ARGS } from './lib/usage-limits.js';
 import { resolveSpawnCwd, attachSpawnErrorHandler, attachStdinErrorHandler, failedSpawnProcess } from './lib/spawn-guard.js';
 import { respondApiError, guardApiListener, installUnhandledRejectionLogger } from './lib/api-guard.js';
 import { readSessionSummary, listSessionSummaries, listSessionIdsByMtime, pathExists } from './lib/session-summary.js';
@@ -2643,7 +2643,7 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
     } else if (!shuttingDown && !parsed.ok && auth?.loggedIn === true && auth.authMethod === 'claude.ai' &&
         !isClaudeSubscriptionBanner(raw) && Date.now() - lastClaudeLoginProbe >= 3600_000) {
       lastClaudeLoginProbe = Date.now();
-      const probe = await runClaudeLoginCommand(cwd, ['-p', '--model', 'haiku', 'Reply with the word OK.', '--output-format', 'text'], 90_000);
+      const probe = await runClaudeLoginCommand(cwd, [...CLAUDE_SUBSCRIPTION_PROBE_ARGS], 90_000);
       if (probe?.code === 0) claudeLogin.ok({ expires_at: auth.expires_at });
       else if (probe?.kind) claudeLogin.fail(probe.kind, { expires_at: auth.expires_at });
     }
@@ -8356,14 +8356,15 @@ function readClaudeLogin(cwd) {
   return runClaudeLoginCommand(cwd, ['auth', 'status', '--json'], 20_000);
 }
 
-// Run `claude -p "/usage"` as a one-shot and return its stdout. stdin is
+// Run `claude -p "/usage"` as a one-shot (USAGE_PROBE_ARGS: no MCP servers)
+// and return its stdout. stdin is
 // ignored (not a pipe) so Claude Code doesn't wait ~3s for stdin data. Rejects
 // on spawn error, non-zero exit, or a timeout (usageFetchTimeoutMs: 180 s by
 // default, USAGE_FETCH_TIMEOUT_MS to change it). Used by the /limits command
 // and the status-frame refresh.
 function fetchUsageLimitsText(cwd) {
   return new Promise((resolve, reject) => {
-    const proc = spawn('claude', ['-p', '/usage', '--output-format', 'text'], {
+    const proc = spawn('claude', [...USAGE_PROBE_ARGS], {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,

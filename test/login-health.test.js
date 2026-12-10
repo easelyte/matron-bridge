@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { classifyClaudeAuthText, classifyCodexAuthError, createLoginTracker, buildLogins, isClaudeSubscriptionBanner } from '../lib/login-health.js';
+import { classifyClaudeAuthText, classifyCodexAuthError, createLoginTracker, buildLogins, isClaudeSubscriptionBanner, CLAUDE_SUBSCRIPTION_PROBE_ARGS } from '../lib/login-health.js';
 
 describe('login health', () => {
   it.each(['Failed to authenticate', 'OAuth session expired', 'OAuth token has expired', 'could not be refreshed', 'Invalid API key', 'Please run /login', 'authentication_error', 'invalid_grant', 'token was revoked'])('classifies Claude %s', text => {
@@ -88,5 +88,10 @@ describe('Claude login commands', async () => {
     second.proc.stderr.emit('data', 'OAuth session expired');
     second.proc.emit('close', 1);
     expect(await probe).toEqual({ code: 1, kind: 'expired' });
+  });
+
+  it('runs the subscription probe with no MCP servers', () => {
+    expect(CLAUDE_SUBSCRIPTION_PROBE_ARGS).toContain('--strict-mcp-config');
+    expect(CLAUDE_SUBSCRIPTION_PROBE_ARGS).not.toContain('--mcp-config');
   });
 });
