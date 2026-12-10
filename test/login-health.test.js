@@ -137,8 +137,6 @@ describe('Claude refresh login races', () => {
       shuttingDown: false, lastClaudeLoginProbe: lastProbe, USAGE_PROBE_ARGS: [], CLAUDE_LOGIN_PROBE_MIN_MS,
       runClaudeLoginCommand: () => { calls.n++; started.resolve(); return probe.promise; },
       usageMissLog: { ok() {}, miss() {} }, publishBoxStatus() {}, debug() {},
-      // Fork: refreshUsageLimits merges stream and /usage readings.
-      mergeUsageReading: (_cache, lines) => lines,
     });
     return { tracker, identity, auth, usage, probe, started, calls, done: refresh('/repo', { force: true }) };
   }
