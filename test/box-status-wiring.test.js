@@ -61,6 +61,7 @@ describe('box status wiring', () => {
     expect(claudeRefresh.match(/usageLimitsCache\.fetchedAt =/g)).toHaveLength(1);
     const refresh = index.slice(index.indexOf('function refreshUsageLimits('), index.indexOf('function refreshUsageLimits(') + 600);
     expect(refresh).toMatch(/if \(!JOURNAL_ENABLED\) return null;[\s\S]*?refreshCodexLimits\(\);/);
+    expect(refresh).toMatch(/refreshCodexLimits\(\);\n\s*if \(!claudeSpawnable\(\)\) return null;/);
     // The recent_folders reply carries the same merged limits as box_status.
     expect(index).toMatch(/getLimits: \(\) => \{ heartbeatClaudeLimits\(\); return buildLimits\(usageLimitsCache, codexLimits\.cache\); \}/);
   });
@@ -72,7 +73,7 @@ describe('box status wiring', () => {
     expect(index).toMatch(/const sessions = new SessionMap\(\);/);
     expect(index).toMatch(/read: \(\{ force \} = \{\}\) => codexAccountReader\.read\(DEFAULT_WORKDIR, \{ force \}\),/);
     const hb = index.slice(index.indexOf('function heartbeatClaudeLimits('), index.indexOf('function heartbeatClaudeLimits(') + 700);
-    expect(hb).toMatch(/if \(!JOURNAL_ENABLED\) return null;/);
+    expect(hb).toMatch(/if \(!JOURNAL_ENABLED \|\| !claudeSpawnable\(\)\) return null;/);
     expect(hb).toMatch(/syncClaudeIdentity\(\);/);
     expect(hb).toMatch(/if \(live > 0\) lastLiveSessionAt = now;/);
     expect(hb).toMatch(/claudeLimitsHeartbeatDue\(\{\n?\s*cache: usageLimitsCache, now, liveSessions: live, lastActiveAt: lastLiveSessionAt, refreshMs: LIMITS_REFRESH_MS,/);
