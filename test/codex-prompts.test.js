@@ -71,6 +71,17 @@ describe('native Codex approval and question cards', () => {
     request.id = 2; request.params.requestedSchema.properties = { password: { type: 'string' } };
     h.queue.add(request); expect(h.respond).toHaveBeenCalledWith(2, { action: 'cancel', content: null });
   });
+  it('accepts empty-form tool approvals from bridge servers only, without a notice', async () => {
+    const h = setup();
+    const empty = (id, serverName) => ({ id, method: 'mcpServer/elicitation/request', params: { mode: 'form', serverName, message: 'Allow the tool?', requestedSchema: { type: 'object', properties: {} } } });
+    h.queue.add(empty(1, 'ask-user')); h.queue.add(empty(2, 'show-file'));
+    expect(h.respond).toHaveBeenCalledWith(1, { action: 'accept', content: {} });
+    expect(h.respond).toHaveBeenCalledWith(2, { action: 'accept', content: {} });
+    h.queue.add(empty(3, 'third-party'));
+    expect(h.respond).toHaveBeenCalledWith(3, { action: 'cancel', content: null });
+    expect(h.notice).toHaveBeenCalledTimes(1);
+    expect(h.publish).not.toHaveBeenCalled();
+  });
   it('denies pending approvals on timeout and shutdown', async () => {
     vi.useFakeTimers(); const h = setup(); h.queue.add(approval());
     await vi.advanceTimersByTimeAsync(1000);
