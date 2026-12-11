@@ -114,6 +114,12 @@ describe('agent handoff persistence', () => {
     });
   });
 
+  it('saves the user\'s provider, not the guest thread\'s, while a turn another person started runs', () => {
+    const codex = { model: 'm', effort: null, threadProvider: 'guest-provider', guestActive: true, userThread: { threadProvider: 'user-provider' } };
+    expect(snapshotAgentState({ agent: 'codex', claudeSessionId: 'user-thread', codex, chatHistory: [] }).threadProvider).toBe('user-provider');
+    expect(snapshotAgentState({ agent: 'codex', claudeSessionId: 'user-thread', codex: { ...codex, guestActive: false }, chatHistory: [] }).threadProvider).toBe('guest-provider');
+  });
+
   it('carries a Codex thread provider through snapshot, merge and read-back', () => {
     const codex = snapshotAgentState({
       agent: 'codex',

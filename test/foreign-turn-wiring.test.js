@@ -77,13 +77,13 @@ describe('index.js wiring', () => {
     expect(body).toMatch(/if \(!person && roomReplyWaiters\.resolve\(/);
     expect(body).toMatch(/foreign: \{ person \}/);
     // Codex has no gate: never a foreign turn there.
-    expect(body).toMatch(/if \(session\.codex\) \{[\s\S]*?return;/);
+    expect(body).toMatch(/if \(session\.codex && !CODEX_FOREIGN_TURNS\) \{[\s\S]*?return;/);
   });
 
   it('the auto-join turn and the fallback ask of a person room are foreign too', () => {
     expect(fnBody(index, 'async function deliverAutoJoinedRequestHeld(')).toMatch(/\.\.\.\(person \? \{ foreign: \{ person \} \} : \{\}\)/);
     expect(fnBody(index, 'function deliverInviteAsk(')).toMatch(/\.\.\.\(person \? \{ foreign: \{ person \} \} : \{\}\)/);
-    expect(fnBody(index, 'function journalInjectInviteRequest(')).toMatch(/frame\.person && session\.codex/);
+    expect(fnBody(index, 'function journalInjectInviteRequest(')).toMatch(/frame\.person && session\.codex && !CODEX_FOREIGN_TURNS/);
   });
 
   it('an "Allow once" tap is applied by the bridge, ahead of the ordinary 📌 turn', () => {

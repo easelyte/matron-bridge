@@ -338,6 +338,7 @@ import {
 } from './lib/agent-handoff.js';
 import { CodexExecSession, contentBlocksToCodexPrompt, normalizeCodexSandbox, normalizeCodexNetworkAccess } from './lib/codex-session.js';
 import { CodexAppServerSession, codexInput } from './lib/codex-app-session.js';
+import { codexForeignEnabled, codexForeignStaticBlock, createGuest } from './lib/codex-foreign-gate.js';
 import { wireCodexAppSession } from './lib/codex-app-wiring.js';
 import { stripJournalCreds } from './lib/journal-cred-scope.js';
 import { buildClaudeSpawnEnv, buildCodexSpawnEnv, readClaudeVersion } from './lib/spawn-env.js';
@@ -452,6 +453,9 @@ const CODEX_SANDBOX_MODE = normalizeCodexSandbox(process.env.CODEX_SANDBOX_MODE 
 const CODEX_NETWORK_ACCESS = normalizeCodexNetworkAccess(process.env.CODEX_NETWORK_ACCESS);
 // Explicit rollback; never silently replay a failed app-server turn via exec.
 const CODEX_APP_SERVER = process.env.MATRON_CODEX_TRANSPORT !== 'exec';
+// Opt-in: Codex sessions take turns another person started, each in a thread
+// of its own behind a gate hook the bridge verifies first (docs/codex.md).
+const CODEX_FOREIGN_TURNS = codexForeignEnabled();
 const codexThreadLists = new Map();
 // Box-wide default for print-mode Claude sessions: 'bypass' spawns with
 // --dangerously-skip-permissions, 'auto' with Claude Code's auto permission
@@ -3897,6 +3901,8 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     session._codexTurnFinished = false;
     session._usageTurnId = randomUUID();
     session._usageTurnStartedAt = Date.now();
+    // A refusal belongs to the turn it was raised for (guest-refused, below).
+    session._codexGuestRefusal = null;
     session._codexLastError = null;
     session._codexCompletedUsage = null;
     session._codexHadAssistantMessage = false;
@@ -3926,6 +3932,10 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   codex.on('spawn-error', error => {
     session._codexLastError = error?.message || String(error);
   });
+  // The gate for a turn another person started was not in place (the adapter
+  // checks before every such turn): the turn did not start. Said once, in the
+  // notice the Claude side uses; the turn-exit below closes the turn.
+  codex.on('guest-refused', reason => { session._codexGuestRefusal = reason; });
   codex.on('turn-exit', ({ code, signal, stderr, sawTurnCompleted }) => {
     clearInterval(session._codexTelemetryTimer);
     if ((sawTurnCompleted || session._codexCompletedUsage) && session._usageTurnId) {
@@ -3954,6 +3964,15 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     if (session.alive && !sessionHasFreshCodexLimits(session)) void refreshCodexMetadata(session);
     session.proc = codex.transport === 'app-server' ? codex.child : null;
     if (session._codexTurnFinished) return;
+    if (session._codexGuestRefusal) {
+      const reason = session._codexGuestRefusal;
+      session._codexGuestRefusal = null;
+      const turn = session.foreignTurn;
+      const text = foreignGateNotice(turn?.person || 'another person', reason);
+      journalPublishNotice(journalConvoIdFor(session), turn?.roomId ? text : text.replace('The message is safe in the room.', 'The comment is safe on the item.'));
+      finishCodexTurn(session);
+      return;
+    }
     if (shuttingDown || !session.alive) {
       // killSession normally performs this synchronously so a replacement
       // session cannot inherit running/thinking state. Keep an exit-side
@@ -3996,6 +4015,12 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   }
   postSkippedExtrasNotice(roomId, codexMcp.skipped);
   return session;
+}
+
+// The gate and thread settings for a turn another person started on this
+// Codex session (lib/codex-foreign-gate.js).
+function codexGuestFor(session) {
+  return createGuest({ hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId: session.roomId, apiHeaderFile: apiHeaderFileFor(session.roomId) });
 }
 
 function codexToolIndicator(item) {
@@ -4061,6 +4086,14 @@ function handleCodexEvent(session, event) {
 
     case 'item.completed': {
       const item = event.item || {};
+      // The result of an MCP call in a turn another person started: when it
+      // is the one call an "Allow once" permitted and it failed, the user is
+      // told on that item (the hook's tool_use_id is the item id).
+      if (item.type === 'mcp_tool_call' && session.foreignTurn) {
+        const failed = item.status === 'failed' || !!item.error || item.result?.isError === true;
+        const text = item.error?.message ?? (Array.isArray(item.result?.content) ? item.result.content.filter((c) => c?.type === 'text').map((c) => c.text).join(' ') : '');
+        foreignSessions.onToolResult(session, { tool_use_id: item.id, is_error: failed, content: text }).catch(() => {});
+      }
       if (item.type === 'agent_message' && typeof item.text === 'string' && item.text.trim()) {
         session._codexHadAssistantMessage = true;
         session.responseBuffer += (session.responseBuffer ? '\n\n' : '') + item.text;
@@ -4220,6 +4253,9 @@ function finishCodexTurn(session, {
   session.toolCalls = [];
   journalStreamClear(session);
   session.busy = false;
+  // A turn another person started ends here: disarm the gate before anything
+  // else (queued input, room flush) can start the next turn.
+  if (CODEX_FOREIGN_TURNS) foreignSessions.end(session);
   endTurn(session);
   // Authoritative Codex turn-end (idempotent via _codexTurnFinished above) —
   // but ONLY for a turn that actually ended on its own terms. discardOutput is
@@ -6699,6 +6735,11 @@ function extractTextContent(event) {
 function recordConversationMessage(session, role, text) {
   const normalized = typeof text === 'string' ? text.trim() : '';
   if (!normalized || (role !== 'user' && role !== 'assistant')) return;
+  // A turn another person started on Codex runs in a thread of its own: its
+  // input and output are not part of the user's conversation, so they do not
+  // enter the shared history, move the history cursor, or change what a
+  // pending handoff or a later provider switch carries.
+  if (session.agent === AGENT_CODEX && session.foreignTurn) return;
   if (!session.chatHistory) session.chatHistory = [];
   session.chatHistory.push({
     role,
@@ -6966,13 +7007,26 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
     }
   }
 
-  const preparedHandoff = nativeCompact ? { blocks: contentBlocks, pending: null } : applyPendingAgentHandoff(session, contentBlocks);
+  // A turn another person started on Codex runs in a thread of its own: the
+  // user's conversation handoff (their private transcript) is not part of it,
+  // and stays pending, with its history cursor, for the user's next turn.
+  const preparedHandoff = nativeCompact || (foreign && session.agent === AGENT_CODEX)
+    ? { blocks: contentBlocks, pending: null } : applyPendingAgentHandoff(session, contentBlocks);
   contentBlocks = preparedHandoff.blocks;
 
   if (session.agent === AGENT_CODEX) {
     // Native input preserves images; the legacy adapter uses saved-file paths.
     session._codexBuildValue = null;
-    const sent = (nativeCompact ? session.codex.compact() : session.codex?.send(contentBlocks)) === true;
+    // A turn another person started (foreign, with the gate armed by
+    // foreignSessions) runs in a thread of its own behind the gate hook.
+    const guest = CODEX_FOREIGN_TURNS && foreign && session.foreignTurn && session.codex?.transport === 'app-server' ? codexGuestFor(session) : null;
+    // Never on the user's own thread: a foreign turn with no guest thread to
+    // run in is refused, whatever the reason there is none.
+    if (foreign && !guest) {
+      return reportSessionSendFailure(session, 'A turn another person started cannot run on this Codex thread, so it was not started.',
+        { restoreJournalState: true, beganTurn });
+    }
+    const sent = (nativeCompact ? session.codex.compact() : session.codex?.send(contentBlocks, guest ? { guest } : undefined)) === true;
     if (sent) {
       commitDispatchedUserTurn(session, historyText, preparedHandoff.pending);
       if (!skipJournalMirror && journalText) {
@@ -7749,6 +7803,9 @@ function flushQueue(session, queued, releaseSnapshot = null) {
     journalPublishNotice(journalConvoIdFor(session), '⏳ A restart is pending for this session — queued messages go to the restarted session instead.');
     return false;
   }
+  // A turn another person started has a thread of its own: nothing the user
+  // types is steered into it or interrupts it. It stays queued for the turn's end.
+  if (session.codex?.guestActive) { restore(); return false; }
   session._codexUncertainSteer = false; // an explicit retry may release held input
   if (session.codex?.transport === 'app-server' && session.busy && !hasQueuedCompact(queued)) {
     if (session._codexSteerPending) { restore(); return false; }
@@ -12299,8 +12356,11 @@ const foreignSessions = createForeignSessions({
   flag: { set: setForeignFlags, clear: clearForeignFlags },
   // A turn another person started needs the PreToolUse gate. Where Claude
   // Code's managed settings keep the bridge's own hooks from running and no
-  // managed gate stands in, the turn is not taken (as for Codex).
-  gateBlocked: (session) => (session?.codex ? null : foreignGateBlocked(session)),
+  // managed gate stands in, the turn is not taken. A Codex session takes one
+  // only with MATRON_CODEX_FOREIGN_TURNS=1 (the rest of its gate is checked
+  // before the turn starts, in the adapter); otherwise it never does.
+  gateBlocked: (session) => foreignGateBlocked(session),
+  codexForeign: () => CODEX_FOREIGN_TURNS,
   trackerBase: () => trackerUrlBaseNow(),
   roomTitle: (id) => { const r = agentRooms.get(id); return r?.title || r?.topic || null; },
   store: {
@@ -12371,6 +12431,8 @@ function readForeignGatePolicy() {
 // hook to end the turn (iv-mode's turn-end seam), and managed-only hooks keep
 // that from running too.
 function foreignGateBlocked(session = null) {
+  // Claude's managed settings do not reach Codex.
+  if (session?.codex) return codexForeignStaticBlock({ transport: session.codex.transport });
   const { reason, bridgeHooksRun } = readForeignGatePolicy();
   if (reason) return reason;
   if (session?.iv && !bridgeHooksRun) {
@@ -12381,9 +12443,9 @@ function foreignGateBlocked(session = null) {
 const foreignGateNotice = (person, reason) => `⚠️ Not delivered: a turn started by another person (${person}) needs the bridge's safety gate, and it cannot run on this machine: ${reason}. The message is safe in the room.`;
 
 function injectForeignRoomTurn(session, text, foreign) {
-  // Codex has no PreToolUse gate: a Codex session never takes a turn from
-  // another person (deliverRoomFrameTo refuses earlier; belt and braces).
-  if (session?.codex) return false;
+  // Without MATRON_CODEX_FOREIGN_TURNS a Codex session never takes a turn
+  // from another person (deliverRoomFrameTo refuses earlier; belt and braces).
+  if (session?.codex && !CODEX_FOREIGN_TURNS) return false;
   // The same for a machine where the gate cannot run: a message already in
   // the inbox when the managed settings changed is not delivered either.
   const gateReason = foreignGateBlocked(session);
@@ -12398,7 +12460,7 @@ function injectForeignRoomTurn(session, text, foreign) {
 // Another person's comment on a tracker item (lib/foreign-session.js
 // deliverItemTurn). Codex has no gate, so it never takes the turn.
 function deliverForeignItemTurn(session, payload, person) {
-  if (session?.codex) {
+  if (session?.codex && !CODEX_FOREIGN_TURNS) {
     journalPublishNotice(journalConvoIdFor(session), `⚠️ Not delivered: a Codex session cannot take a turn started by another person (${person}, on a tracker item). Switch this session to Claude to answer them.`);
     return;
   }
@@ -12641,7 +12703,7 @@ function deliverRoomFrameTo(room, frame) {
   if (person) {
     // A Codex session has no PreToolUse gate, so it never takes a turn from
     // another person. The message stays in the room; the user is told.
-    if (session.codex) {
+    if (session.codex && !CODEX_FOREIGN_TURNS) {
       journalPublishNotice(journalConvoIdFor(session), `⚠️ Not delivered: a Codex session cannot take a turn started by another person (${person}). Switch this session to Claude to talk with them.`);
       return;
     }
@@ -12889,7 +12951,7 @@ function journalInjectInviteRequest(frame) {
   // session has no gate for the restricted turns such a room starts, so it
   // declines, saying why; anything else joins as usual and is told, below,
   // what that room's turns may do.
-  if (!isJoin && !frame.local && frame.person && session.codex) {
+  if (!isJoin && !frame.local && frame.person && session.codex && !CODEX_FOREIGN_TURNS) {
     agentInvites.answer({ roomId: frame.room_id, peerDeviceId: null, accept: false, reason: 'this session runs on Codex, which cannot hold a room with another person yet' });
     noticeCodexDeclinedPersonRoom(session, frame);
     return;
@@ -13810,6 +13872,7 @@ const handlePageLink = createPageLinkHandler({
 // loopback routes in the /send-attachment pattern. awaitRoomMessage is the
 // per-room once-listener seam defined next to journalOnRoomFrame.
 const agentChatHandlers = createAgentChatHandlers({
+  codexForeign: () => CODEX_FOREIGN_TURNS,
   sessions,
   publisher: journalPublisher,
   rooms: agentRooms,
@@ -14555,6 +14618,13 @@ const apiServer = createServer(async (req, res) => {
           return;
         }
         const fSession = room ? sessions.get(room) : null;
+        // The Codex gate hook (hooks/codex-foreign-gate.mjs) asks strictly:
+        // no foreign turn on record is a deny, not an allow.
+        if (url.searchParams.get('strict') === '1' && !fSession?.foreignTurn) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(foreignHookOutput({ decision: 'deny', reason: 'No turn another person started is running, so this call is blocked.' })));
+          return;
+        }
         // No such session or no foreign turn on record: nothing for this
         // gate to decide. The hook only asks while a flag exists, so this
         // is a flag a missed seam left behind — clear it and allow.
