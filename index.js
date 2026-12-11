@@ -196,6 +196,7 @@ import { SubagentWatcher, routeWorkflowStreamEvent } from './lib/subagent-watche
 import {
   setupCodexWatcherForSession,
 } from './lib/codex-watcher-setup.js';
+import { createClaudeAvailability } from './lib/claude-paths.js';
 import { detectCodexBinary, launchWithCodexSinkEnv, pruneStaleCodexSinks, removeCodexSinkForSession } from './lib/codex-paths.js';
 import { hookEntry } from './lib/hook-command.js';
 import { liveLogDir, liveLogPath as liveLogPathFor, openOwnLiveLog } from './lib/live-log-dir.js';
@@ -1172,6 +1173,9 @@ const userDefaults = createUserDefaultsLookup({
 // _MODEL / _EFFORT. Filled from hello_ok and the live `box_defaults` frame
 // (onBoxDefaultsFrame); empty against an older journal, so the env applies.
 const boxDefaults = createBoxDefaultsStore({ identity: () => journalPublisher.identity() });
+// Is a `claude` CLI on PATH? Resolved once; gates the Claude usage-limit reads
+// (a Codex-only box has none, and each read would log `spawn claude ENOENT`).
+const claudeSpawnable = createClaudeAvailability();
 const codexSpawnable = () => process.platform !== 'win32' && detectCodexBinary();
 let warnedBoxCodexUnavailable = false;
 function defaultAgentInfo() {
@@ -2632,6 +2636,7 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
   if (!JOURNAL_ENABLED) return null;
   // Codex lines ride the same triggers on their own throttle (fire-and-forget).
   refreshCodexLimits();
+  if (!claudeSpawnable()) return null;
   if (usageLimitsCache.inflight) return usageLimitsCache.inflight;
   // A re-login since the last read empties the cache (and its throttle).
   syncClaudeIdentity();
@@ -2709,7 +2714,7 @@ function refreshUsageLimits(cwd, { force = false } = {}) {
 // on a box used in the last hour. A re-login clears the cache's
 // throttle, so a busy box also re-reads at once after one.
 function heartbeatClaudeLimits(now = Date.now()) {
-  if (!JOURNAL_ENABLED) return null;
+  if (!JOURNAL_ENABLED || !claudeSpawnable()) return null;
   syncClaudeIdentity();
   let live = 0;
   for (const [, s] of sessions) {
@@ -2736,7 +2741,7 @@ async function refreshLimitsBeforeShutdown(signal) {
   const now = Date.now();
   const pending = [];
   try {
-    if (usageLimitsCache.inflight || now - usageLimitsCache.okAt >= LIMITS_REFRESH_MS) {
+    if (claudeSpawnable() && (usageLimitsCache.inflight || now - usageLimitsCache.okAt >= LIMITS_REFRESH_MS)) {
       const p = refreshUsageLimits(DEFAULT_WORKDIR, { force: true });
       if (p) pending.push(p.catch(() => false));
     }

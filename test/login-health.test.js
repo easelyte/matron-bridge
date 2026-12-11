@@ -130,7 +130,7 @@ describe('Claude refresh login races', () => {
     const tracker = createLoginTracker({ now: () => 1 });
     tracker.ok();
     const refresh = runInNewContext(source.slice(start, source.indexOf('\n}\n', start) + 2) + '\nrefreshUsageLimits', {
-      JOURNAL_ENABLED: true, refreshCodexLimits() {}, syncClaudeIdentity() {},
+      JOURNAL_ENABLED: true, refreshCodexLimits() {}, claudeSpawnable: () => true, syncClaudeIdentity() {},
       usageLimitsCache: {}, LIMITS_REFRESH_MS: 1, accountKey: x => x, getAccountIdentity: () => identity.current,
       claudeLogin: tracker, readClaudeLogin: () => auth.promise, fetchUsageLimitsText: () => usage.promise,
       parseUsageLimits: raw => ({ ok: raw === 'ok', lines: [] }), mergeUsageReading, isClaudeSubscriptionBanner,
