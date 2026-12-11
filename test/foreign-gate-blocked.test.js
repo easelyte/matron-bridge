@@ -99,7 +99,7 @@ describe('index.js wiring', () => {
 
   it('the foreign sessions get the gate check and arm both flags', () => {
     expect(index).toMatch(/flag: \{ set: setForeignFlags, clear: clearForeignFlags \}/);
-    expect(index).toMatch(/gateBlocked: \(session\) => \(session\?\.codex \? null : foreignGateBlocked\(session\)\)/);
+    expect(index).toMatch(/gateBlocked: \(session\) => foreignGateBlocked\(session\)/);
     expect(fnBody('function setForeignFlags(')).toMatch(/setForeignFlag\(claudeKey, \{ dir: claudeSessionFlagDir\(\) \}\)/);
     // A failed second write takes the first flag back down before begin() refuses the turn.
     expect(fnBody('function setForeignFlags(')).toMatch(/catch \(e\) \{[\s\S]*clearForeignFlag\(key\);[\s\S]*throw e;/);

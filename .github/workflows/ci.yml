@@ -16,10 +16,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Matches the floor declared in package.json engines (>=22.0.0), set in
-        # #23 "require Node 22". Kept as a matrix so another version is a
-        # one-line addition.
-        node-version: [22.x]
+        # 22.x matches the floor declared in package.json engines, set in
+        # #23 "require Node 22". 26.x is the current LTS, which the bridge's
+        # hosts move to before Node 22's end of life (April 2027).
+        node-version: [22.x, 26.x]
 
     steps:
       - name: Checkout

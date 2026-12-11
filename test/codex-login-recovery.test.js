@@ -18,7 +18,7 @@ describe('Codex authentication recovery in the bridge', () => {
       _codexLastError: 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses' };
     const reply = vi.fn();
     const finishCodexTurn = vi.fn(s => { s.busy = false; s._codexTurnFinished = true; });
-    const context = vm.createContext({ ...turnCause, codex, session, clearInterval, shuttingDown: false, CODEX_APP_SERVER: true, isCodexAuthError,
+    const context = vm.createContext({ ...turnCause, codex, session, clearInterval, shuttingDown: false, CODEX_APP_SERVER: true, CODEX_FOREIGN_TURNS: false, isCodexAuthError,
       refreshCodexTelemetry: vi.fn(), refreshCodexMetadata: vi.fn(), sessionHasFreshCodexLimits: () => false, finishCodexTurn, offerCodexBuild: vi.fn(),
       runCodexControl: (s, command) => handleCodexControl(s, command, { reply }),
     });
@@ -43,7 +43,7 @@ describe('Codex authentication recovery in the bridge', () => {
         _codexLastError: authError ? '401 Unauthorized' : 'turn failed', turnCount: 0, toolCalls: [] };
       const runCodexControl = vi.fn();
       const flushPendingSessionQueue = vi.fn(s => { s.queuedMessages = null; return true; });
-      const context = vm.createContext({ ...turnCause, codex, session, clearInterval, shuttingDown, CODEX_APP_SERVER: true,
+      const context = vm.createContext({ ...turnCause, codex, session, clearInterval, shuttingDown, CODEX_APP_SERVER: true, CODEX_FOREIGN_TURNS: false,
         isCodexAuthError, runCodexControl, flushPendingSessionQueue,
         refreshCodexTelemetry: vi.fn(), refreshCodexMetadata: vi.fn(), sessionHasFreshCodexLimits: () => false, offerCodexBuild: vi.fn(),
         flushResponse: vi.fn(), journalStreamClear: vi.fn(), journalSessionState: vi.fn(),

@@ -295,7 +295,7 @@ describe('wiring', () => {
     expect(person).toBeLessThan(body.indexOf('_agentRestartCount = 0'));
     expect(person).toBeLessThan(body.indexOf('itemTurnRouter('));
     const fn = index.slice(index.indexOf('function deliverForeignItemTurn('));
-    expect(fn.slice(0, 600)).toMatch(/if \(session\?\.codex\) \{[\s\S]*?return;/);
+    expect(fn.slice(0, 600)).toMatch(/if \(session\?\.codex && !CODEX_FOREIGN_TURNS\) \{[\s\S]*?return;/);
   });
   it('mounts every contributor route, and the tools reach them with shared_by', () => {
     const mount = index.split('\n').find((l) => l.includes('const sharingRoute = url.pathname.match('));

@@ -109,10 +109,12 @@ describe('a running turn only ever gains causes', () => {
     expect(report).toContain('if (beganTurn) endTurn(session);');
     expect(report.match(/endTurn\(/g)).toHaveLength(1);
     const send = fnBody('function sendToSession(');
-    // The four dispatch failures after the turn starts pass the flag; the
-    // validation rejects before it pass nothing, so they never end a turn.
-    expect(send.match(/\{ restoreJournalState: true, beganTurn(, preserveRunningTurn: steering)? \}/g)).toHaveLength(4);
-    expect(send.match(/reportSessionSendFailure\(/g)).toHaveLength(8);
+    // The five dispatch failures after the turn starts pass the flag (the
+    // fifth: a turn another person started that has no Codex guest thread to
+    // run in, refused after the turn began); the validation rejects before it
+    // pass nothing, so they never end a turn.
+    expect(send.match(/\{ restoreJournalState: true, beganTurn(, preserveRunningTurn: steering)? \}/g)).toHaveLength(5);
+    expect(send.match(/reportSessionSendFailure\(/g)).toHaveLength(9);
   });
 
   it('agent output with no turn on the session begins one of unknown origin', () => {
