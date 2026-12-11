@@ -146,6 +146,16 @@ describe('Codex bridge MCP injection', () => {
     expect(result.mcp_servers['show-file'].env.SHOW_FILE_TOKEN).toBe('private-token');
     expect(baseConfig.mcpServers['ask-user'].args).toEqual(['./ask-user.js']);
   });
+  it('pre-approves tool calls on local bridge servers only', () => {
+    const cfg = { mcpServers: { 'ask-user': { command: 'node', args: ['./ask-user.js'] }, notes: { command: 'npx', args: ['notes'] } },
+      mcpExtras: baseConfig.mcpExtras };
+    const result = codexMcpConfig({ baseConfig: cfg, extras: ['share'], bridgeDir: '/bridge', roomId: 'r', apiPort: 9802, showFileToken: 't' });
+    expect(result.mcp_servers['ask-user'].default_tools_approval_mode).toBe('approve');
+    expect(result.mcp_servers['show-file'].default_tools_approval_mode).toBe('approve');
+    expect(result.mcp_servers.notes.default_tools_approval_mode).toBeUndefined();
+    const remote = codexMcpConfig({ baseConfig: { mcpServers: { 'ask-user': { url: 'https://example.test/ask' } } }, bridgeDir: '/bridge', roomId: 'r', apiPort: 1 });
+    expect(remote.mcp_servers['ask-user'].default_tools_approval_mode).toBeUndefined();
+  });
   it('does not expose show-file without a pinned-root token', () => {
     const result = codexMcpConfig({ baseConfig, extras: ['share'], bridgeDir: '/bridge', roomId: 'room', apiPort: 9802 });
     expect(result.mcp_servers['show-file']).toBeUndefined();
