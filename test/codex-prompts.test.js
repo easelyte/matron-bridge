@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CodexPromptQueue } from '../lib/codex-prompts.js';
+import { CodexPromptQueue, approvedBridgeServers } from '../lib/codex-prompts.js';
+import { codexMcpPlan } from '../lib/codex-mcp.js';
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const approval = (id = 1, method = 'item/commandExecution/requestApproval') => ({ id, method, params: { command: 'gh pr create', threadId: 'parent', turnId: 'turn' } });
-function setup() {
+function setup(bridgeServers) {
   const respond = vi.fn(() => true), reject = vi.fn(), publish = vi.fn(() => true), notice = vi.fn(), submitAsync = vi.fn(() => true), onPending = vi.fn();
-  const queue = new CodexPromptQueue({ respond, reject, publish, notice, submitAsync, onPending, timeoutMs: 1000 });
+  const queue = new CodexPromptQueue({ respond, reject, publish, notice, submitAsync, onPending, bridgeServers, timeoutMs: 1000 });
   return { queue, respond, reject, publish, notice, submitAsync, onPending, choose: index => queue.answer({ choice: queue.active.options[index].value }) };
 }
 afterEach(() => vi.useRealTimers());
@@ -71,9 +72,9 @@ describe('native Codex approval and question cards', () => {
     request.id = 2; request.params.requestedSchema.properties = { password: { type: 'string' } };
     h.queue.add(request); expect(h.respond).toHaveBeenCalledWith(2, { action: 'cancel', content: null });
   });
-  it('accepts empty-form tool approvals from bridge servers only, without a notice', async () => {
-    const h = setup();
-    const empty = (id, serverName) => ({ id, method: 'mcpServer/elicitation/request', params: { mode: 'form', serverName, message: 'Allow the tool?', requestedSchema: { type: 'object', properties: {} } } });
+  const empty = (id, serverName) => ({ id, method: 'mcpServer/elicitation/request', params: { mode: 'form', serverName, message: 'Allow the tool?', requestedSchema: { type: 'object', properties: {} } } });
+  it('accepts empty-form tool approvals only from bridge servers configured for the thread, without a notice', async () => {
+    const h = setup(() => ['ask-user', 'show-file']);
     h.queue.add(empty(1, 'ask-user')); h.queue.add(empty(2, 'show-file'));
     expect(h.respond).toHaveBeenCalledWith(1, { action: 'accept', content: {} });
     expect(h.respond).toHaveBeenCalledWith(2, { action: 'accept', content: {} });
@@ -81,6 +82,25 @@ describe('native Codex approval and question cards', () => {
     expect(h.respond).toHaveBeenCalledWith(3, { action: 'cancel', content: null });
     expect(h.notice).toHaveBeenCalledTimes(1);
     expect(h.publish).not.toHaveBeenCalled();
+  });
+  it('does not accept a bridge-named server the thread was not configured with (show-file without sharing)', async () => {
+    const plan = codexMcpPlan({ baseConfig: { mcpServers: { 'ask-user': { command: 'node', args: ['./ask-user.js'] } }, mcpExtras: { share: { 'show-file': { command: 'node', args: ['./show-file-mcp.js'] } } } },
+      extras: ['share'], bridgeDir: '/b', roomId: 'r', apiPort: 1, showFileToken: null });
+    expect(approvedBridgeServers(plan.config)).toEqual(['ask-user']);
+    const h = setup(() => approvedBridgeServers(plan.config));
+    h.queue.add(empty(1, 'ask-user')); h.queue.add(empty(2, 'show-file'));
+    expect(h.respond).toHaveBeenCalledWith(1, { action: 'accept', content: {} });
+    expect(h.respond).toHaveBeenCalledWith(2, { action: 'cancel', content: null });
+    // The refused form gets the same notice as any other server's, and no prompt card.
+    expect(h.notice).toHaveBeenCalledTimes(1);
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(h.respond).toHaveBeenCalledTimes(2);
+  });
+  it('treats a bridge-named entry without the approve key as not configured, and accepts nothing by default', () => {
+    expect(approvedBridgeServers({ mcp_servers: { 'ask-user': { url: 'https://x' }, 'show-file': { default_tools_approval_mode: 'approve' }, other: { default_tools_approval_mode: 'approve' } } })).toEqual(['show-file']);
+    const h = setup();
+    h.queue.add(empty(1, 'ask-user'));
+    expect(h.respond).toHaveBeenCalledWith(1, { action: 'cancel', content: null });
   });
   it('denies pending approvals on timeout and shutdown', async () => {
     vi.useFakeTimers(); const h = setup(); h.queue.add(approval());
