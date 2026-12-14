@@ -4303,7 +4303,10 @@ function finishCodexTurn(session, {
   journalStatus(session);
   if (!discardOutput && error && session.alive) {
     const message = `⚠️ ${error}`;
-    if (session.sendCallback) session.sendCallback(message);
+    // Codex's "thread <id> already has an active writer" is a concurrency
+    // refusal rather than a failed turn: tag it so a client shows a notice row.
+    const taggedWriterNotice = /\bthread \S+ already has an active writer\b/.test(String(error)) && sendKindNotice(session, 'error', message);
+    if (!taggedWriterNotice && session.sendCallback) session.sendCallback(message);
   }
 
   if (!preserveQueue && !session._codexSteerPending && !session._codexUncertainSteer) {
@@ -10880,9 +10883,11 @@ async function journalOnCoordinator(convoId, { role }) {
     parkedCommand: session._deferredCommandText,
   });
   if (plan.action === 'respawn') {
-    ctx.sendReply(role === 'assigned'
+    const switchLine = role === 'assigned'
       ? '🧭 This chat is now the Coordinator — restarting the session to apply it (history preserved).'
-      : '🧭 This chat is no longer the Coordinator — restarting the session to lift its restrictions (history preserved).');
+      : '🧭 This chat is no longer the Coordinator — restarting the session to lift its restrictions (history preserved).';
+    // Tagged so a client can show it as a short notice row without matching the wording.
+    if (!sendKindNotice(session, 'control', switchLine)) ctx.sendReply(switchLine);
     const next = recreateSession(roomId, plan.model ? { model: plan.model } : {}, ctx);
     if (next && plan.model) {
       // Same tail as applyModelSwitch: the replacement's live snapshot cannot

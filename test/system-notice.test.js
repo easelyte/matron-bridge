@@ -164,3 +164,12 @@ describe('noticeMeta file', () => {
     expect(noticeMeta('routine', 'Routine fired', { file: '/example/report.txt' })).not.toHaveProperty('file');
   });
 });
+
+describe('Coordinator switch and active-writer notices', () => {
+  it('lifts the icon and keeps a one-line summary', () => {
+    expect(noticeMeta('control', '🧭 This chat is now the Coordinator — applying it now (history preserved).'))
+      .toEqual({ kind: 'control', icon: '🧭', summary: 'This chat is now the Coordinator — applying it now (history preserved).' });
+    expect(noticeMeta('error', '⚠️ thread 0199-abcd already has an active writer'))
+      .toEqual({ kind: 'error', icon: '⚠️', summary: 'thread 0199-abcd already has an active writer' });
+  });
+});
