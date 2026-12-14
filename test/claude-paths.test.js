@@ -18,7 +18,7 @@ describe('detectClaudeBinary', () => {
   it('is false with no claude on PATH or an empty PATH', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'claude-paths-'));
     try {
-      expect(detectClaudeBinary({ env: { PATH: dir }, platform: 'linux' })).toBe(false);
+      expect(detectClaudeBinary({ env: { PATH: dir }, platform: process.platform })).toBe(false);
       expect(detectClaudeBinary({ env: {}, platform: 'linux' })).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -33,11 +33,25 @@ describe('detectClaudeBinary', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it('tries PATHEXT suffixes on Windows', () => {
+  it('looks for the suffixes a no-shell Windows spawn resolves, not PATHEXT shims', () => {
     const seen = [];
-    const exists = (p) => { seen.push(p); return p.endsWith('claude.CMD'); };
-    expect(detectClaudeBinary({ env: { PATH: 'C:\\bin', PATHEXT: '.EXE;.CMD' }, platform: 'win32', exists })).toBe(true);
-    expect(seen.length).toBeGreaterThan(1);
+    const exists = (p) => { seen.push(p); return false; };
+    expect(detectClaudeBinary({ env: { PATH: 'C:\\bin', PATHEXT: '.CMD;.BAT' }, platform: 'win32', exists })).toBe(false);
+    expect(seen).toEqual(['C:\\bin\\claude.com', 'C:\\bin\\claude.exe']);
+    expect(detectClaudeBinary({ env: { PATH: 'C:\\bin', PATHEXT: '.CMD;.BAT' }, platform: 'win32', exists: (p) => p.endsWith('claude.exe') })).toBe(true);
+  });
+
+  it('strips quotes around Windows PATH directories', () => {
+    const exists = (p) => p === 'C:\\Tools\\Claude\\claude.exe';
+    expect(detectClaudeBinary({ env: { PATH: '"C:\\Tools\\Claude";C:\\other' }, platform: 'win32', exists })).toBe(true);
+  });
+
+  it('keeps reads on when a relative or empty PATH entry could hold claude', () => {
+    const none = () => false;
+    expect(detectClaudeBinary({ env: { PATH: './bin:/usr/bin' }, platform: 'linux', exists: none })).toBe(true);
+    expect(detectClaudeBinary({ env: { PATH: '/usr/bin::/bin' }, platform: 'linux', exists: none })).toBe(true);
+    expect(detectClaudeBinary({ env: { PATH: '.\\bin;C:\\bin' }, platform: 'win32', exists: none })).toBe(true);
+    expect(detectClaudeBinary({ env: { PATH: '/usr/bin:/bin' }, platform: 'linux', exists: none })).toBe(false);
   });
 });
 

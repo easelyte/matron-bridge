@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createApiAuth, apiAuthRefusal, viewerApiKey, isViewerRoute, isOperatorRoute, namedSessionRoom, NAMES_CONFLICT, operatorHeaderPath, SESSION_TOKEN_HEADER, OPERATOR_TOKEN_HEADER } from '../lib/api-auth.js';
+import { createApiAuth, apiAuthRefusal, viewerApiKey, isViewerRoute, isViewerOnlyRoute, isOperatorRoute, namedSessionRoom, NAMES_CONFLICT, operatorHeaderPath, SESSION_TOKEN_HEADER, OPERATOR_TOKEN_HEADER } from '../lib/api-auth.js';
 import { readApiHeaderFile } from '../lib/api-header-file.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'api-auth-'));
@@ -50,12 +50,27 @@ describe('apiAuthRefusal', () => {
   it('refuses a session acting as another', () => {
     expect(apiAuthRefusal({ caller: a, method: 'POST', pathname: '/consent/decide', namedRoomId: 'room-coord' }).status).toBe(403);
   });
+  it('refuses a session on the viewer-only secret and sensitive-data routes', () => {
+    for (const [method, pathname] of [['POST', '/secret/abc/submit'], ['POST', '/secret/abc/state'], ['GET', '/sensitive/abc']]) {
+      expect(apiAuthRefusal({ caller: a, method, pathname }).status).toBe(403);
+      expect(apiAuthRefusal({ caller: a, method, pathname, namedRoomId: 'room-a' }).status).toBe(403);
+    }
+    for (const [method, pathname] of [['GET', '/sensitive/abc/'], ['GET', '/sensitive/abc/x'], ['POST', '/secret/abc/submit/'], ['POST', '/secret/abc/other']]) {
+      expect(apiAuthRefusal({ caller: a, method, pathname }).status).toBe(403);
+    }
+    expect(isViewerOnlyRoute('POST', '/interrupt')).toBe(false);
+    expect(isViewerOnlyRoute('POST', '/secret')).toBe(false);
+    expect(isViewerOnlyRoute('POST', '/sensitive/abc/reveal')).toBe(true);
+    expect(isViewerOnlyRoute('POST', '/share-sensitive')).toBe(false);
+  });
   it('lets the viewer in only on its own routes', () => {
     const v = { kind: 'viewer' };
     expect(apiAuthRefusal({ caller: v, method: 'POST', pathname: '/interrupt', namedRoomId: 'room-a' })).toBe(null);
     expect(apiAuthRefusal({ caller: v, method: 'POST', pathname: '/secret/abc/submit' })).toBe(null);
     expect(apiAuthRefusal({ caller: v, method: 'POST', pathname: '/secret/abc/state' })).toBe(null);
     expect(isViewerRoute('POST', '/secret/abc/other')).toBe(false);
+    expect(isViewerRoute('POST', '/sensitive/abc/reveal')).toBe(true);
+    expect(isViewerRoute('POST', '/sensitive/abc/other')).toBe(false);
     expect(apiAuthRefusal({ caller: v, method: 'GET', pathname: '/sensitive/abc' })).toBe(null);
     expect(apiAuthRefusal({ caller: v, method: 'POST', pathname: '/send', namedRoomId: 'room-a' }).status).toBe(403);
     expect(isViewerRoute('GET', '/interrupt')).toBe(false);

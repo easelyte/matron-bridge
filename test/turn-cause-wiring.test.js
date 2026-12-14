@@ -117,9 +117,9 @@ describe('a running turn only ever gains causes', () => {
     expect(send.match(/reportSessionSendFailure\(/g)).toHaveLength(9);
   });
 
-  it('agent output with no turn on the session begins one of unknown origin', () => {
+  it('agent output, or the CLI opening a turn (system/init), with no turn on the session begins one of unknown origin', () => {
     const handler = fnBody('function handleClaudeEvent(');
-    const guard = handler.indexOf("if (!session.busy && !session.currentTurn && (event.type === 'assistant' || event.type === 'stream_event')) {\n    beginTurn(session, [plainCause('other')]);");
+    const guard = handler.indexOf("if (!session.busy && !session.currentTurn && (event.type === 'assistant' || event.type === 'stream_event'\n    || (event.type === 'system' && event.subtype === 'init'))) {\n    beginTurn(session, [plainCause('other')]);");
     expect(guard).toBeGreaterThan(handler.indexOf('if (isSidechainEvent(event)) return;'));
     expect(guard).toBeLessThan(handler.indexOf('switch (event.type)'));
   });
