@@ -1602,6 +1602,7 @@ describe('index.js queued-send finalizer', () => {
         AGENT_CODEX: 'codex', CLAUDE_STEER_ENABLED: false,
         console: { log: vi.fn() },
         runQueuedCleanup,
+        plain: () => undefined,
         dispatchMergedFlush,
         emitRelease,
         journalConvoIdFor: () => 'convo-1',
