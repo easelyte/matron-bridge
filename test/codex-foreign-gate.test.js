@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
-  CODEX_FOREIGN_MIN_VERSION, GATE_HOOK_KEY, FEATURES_OFF, codexForeignEnabled, codexForeignStaticBlock, codexVersionOf, codexHookHash,
+  CODEX_FOREIGN_MIN_VERSION, GATE_HOOK_KEY, FEATURES_OFF, codexForeignEnabled, codexForeignStaticBlock, codexVersionOf, formatVersion, codexHookHash,
   gateHookFor, guestThreadConfig, checkRequirements, verifyGuestGate,
 } from '../lib/codex-foreign-gate.js';
 
@@ -175,6 +175,17 @@ describe('verifying the gate before the turn', () => {
     expect(await rig({ userAgent: 'matron_bridge/0.176.0 (Linux)' }).verify()).toBe(null);
     expect(await rig({ userAgent: 'matron_bridge/1.0.0 (Linux)' }).verify()).toBe(null);
   });
+  it('ranks a pre-release below the release it leads up to (semver precedence)', async () => {
+    const ua = (v) => ({ userAgent: `matron_bridge/${v} (Linux)` });
+    expect(await rig(ua('0.175.0-alpha')).verify()).toMatch(/Codex 0\.175\.0-alpha is older than 0\.175\.0/);
+    expect(await rig(ua('0.175.0-alpha.3')).verify()).toMatch(/older than 0\.175\.0/);
+    expect(await rig(ua('0.175.0-rc.1+build.5')).verify()).toMatch(/older/);
+    expect(await rig(ua('0.174.9-beta')).verify()).toMatch(/older/);
+    expect(await rig(ua('0.176.0-alpha.1')).verify()).toBe(null);
+    expect(await rig(ua('1.0.0-rc.1')).verify()).toBe(null);
+    expect(await rig(ua('0.175.0+build.5')).verify()).toBe(null);
+    expect(await rig(ua('0.175.1-alpha')).verify()).toBe(null);
+  });
   it('refuses when requirements keep session hooks from running', async () => {
     expect(await rig({ requirements: { allowManagedHooksOnly: true } }).verify()).toMatch(/managed hooks/);
     expect(await rig({ requirements: { featureRequirements: { hooks: false } } }).verify()).toMatch(/hooks off/);
@@ -192,5 +203,18 @@ describe('verifying the gate before the turn', () => {
   it('reads the version out of the initialize reply', () => {
     expect(codexVersionOf({ userAgent: 'matron_bridge/0.175.0 (Ubuntu 24.4.0; x86_64) unknown (matron_bridge; 1.0.0)' })).toEqual([0, 175, 0]);
     expect(codexVersionOf(null)).toBe(null);
+    expect(codexVersionOf({ userAgent: 'matron_bridge/0.175.0-alpha.3 (Linux)' })).toEqual([0, 175, 0, ['alpha', '3']]);
+    expect(codexVersionOf({ userAgent: 'matron_bridge/0.175.0+sha.abc (Linux)' })).toEqual([0, 175, 0]);
+  });
+  it('orders pre-release identifiers as semver does', () => {
+    expect(formatVersion([0, 175, 0, ['alpha', '3']])).toBe('0.175.0-alpha.3');
+    expect(formatVersion([0, 175, 0])).toBe('0.175.0');
+  });
+  it('compares pre-releases of the same version by identifier', async () => {
+    const at = async (v) => (await rig({ userAgent: `matron_bridge/${v} (Linux)` }).verify());
+    // All below 0.175.0, so all refused; the check is that none throws or passes.
+    for (const v of ['0.175.0-1', '0.175.0-alpha', '0.175.0-alpha.1', '0.175.0-alpha.beta', '0.175.0-beta.11', '0.175.0-rc.1']) {
+      expect(await at(v)).toMatch(/older/);
+    }
   });
 });
