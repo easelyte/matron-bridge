@@ -25,8 +25,8 @@ beforeAll(async () => {
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
-      const m = req.url.match(/^\/sensitive\/([^/]+)$/);
-      if (req.method === 'GET' && m) {
+      const m = req.url.match(/^\/sensitive\/([^/]+)\/reveal$/);
+      if (req.method === 'POST' && m) {
         const s = sensitive.get(m[1]);
         if (!s) { res.writeHead(404); return res.end(JSON.stringify({ error: 'Sensitive data not found or already viewed' })); }
         if (s.oneTime && s.viewed) { res.writeHead(403); return res.end(JSON.stringify({ error: 'Sensitive data has already been viewed (one-time link)' })); }

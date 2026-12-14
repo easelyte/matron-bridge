@@ -635,11 +635,51 @@ app.get('/sensitive', downloadLimiter, (req, res) => {
   if (!token) return refuse(res, 400, 'Missing token');
 
   const data = verifyToken(token);
-  if (!data) return refuse(res, 403, 'Invalid or expired token');
-  if (!data.sensitiveId || !data.label) return refuse(res, 400, 'Invalid sensitive data token');
+  const json = wantsJson(req);
+  if (!data) return json ? secretJsonError(res, 403, 'expired', 'This link has expired or is not valid') : refuse(res, 403, 'Invalid or expired token');
+  if (!data.sensitiveId || !data.label) return json ? secretJsonError(res, 400, 'invalid_token', 'Invalid sensitive data token') : refuse(res, 400, 'Invalid sensitive data token');
 
+  // The Matron apps read a Face ID share's details as JSON, then post a
+  // signed View tap to /sensitive/reveal. Nothing secret is in this answer:
+  // whoever can read it already holds the link.
+  if (json) {
+    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+    return res.json({
+      token,
+      label: data.label,
+      approval_required: data.ap === true,
+      one_time: data.ot !== false,
+      expires_at: Number.isFinite(data.exp) ? data.exp * 1000 : null,
+    });
+  }
+  if (data.ap === true) return res.type('html').send(renderAppOnlyPage(data.label));
   res.type('html').send(renderSensitiveShell(data.label, token, 'view', data.ot !== false));
 });
+
+// A Face ID share in a browser: there is nothing to press here.
+function renderAppOnlyPage(label) {
+  return `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Open in the Matron app</title>
+  <style>
+    body { margin: 0; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+    .box { max-width: 420px; padding: 24px; }
+    h2 { margin-top: 0; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>🔐 ${escapeHtml(label)}</h2>
+    <p>This secret opens only in the Matron app, with Face ID or Touch ID.</p>
+    <p>Open its <strong>View secret</strong> card in the tracker on your iPhone or Mac.</p>
+  </div>
+</body>
+</html>`;
+}
 
 // Direct-download variant: same shell, but the click saves straight to a file
 // instead of rendering the content. Requires dl:true in the token (same
@@ -654,6 +694,7 @@ app.get('/sensitive-download', downloadLimiter, (req, res) => {
     return refuse(res, 403, 'Invalid or expired token');
   }
 
+  if (data.ap === true) return res.type('html').send(renderAppOnlyPage(data.label));
   res.type('html').send(renderSensitiveShell(data.label, token, 'download', data.ot !== false));
 });
 
@@ -682,24 +723,29 @@ app.post('/sensitive/reveal', revealLimiter, async (req, res) => {
 
   const data = verifyToken(token);
   if (!data || !data.sensitiveId) {
-    return res.status(403).json({ error: 'Invalid or expired token' });
+    return res.status(403).json({ error: 'Invalid or expired token', code: 'expired' });
   }
 
+  // One way to the bridge for every share. The bridge decides whether this
+  // share needs a signed View tap from the Matron app (a Face ID share) and
+  // checks it; the viewer passes `approval` on and decides nothing.
+  const { approval } = req.body || {};
   try {
-    const resp = await fetch(`http://127.0.0.1:${BRIDGE_API_PORT}/sensitive/${data.sensitiveId}`, { headers: bridgeAuth() });
-
+    const resp = await fetch(`http://127.0.0.1:${BRIDGE_API_PORT}/sensitive/${encodeURIComponent(String(data.sensitiveId))}/reveal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...bridgeAuth() },
+      body: JSON.stringify({ approval: approval ?? null }),
+    });
+    const body = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      const err = await resp.json().catch(() => ({}));
-      return res.status(resp.status).json({ error: err.error || 'Unknown error' });
+      return res.status(resp.status).json({ error: typeof body.error === 'string' ? body.error : 'Unknown error', ...(typeof body.code === 'string' ? { code: body.code } : {}) });
     }
-
-    const { label, content, filename } = await resp.json();
     // sensitiveFilename output is [A-Za-z0-9._-] only — safe for the client
     // to hand to the browser's download attribute.
-    res.json({ label, content, filename: sensitiveFilename(label, filename) });
+    res.json({ label: body.label, content: body.content, filename: sensitiveFilename(body.label, body.filename) });
   } catch (err) {
-    console.error('Sensitive data fetch error:', err);
-    res.status(500).json({ error: 'Failed to reach bridge API' });
+    console.error('Sensitive data fetch error:', err?.message ?? err);
+    res.status(502).json({ error: 'Failed to reach bridge API', code: 'unreachable' });
   }
 });
 

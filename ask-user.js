@@ -182,7 +182,7 @@ server.tool(
 
 server.tool(
   'share_sensitive_data',
-  'CRITICAL: Use this to share ANY sensitive data (API keys, tokens, passwords, credentials) with the user via a secure viewer link instead of posting in chat. Returns a one-time secure URL. The data is NOT logged in conversation history.',
+  'CRITICAL: Use this to share ANY sensitive data (API keys, tokens, passwords, credentials) with the user via a secure viewer link instead of posting in chat. Returns a one-time secure URL, or, when the user has an approval key, files a View card they open with Face ID in the Matron app. The data is NOT logged in conversation history.',
   {
     label: z.string().describe('Short description of the sensitive data, e.g. "Gemini API Key" or "Database Password"'),
     content: z.string().describe('The sensitive data to share securely'),
@@ -207,11 +207,19 @@ server.tool(
         return { content: [{ type: 'text', text: `Error creating secure link: ${err}` }] };
       }
 
-      const { url, expiresAt, notified } = await postRes.json();
+      const { url, expiresAt, notified, face_id: faceId, item_num: itemNum } = await postRes.json();
       const usage = one_time !== false
         ? 'can only be viewed once'
         : 'can be used repeatedly until it expires';
       const notice = notified ? `\nNotification posted in ${notified} — verify that is the current chat.` : '';
+      if (faceId) {
+        return {
+          content: [{
+            type: 'text',
+            text: `Shared "${label}" for viewing with Face ID: the user opens it from its View card in the tracker${itemNum ? ` (#${itemNum})` : ''}, in the Matron app. There is no link to pass on; a browser cannot open it. It expires at ${new Date(expiresAt).toISOString()} and ${usage}.${notice}`,
+          }],
+        };
+      }
       return {
         content: [{
           type: 'text',
