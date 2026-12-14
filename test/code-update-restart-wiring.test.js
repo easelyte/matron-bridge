@@ -101,7 +101,7 @@ describe('code-update self-restart wiring', () => {
     expect(boot).toMatch(/rec\.foreignPerson\s*\?\s*`⚠️ The bridge restarted during a turn \$\{peerField\(rec\.foreignPerson, PEER_NAME_MAX\)\} started/);
     expect(boot).toMatch(/setTimeout\(\(\) => \{[\s\S]*?carryOnConvo\(rec\.convoId, null, null, CODE_UPDATE_AUTO_CARRY_ON_TEXT, notice\)[\s\S]*?\}, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS\)/);
     // The resume notice says why, instead of the default "session was idle" copy.
-    expect(boot).toMatch(/const notice = `🔄 The bridge restarted itself onto new code[^`]*carry on automatically\.`;/);
+    expect(boot).toMatch(/const notice = (?:plain\('restartAutoResume'\) \?\? )?`🔄 The bridge restarted itself onto new code[^`]*carry on automatically\.`;/);
     // The card loop skips what carries on by itself.
     expect(boot).toMatch(/for \(const rec of stale\) \{\n\s*if \(autoSet\.has\(rec\)\) continue;/);
     expect(index).toMatch(/const CODE_UPDATE_AUTO_CARRY_ON = codeUpdateAutoCarryOnEnabled\(process\.env\.MATRON_CODE_UPDATE_AUTO_CARRY_ON\)/);
