@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { VIDEO_INPUT_OPTIONS, VIDEO_PROBE_OPTIONS } from '../lib/ffmpeg-input.js';
 import { classifyVideo, frameFilename, parseShowinfoTimes, extractVideoFrames, videoFramesMessage } from '../lib/video-frames.js';
 
 // ffprobe -print_format json shapes trimmed to what the classifier reads.
@@ -262,6 +263,28 @@ describe('extractVideoFrames', () => {
     expect(result.strategy).toBe('uniform');
     // 100s at 1 frame per 5s = timestamps 0,5,10... for the produced frames.
     expect(result.frames[1].seconds).toBe(5);
+  });
+
+  it('every ffmpeg and ffprobe run carries the input allowlist', async () => {
+    const fakeFs = makeFakeFs({ producedFrames: Array.from({ length: 30 }, (_, i) => `out-${String(i + 1).padStart(3, '0')}.jpg`) });
+    const runs = [];
+    const exec = async (cmd, args) => {
+      runs.push([cmd, args]);
+      if (cmd === 'ffprobe') return { stdout: probeJson({ duration: '100' }), stderr: '' };
+      return { stdout: '', stderr: showinfoStderr(Array.from({ length: 30 }, (_, i) => i * 0.7)) };
+    };
+    await extractVideoFrames(Buffer.from('vid'), 'video/mp4', { outDir: '/frames/dest', exec, fs: fakeFs.impl });
+
+    const ffmpegRuns = runs.filter(([cmd]) => cmd === 'ffmpeg');
+    expect(ffmpegRuns.length).toBeGreaterThanOrEqual(2);
+    for (const [, args] of ffmpegRuns) {
+      const i = args.indexOf('-i');
+      expect(args.slice(i - VIDEO_INPUT_OPTIONS.length, i)).toEqual([...VIDEO_INPUT_OPTIONS]);
+    }
+    const [, probeArgs] = runs.find(([cmd]) => cmd === 'ffprobe');
+    const at = probeArgs.indexOf('-format_whitelist');
+    expect(probeArgs.slice(at, at + VIDEO_PROBE_OPTIONS.length)).toEqual([...VIDEO_PROBE_OPTIONS]);
+    expect(at).toBeLessThan(probeArgs.length - 1);
   });
 
   it('uniform fallback does not inherit stale frames from the scene pass', async () => {

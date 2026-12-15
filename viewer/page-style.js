@@ -23,15 +23,16 @@ const escapeText = (s) => String(s)
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 // A small card for a refused or expired link. `title` and `message` are
-// escaped here, so callers pass plain text.
-export function renderMessagePage(title, message) {
+// escaped here, so callers pass plain text. `nonce` is the response's CSP
+// nonce for the inline style (the viewer sends a deny-all policy otherwise).
+export function renderMessagePage(title, message, nonce = null) {
   return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeText(title)}</title>
-  <style>${PAGE_CSS}
+  <style${nonce ? ` nonce="${escapeText(nonce)}"` : ''}>${PAGE_CSS}
     .card { max-width: 420px; margin: 16px; padding: 28px; box-sizing: border-box; }
     h2 { margin: 0 0 8px; font-size: 18px; }
     p { margin: 0; color: var(--text-2); font-size: 14px; overflow-wrap: anywhere; }

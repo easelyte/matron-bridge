@@ -5,6 +5,7 @@ import {
   parsePermTap,
   permissionSpawnArgs,
   resolveBypassMode,
+  trustedPersistedBypass,
   isRootOutsideSandbox,
   guardRootBypass,
   guardSpawnBypass,
@@ -198,9 +199,18 @@ describe('resolveBypassMode', () => {
     expect(resolveBypassMode(true, false, false)).toBe(true);
   });
 
-  it('the persisted value wins over the box default', () => {
+  it('a persisted --auto wins over a bypass box default', () => {
     expect(resolveBypassMode(undefined, false, true)).toBe(false);
-    expect(resolveBypassMode(undefined, true, false)).toBe(true);
+    expect(resolveBypassMode(undefined, true, true)).toBe(true);
+  });
+
+  it('a persisted bypass cannot raise a session above an auto box default', () => {
+    // The sessions file is writable by the sessions themselves: read back, it
+    // may only lower permissions.
+    expect(resolveBypassMode(undefined, true, false)).toBe(false);
+    expect(resolveBypassMode(null, true, false)).toBe(false);
+    // An explicit flag in the room still turns bypass on.
+    expect(resolveBypassMode(true, true, false)).toBe(true);
   });
 
   it('MATRON_PERMISSION_MODE=auto flips the fallback', () => {
@@ -209,6 +219,24 @@ describe('resolveBypassMode', () => {
 
   it('a pre-feature session (no persisted bypassMode) lands on the box default, never coerced to auto', () => {
     expect(resolveBypassMode(null, undefined, true)).toBe(true);
+  });
+});
+
+describe('trustedPersistedBypass', () => {
+  it('keeps a persisted --auto on any box', () => {
+    expect(trustedPersistedBypass(false, true)).toEqual({ bypass: false, raised: false });
+    expect(trustedPersistedBypass(false, false)).toEqual({ bypass: false, raised: false });
+  });
+
+  it('keeps a persisted bypass only where the box default is bypass', () => {
+    expect(trustedPersistedBypass(true, true)).toEqual({ bypass: true, raised: false });
+    expect(trustedPersistedBypass(true, false)).toEqual({ bypass: undefined, raised: true });
+  });
+
+  it('treats anything but a boolean as nothing persisted', () => {
+    for (const v of [undefined, null, 'true', 1, {}]) {
+      expect(trustedPersistedBypass(v, false)).toEqual({ bypass: undefined, raised: false });
+    }
   });
 });
 

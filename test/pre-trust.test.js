@@ -22,6 +22,23 @@ describe('ensureWorkspaceTrusted', () => {
     expect(c.projects['/foo/bar'].hasCompletedProjectOnboarding).toBe(true);
   });
 
+  it('creates a new .claude.json 0600', ({ skip }) => {
+    if (process.platform === 'win32') skip();
+    ensureWorkspaceTrusted('/foo/bar', claudeJsonPath);
+    expect(fs.statSync(claudeJsonPath).mode & 0o777).toBe(0o600);
+  });
+
+  it('keeps the mode an existing .claude.json already has', ({ skip }) => {
+    if (process.platform === 'win32') skip();
+    for (const mode of [0o644, 0o600, 0o640]) {
+      fs.writeFileSync(claudeJsonPath, '{}');
+      fs.chmodSync(claudeJsonPath, mode);
+      ensureWorkspaceTrusted(`/foo/${mode}`, claudeJsonPath);
+      expect(JSON.parse(fs.readFileSync(claudeJsonPath, 'utf8')).projects[`/foo/${mode}`]).toBeTruthy();
+      expect(fs.statSync(claudeJsonPath).mode & 0o777).toBe(mode);
+    }
+  });
+
   it('also primes global onboarding so the theme picker does not block on first run', () => {
     ensureWorkspaceTrusted('/foo/bar', claudeJsonPath);
     const c = JSON.parse(fs.readFileSync(claudeJsonPath, 'utf8'));

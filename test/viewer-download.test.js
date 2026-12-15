@@ -6,7 +6,8 @@ import path from 'node:path';
 let server, port, tmpDir;
 beforeAll(async () => {
   process.env.HMAC_SECRET = 'test-secret';
-  process.env.DOWNLOAD_RATE_LIMIT = '10';
+  process.env.DOWNLOAD_RATE_LIMIT = '3';
+  process.env.FILE_READ_RATE_LIMIT = '10';
   const { startServer } = await import('../viewer/server.js');
   server = startServer(0);
   await new Promise(r => server.on('listening', r));
@@ -92,8 +93,25 @@ describe('GET /download', () => {
     expect(cd).not.toContain('\r');
   });
 
-  // Last in the file: exhausts the shared per-IP budget for this window.
-  it('429s after the per-window request limit', async () => {
+  it('caps failed token checks without ever refusing a valid token', async () => {
+    const { generateDownloadUrl } = await import('../lib/viewer-tokens.js');
+    const filePath = path.join(tmpDir, 'owner.zip');
+    writeFileSync(filePath, Buffer.alloc(8, 4));
+    const url = generateDownloadUrl(`http://127.0.0.1:${port}`, filePath, undefined, 60);
+    const bad = `http://127.0.0.1:${port}/download?token=forged.token`;
+
+    // DOWNLOAD_RATE_LIMIT=3, and the /view token pasted onto /download
+    // above already spent one: a token minted for another route is a failed
+    // check, not a read.
+    const guesses = [];
+    for (let i = 0; i < 3; i++) guesses.push((await fetch(bad)).status);
+    expect(guesses).toEqual([403, 403, 429]);
+    // The guesser spent the failure budget; the owner's link still works.
+    expect((await fetch(url)).status).toBe(200);
+  });
+
+  // Last in the file: exhausts the valid-token read budget for this window.
+  it('caps reads with a valid token on a budget of their own', async () => {
     const { generateDownloadUrl } = await import('../lib/viewer-tokens.js');
     const filePath = path.join(tmpDir, 'limited.zip');
     writeFileSync(filePath, Buffer.alloc(8, 3));

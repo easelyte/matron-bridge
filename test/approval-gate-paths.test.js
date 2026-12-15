@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { mkdtempSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createApprovalGate } from '../lib/approval-gate.js';
-import { createApprovalPaths, subjectValue } from '../lib/approval-paths.js';
+import { createApprovalPaths, subjectValue, startParamsCanonical, startParamsSha256 } from '../lib/approval-paths.js';
 import { createRpcRequestHandler } from '../lib/journal-rpc.js';
 import { createAgentInvites } from '../lib/agent-invites.js';
 import { createTransferReceiver } from '../lib/transfer-receiver.js';
@@ -175,6 +175,125 @@ gatedDescribe('start on a gated box', () => {
     const { handler, responses } = rpc(gated({ identity: null }));
     handler(spawnReq({ approval: sign({ type: 'consent', subject: spawnSubject() }) }));
     refused(responses, 'identity_unknown');
+  });
+});
+
+describe('start params hash', () => {
+  it('is the sorted JSON of exactly the start extras the request carries', () => {
+    const params = { workdir: '/w', prompt: 'p', model: 'opus', agent: 'claude', room_id: 'r1', browser: true, mission_num: 7, effort: '', spawn_id: 's', approval: {} };
+    expect(startParamsCanonical(params)).toBe('{"agent":"claude","browser":true,"mission_num":7,"model":"opus","room_id":"r1"}');
+    expect(startParamsCanonical({ model: null })).toBe('{}');
+    expect(startParamsSha256({ room_id: 'r1', model: 'opus' })).toBe(sha256Hex('{"model":"opus","room_id":"r1"}'));
+  });
+});
+
+gatedDescribe('start extras the approval does not cover', () => {
+  const linked = { bindSpawnRoom: vi.fn(), unbindSpawnRoom: vi.fn() };
+
+  it('a room or a non-default agent is refused before the statement is spent', () => {
+    const paths = gated();
+    const approval = sign({ type: 'consent', subject: spawnSubject() });
+    for (const params of [{ room_id: 'room-1' }, { agent: 'codex' }]) {
+      const { handler, responses, startSession } = rpc(paths, { ...linked, codexAvailable: () => true });
+      handler(spawnReq({ approval, ...params }));
+      refused(responses, 'unsigned_params');
+      expect(startSession).not.toHaveBeenCalled();
+    }
+    // Not spent: the same statement still starts the plain spawn it signed.
+    const { handler, responses } = rpc(paths);
+    handler(spawnReq({ approval }));
+    expect(responses[0].ok).toBe(true);
+  });
+
+  it('an agent equal to the box default changes nothing and passes', () => {
+    const { handler, responses, startSession } = rpc(gated());
+    handler(clientReq({ agent: 'claude', approval: sign({ type: 'account', subject: startSubject() }) }));
+    expect(responses[0].ok).toBe(true);
+    expect(startSession.mock.calls[0][0].agent).toBe('claude');
+  });
+
+  it('model, effort, browser and mission are dropped, and the box defaults start', async () => {
+    const warn = vi.fn();
+    const joinMission = vi.fn(async () => ({ status: 200 }));
+    const injectTurn = vi.fn(() => true);
+    const { handler, responses, startSession } = rpc(gated(), { joinMission, injectTurn, log: { ...silent, warn } });
+    handler(spawnReq({ model: 'opus', effort: 'high', browser: true, mission_num: 12, approval: sign({ type: 'consent', subject: spawnSubject() }) }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(responses[0].ok).toBe(true);
+    const args = startSession.mock.calls[0][0];
+    expect(args.model).toBeUndefined();
+    expect(args.effort).toBeUndefined();
+    expect(args.mcpExtras).toEqual([]);
+    expect(joinMission).not.toHaveBeenCalled();
+    expect(injectTurn.mock.calls[0][1]).not.toMatch(/mission #12/);
+    expect(warn.mock.calls.map((c) => c[0]).join('\n')).toMatch(/does not cover model, effort, browser, mission_num/);
+  });
+
+  it('a dropped model gets the same model fallback as a start that named none', async () => {
+    for (const startModelFallback of [() => ({ model: 'opus', reason: 'fable limit' }), async () => ({ model: 'opus', reason: 'fable limit' })]) {
+      const fallback = vi.fn(startModelFallback);
+      const { handler, responses, startSession } = rpc(gated(), { startModelFallback: fallback });
+      handler(spawnReq({ model: 'sonnet', approval: sign({ type: 'consent', subject: spawnSubject() }) }));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(fallback).toHaveBeenCalledTimes(1);
+      expect(responses[0]).toMatchObject({ ok: true, result: { model: 'opus', model_reason: 'fable limit' } });
+      expect(startSession.mock.calls[0][0].model).toBe('opus');
+    }
+  });
+
+  it('a covered model is a pick, so the fallback is not asked', () => {
+    const fallback = vi.fn(() => ({ model: 'opus', reason: 'fable limit' }));
+    const { handler, responses, startSession } = rpc(gated(), { startModelFallback: fallback });
+    const approval = sign({ type: 'consent', subject: spawnSubject({ params_sha256: startParamsSha256({ model: 'sonnet' }) }) });
+    handler(spawnReq({ model: 'sonnet', approval }));
+    expect(fallback).not.toHaveBeenCalled();
+    expect(responses[0].ok).toBe(true);
+    expect(startSession.mock.calls[0][0].model).not.toBe('opus');
+  });
+
+  it('working out the drops spends nothing: a refused start leaves the statement usable', () => {
+    const paths = gated();
+    const approval = sign({ type: 'consent', subject: spawnSubject() });
+    expect(paths.startDrops(spawnReq({ model: 'sonnet', room_id: 'r', approval }), { unsigned: ['model', 'room_id', 'effort'] })).toEqual(['model', 'effort']);
+    expect(paths.startDrops(spawnReq({ approval: sign({ type: 'consent', subject: spawnSubject({ params_sha256: 'x' }) }) }), { unsigned: ['model'] })).toEqual([]);
+    expect(ungated().startDrops(spawnReq({ model: 'sonnet' }), { unsigned: ['model'] })).toEqual([]);
+    const { handler, responses } = rpc(paths);
+    handler(spawnReq({ approval }));
+    expect(responses[0].ok).toBe(true);
+  });
+
+  it('a statement whose subject carries params_sha256 covers them, and they all apply', async () => {
+    const joinMission = vi.fn(async () => ({ status: 200 }));
+    const { handler, responses, startSession } = rpc(gated(), { ...linked, joinMission, codexAvailable: () => true });
+    const extras = { agent: 'claude', room_id: 'room-1', model: 'opus', effort: 'high', browser: true, mission_num: 12 };
+    const approval = sign({ type: 'consent', subject: spawnSubject({ params_sha256: startParamsSha256(extras) }) });
+    handler(spawnReq({ ...extras, approval }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(responses[0].ok).toBe(true);
+    const args = startSession.mock.calls[0][0];
+    expect(args.model).toBeTruthy();
+    expect(args.effort).toBe('high');
+    expect(args.mcpExtras).toEqual(['browser']);
+    expect(joinMission).toHaveBeenCalledTimes(1);
+  });
+
+  it('a params_sha256 over other params is a mismatch, and nothing starts', () => {
+    for (const changed of [{ room_id: 'room-2' }, { model: 'sonnet' }, { mission_num: 13 }, { browser: undefined }]) {
+      const extras = { room_id: 'room-1', model: 'opus', mission_num: 12, browser: true };
+      const approval = sign({ type: 'consent', subject: spawnSubject({ params_sha256: startParamsSha256(extras) }) });
+      const { handler, responses, startSession } = rpc(gated(), { ...linked, joinMission: async () => ({ status: 200 }) });
+      handler(spawnReq({ ...extras, ...changed, approval }));
+      refused(responses, 'mismatch');
+      expect(startSession).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a client start is covered the same way', () => {
+    const extras = { agent: 'claude', model: 'opus' };
+    const { handler, responses, startSession } = rpc(gated());
+    handler(clientReq({ ...extras, approval: sign({ type: 'account', subject: startSubject({ params_sha256: startParamsSha256(extras) }) }) }));
+    expect(responses[0].ok).toBe(true);
+    expect(startSession.mock.calls[0][0].model).toBeTruthy();
   });
 });
 

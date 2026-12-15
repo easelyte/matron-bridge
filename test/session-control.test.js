@@ -98,6 +98,19 @@ describe('planSessionControl', () => {
     // a Codex session gets any one-token model id
     expect(planSessionControl({ params: P('set_model', { model: 'gpt-5-codex' }), session: idle({ agent: 'codex' }) })).toEqual({ kind: 'apply', steps: [{ op: 'set_model', model: 'gpt-5-codex' }] });
   });
+  it('set_model: a Codex model id must have the id shape, so it can never be read as a CLI flag', () => {
+    const canSwitch = () => ({ ok: true });
+    for (const model of ['--config=x', '-c', '-m', ':x', '.hidden', 'a/b', 'x'.repeat(65)]) {
+      expect(planSessionControl({ params: P('set_model', { model }), session: idle({ agent: 'codex' }) }))
+        .toMatchObject({ kind: 'error', code: 'bad_model' });
+      expect(planSessionControl({ params: P('set_model', { agent: 'codex', model }), session: idle(), canSwitch }))
+        .toMatchObject({ kind: 'error', code: 'bad_model' });
+    }
+    for (const model of ['gpt-5-codex', 'o4-mini', 'gpt-5.1-codex:latest', 'default']) {
+      expect(planSessionControl({ params: P('set_model', { model }), session: idle({ agent: 'codex' }) }))
+        .toEqual({ kind: 'apply', steps: [{ op: 'set_model', model }] });
+    }
+  });
   it('refuses a missing or ended session', () => {
     expect(planSessionControl({ params: P('compact'), session: null })).toMatchObject({ kind: 'error', code: 'not_found' });
     expect(planSessionControl({ params: P('compact'), session: { alive: false } })).toMatchObject({ kind: 'error', code: 'gone' });

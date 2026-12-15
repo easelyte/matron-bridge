@@ -8,9 +8,11 @@ import path from 'node:path';
 // Rate limits on short links, at the boundary. The counters live for the
 // whole viewer process, so the steps below run in order and each one counts
 // on the requests the earlier ones made:
-//   SHORT_LINK_RATE_LIMIT=4 — every GET /l/<code>, resolved or not
-//   PAGE_RATE_LIMIT=2       — shared by /page?token= and /l/<page code>
-//   the reveal POST keeps its own budget, untouched by either.
+//   SHORT_LINK_RATE_LIMIT=2 — failed GET /l/<code> lookups only
+//   PAGE_RATE_LIMIT=2       — failed page-token checks, shared by
+//                             /page?token= and /l/<page code>
+//   FILE_READ_RATE_LIMIT=3  — page opens with a valid token
+//   the reveal POST keeps its own budget, untouched by any of them.
 
 const SECRET = 'test-secret';
 let server, base, apiServer, tmpDir, writer;
@@ -31,7 +33,8 @@ beforeAll(async () => {
   process.env.HMAC_SECRET = SECRET;
   process.env.MATRON_BRIDGE_API_PORT = String(apiServer.address().port);
   process.env.MATRON_SHORT_LINKS_FILE = storeFile;
-  process.env.SHORT_LINK_RATE_LIMIT = '4';
+  process.env.SHORT_LINK_RATE_LIMIT = '2';
+  process.env.FILE_READ_RATE_LIMIT = '3';
   process.env.PAGE_RATE_LIMIT = '2';
   process.env.REVEAL_RATE_LIMIT = '5';
   const { startServer } = await import('../viewer/server.js');
@@ -51,7 +54,7 @@ afterAll(() => {
 describe('short-link rate limits', () => {
   let sensitiveCode;
 
-  it('a page code spends the page budget the long link spends', async () => {
+  it('a page code spends the page read budget the long link spends, and never the lookup budget', async () => {
     const filePath = path.join(tmpDir, 'p.html');
     writeFileSync(filePath, '<p>x</p>');
     const { generatePageUrl } = await import('../lib/viewer-tokens.js');
@@ -60,19 +63,29 @@ describe('short-link rate limits', () => {
     const short = shortenViewerUrl(writer, long);
     sensitiveCode = writer.add({ route: 'sensitive', token: signed({ sensitiveId: 's1', label: 'k' }), exp: Math.floor(Date.now() / 1000) + 300 });
 
-    expect((await fetch(long)).status).toBe(200); // page 1
-    expect((await fetch(short)).status).toBe(200); // page 2, lookup 1
-    expect((await fetch(short)).status).toBe(429); // page budget spent, lookup 2
-    expect((await fetch(long)).status).toBe(429);
+    expect((await fetch(long)).status).toBe(200); // read 1
+    expect((await fetch(short)).status).toBe(200); // read 2; the lookup resolved, so it is not counted
+    expect((await fetch(short)).status).toBe(200); // read 3
+    expect((await fetch(long)).status).toBe(429); // read budget spent
   });
 
-  it('every lookup spends the lookup budget, found or not: request 4 passes, request 5 is refused', async () => {
-    expect((await fetch(`${base}/l/AAAAAAAAAAAA`)).status).toBe(403); // lookup 3
-    expect((await fetch(`${base}/l/BBBBBBBBBBBB`)).status).toBe(403); // lookup 4
-    expect((await fetch(`${base}/l/${sensitiveCode}`)).status).toBe(429); // lookup 5
+  it('failed page-token checks spend the page failure budget, not the read one', async () => {
+    const bad = `${base}/page?token=forged.token`;
+    expect((await fetch(bad)).status).toBe(403);
+    expect((await fetch(bad)).status).toBe(403);
+    expect((await fetch(bad)).status).toBe(429);
   });
 
-  it('the reveal POST keeps its own budget, so a spent lookup budget cannot block it', async () => {
+  it('only failed lookups spend the lookup budget, so a guesser cannot block a real code', async () => {
+    expect((await fetch(`${base}/l/AAAAAAAAAAAA`)).status).toBe(403); // failure 1
+    expect((await fetch(`${base}/l/BBBBBBBBBBBB`)).status).toBe(403); // failure 2
+    expect((await fetch(`${base}/l/CCCCCCCCCCCC`)).status).toBe(429); // budget spent
+    // A code that resolves is never counted, so it still opens.
+    expect((await fetch(`${base}/l/${sensitiveCode}`)).status).toBe(200);
+    expect((await fetch(`${base}/l/${sensitiveCode}`)).status).toBe(200);
+  });
+
+  it('the reveal POST keeps its own budget, so spent lookup and page budgets cannot block it', async () => {
     const res = await fetch(`${base}/sensitive/reveal`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: signed({ sensitiveId: 's1', label: 'k' }) }),

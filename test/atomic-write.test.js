@@ -82,7 +82,7 @@ describe('atomicWriteFileSync', () => {
     // the file through its own descriptor before closing it (Node >= 21), so the
     // rename can only publish fully-persisted bytes. No reopen (which would add a
     // read-permission requirement a restrictive umask could deny).
-    expect(fs.writeFileSync).toHaveBeenCalledWith(tmp, 'new', { flush: true });
+    expect(fs.writeFileSync).toHaveBeenCalledWith(tmp, 'new', { flush: true, mode: 0o600, flag: 'wx' });
     // ...and the flushed write strictly precedes the rename.
     expect(order).toEqual([`write:${tmp}`, `rename:${tmp}->${FILE}`]);
     expect(fs.files[FILE]).toBe('new');
@@ -123,11 +123,59 @@ describe('atomicWriteFileSync mode', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('is unchanged when no mode is given', () => {
+  it('defaults to 0600: bridge state is for its own user only', ({ skip }) => {
+    if (process.platform === 'win32') skip();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-nomode-'));
     const target = path.join(dir, 'store.json');
     atomicWriteFileSync(target, 'hello');
     expect(fs.readFileSync(target, 'utf8')).toBe('hello');
+    expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('tightens an existing world-readable target to 0600 on its next save', ({ skip }) => {
+    if (process.platform === 'win32') skip();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-tighten-'));
+    const target = path.join(dir, 'store.json');
+    fs.writeFileSync(target, 'old', { mode: 0o644 });
+    fs.chmodSync(target, 0o644);
+    atomicWriteFileSync(target, 'new');
+    expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('keeps an explicit wider mode a caller asks for', ({ skip }) => {
+    if (process.platform === 'win32') skip();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-wide-'));
+    const target = path.join(dir, 'public.json');
+    atomicWriteFileSync(target, '{}', { mode: 0o644 });
+    expect(fs.statSync(target).mode & 0o777).toBe(0o644);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('never writes through a symlink planted at the temp name', ({ skip }) => {
+    if (process.platform === 'win32') skip();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-wx-'));
+    const target = path.join(dir, 'store.json');
+    const victim = path.join(dir, 'victim.txt');
+    fs.writeFileSync(victim, 'untouched');
+    fs.symlinkSync(victim, `${target}.${process.pid}.tmp`);
+    atomicWriteFileSync(target, 'new');
+    // The stale entry was removed and the temp created afresh: the symlink's
+    // target is untouched and the store holds the new bytes.
+    expect(fs.readFileSync(victim, 'utf8')).toBe('untouched');
+    expect(fs.readFileSync(target, 'utf8')).toBe('new');
+    expect(fs.lstatSync(target).isSymbolicLink()).toBe(false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a stale temp from a crashed run is replaced, not reused', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-stale-'));
+    const target = path.join(dir, 'store.json');
+    fs.writeFileSync(`${target}.${process.pid}.tmp`, 'stale leftovers that are longer');
+    atomicWriteFileSync(target, 'fresh');
+    expect(fs.readFileSync(target, 'utf8')).toBe('fresh');
+    expect(fs.readdirSync(dir)).toEqual(['store.json']);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });

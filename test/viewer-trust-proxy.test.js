@@ -56,6 +56,20 @@ describe('resolveTrustProxy', () => {
     expect(resolveTrustProxy({ MATRON_VIEWER_TRUST_PROXY: 'loopback, 10.0.0.0/8' })).toBe('loopback, 10.0.0.0/8');
   });
 
+  it('defaults to loopback when the viewer has a public https base URL, and an explicit off wins', async () => {
+    const { resolveTrustProxy } = await import('../viewer/server.js');
+    const pub = 'https://viewer.example.com';
+    expect(resolveTrustProxy({ VIEWER_BASE_URL: pub })).toBe('loopback');
+    expect(resolveTrustProxy({ VIEWER_PAGE_BASE_URL: pub })).toBe('loopback');
+    expect(resolveTrustProxy({ VIEWER_BASE_URL: pub, MATRON_VIEWER_TRUST_PROXY: '' })).toBe('loopback');
+    expect(resolveTrustProxy({ VIEWER_BASE_URL: pub, MATRON_VIEWER_TRUST_PROXY: 'off' })).toBe(false);
+    expect(resolveTrustProxy({ VIEWER_BASE_URL: pub, MATRON_VIEWER_TRUST_PROXY: '2' })).toBe(2);
+    for (const local of ['http://viewer.example.com', 'https://localhost:9803', 'https://app.localhost',
+      'https://127.0.0.1:9803', 'https://[::1]:9803', 'https://0.0.0.0', 'not a url', '']) {
+      expect(resolveTrustProxy({ VIEWER_BASE_URL: local })).toBe(false);
+    }
+  });
+
   it('refuses the trust-everything values, which would let a client forge its address', async () => {
     const { resolveTrustProxy } = await import('../viewer/server.js');
     for (const v of ['on', 'true', 'TRUE', 'yes']) {

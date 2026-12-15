@@ -1253,3 +1253,68 @@ describe('composeTalkOpeningTurn', () => {
     expect(text).not.toMatch(/^Injected line/m);
   });
 });
+
+describe('read-only box RPCs honour the account lock and the box lock', () => {
+  const METHODS = [
+    ['recent_folders', {}],
+    ['local_memories', {}],
+    ['local_memory_get', { path: '/home/alice/CLAUDE.md' }],
+  ];
+  const memories = {
+    index: vi.fn(() => ({ claude_md: [], projects: [] })),
+    get: vi.fn(() => ({ ok: true, result: { body: 'x' } })),
+  };
+  const make = (state) => harness({
+    accountLocked: () => state.account,
+    boxLock: { report: () => ({ on: state.box }), inLockdown: () => state.lockdown },
+    localMemories: memories,
+  });
+
+  it.each(METHODS)('%s is refused while the account is locked', (method, params) => {
+    const { handler, responses } = make({ account: true, box: false, lockdown: false });
+    handler(REQ(method, params));
+    expect(responses).toHaveLength(1);
+    expect(responses[0].ok).toBe(false);
+    expect(responses[0].error.code).toBe('account_locked');
+  });
+
+  it.each(METHODS)('%s is refused while the box is locked or in lockdown', (method, params) => {
+    for (const state of [{ account: false, box: true, lockdown: false }, { account: false, box: false, lockdown: true }]) {
+      const { handler, responses } = make(state);
+      handler(REQ(method, params));
+      expect(responses).toHaveLength(1);
+      expect(responses[0].ok).toBe(false);
+      expect(responses[0].error).toEqual({ code: 'box_locked', detail: 'this box is locked' });
+    }
+  });
+
+  it.each(METHODS)('%s is refused when the lock cannot answer (fails closed)', (method, params) => {
+    const { handler, responses } = harness({
+      accountLocked: () => false,
+      boxLock: { report: () => { throw new Error('boom'); }, inLockdown: () => false },
+      localMemories: memories,
+    });
+    handler(REQ(method, params));
+    expect(responses[0].error.code).toBe('box_locked');
+  });
+
+  it.each(METHODS)('%s answers when neither lock is engaged', (method, params) => {
+    const { handler, responses } = make({ account: false, box: false, lockdown: false });
+    handler(REQ(method, params));
+    expect(responses).toHaveLength(1);
+    expect(responses[0].ok).toBe(true);
+  });
+
+  it('nothing is read while locked', () => {
+    memories.index.mockClear();
+    memories.get.mockClear();
+    const listPersistedSessions = vi.fn(() => []);
+    const { handler } = harness({
+      accountLocked: () => true, localMemories: memories, listPersistedSessions,
+    });
+    for (const [m, p] of METHODS) handler(REQ(m, p));
+    expect(memories.index).not.toHaveBeenCalled();
+    expect(memories.get).not.toHaveBeenCalled();
+    expect(listPersistedSessions).not.toHaveBeenCalled();
+  });
+});

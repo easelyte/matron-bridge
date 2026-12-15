@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-// MATRON_VIEWER_TRUST_PROXY unset (the default): X-Forwarded-For is ignored,
+// MATRON_VIEWER_TRUST_PROXY unset and no public base URL (the default for a
+// viewer nothing publishes): X-Forwarded-For is ignored,
 // so a client cannot mint itself a fresh rate-limit budget by forging one.
 
 let server, base, tmpDir;
@@ -14,6 +15,8 @@ beforeAll(async () => {
   process.env.MATRON_SHORT_LINKS_FILE = path.join(tmpDir, 'short-links.json');
   process.env.SHORT_LINK_RATE_LIMIT = '2';
   delete process.env.MATRON_VIEWER_TRUST_PROXY;
+  delete process.env.VIEWER_BASE_URL;
+  delete process.env.VIEWER_PAGE_BASE_URL;
   const { startServer } = await import('../viewer/server.js');
   server = startServer(0);
   await new Promise((r) => server.on('listening', r));

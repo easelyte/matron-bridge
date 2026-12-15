@@ -192,6 +192,7 @@ describe('shareAgentMedia', () => {
 describe('denialToStatus', () => {
   it.each([
     ['sensitive', 403],
+    ['hardlink', 403],
     ['outside-scope', 403],
     ['too-large', 413],
     ['not-a-file', 404],
