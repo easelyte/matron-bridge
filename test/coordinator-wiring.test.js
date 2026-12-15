@@ -257,3 +257,17 @@ describe('role-not-known spawn warning (final review, Task 4 minor)', () => {
     expect(fn).toContain('coordinatorUnknownWarned.add(roomId);');
   });
 });
+
+describe('Codex Coordinator brief on resume (source inspection)', () => {
+  it('thread.started briefs a resumed, unbriefed thread and records the marker', () => {
+    const fn = body("case 'thread.started': {", "case 'item.started'");
+    expect(fn).toContain('codexCoordinatorBriefPlan(');
+    expect(fn).toContain('coordinatorBriefedThread');
+    expect(fn).toContain("coordinatorTurnText('assigned'");
+  });
+  it('the live assigned turn records the marker before it is delivered', () => {
+    const fn = body('async function journalOnCoordinator(', '\nasync function ');
+    expect(fn.indexOf('coordinatorBriefedThread')).toBeGreaterThan(-1);
+    expect(fn.indexOf('coordinatorBriefedThread')).toBeLessThan(fn.lastIndexOf('await deliverCoordinatorTurn('));
+  });
+});

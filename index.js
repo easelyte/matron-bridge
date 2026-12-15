@@ -120,7 +120,7 @@ import { createJournalIdentity } from './lib/journal-identity.js';
 import { trackerUrlBase, renderTrackerLinks } from './lib/tracker-links.js';
 import { createTrackerLinkChecker, withTrackerLinkCheck, LINK_CHECK_FIELDS } from './lib/tracker-link-check.js';
 import { createRepoNameLookup } from './lib/repo-name.js';
-import { createCoordinatorLookup, coordinatorNeedsAssigning, loadCoordinatorBlock, loadNoticesBlock, renderNoticesBlock, claudeCoordinatorArgs, codexCoordinatorOptions, explicitModelFlag, explicitModelFlagForResume, coordinatorTurnText, planCoordinatorTransition, decideCoordinatorEvent, withCoordinatorModel, recreateSpawnModel, renderMemoryBlock } from './lib/coordinator.js';
+import { createCoordinatorLookup, coordinatorNeedsAssigning, loadCoordinatorBlock, loadNoticesBlock, renderNoticesBlock, claudeCoordinatorArgs, codexCoordinatorOptions, codexCoordinatorBriefPlan, explicitModelFlag, explicitModelFlagForResume, coordinatorTurnText, planCoordinatorTransition, decideCoordinatorEvent, withCoordinatorModel, recreateSpawnModel, renderMemoryBlock } from './lib/coordinator.js';
 import { loadMatronMd, matronMdStatusLine } from './lib/matron-md.js';
 import { createWorktreeLedger } from './lib/worktree-ledger.js';
 import { createConsentStore } from './lib/worktree-setup.js';
@@ -4091,6 +4091,7 @@ function handleCodexEvent(session, event) {
   switch (event?.type) {
     case 'thread.started': {
       if (!event.thread_id) break;
+      const previousThreadId = session.claudeSessionId;
       const nativeIdChanged = session.claudeSessionId !== event.thread_id;
       const journalIdMissing = !session.journalConvoId;
       if (nativeIdChanged || journalIdMissing) {
@@ -4111,6 +4112,19 @@ function handleCodexEvent(session, event) {
         }
       }
       void refreshCodexTelemetry(session);
+      // A Codex thread keeps its start-time instructions, so a Coordinator
+      // resumed onto a thread that never got the brief is sent it as a turn.
+      const briefPlan = CODEX_APP_SERVER ? codexCoordinatorBriefPlan({
+        coordinator: session.coordinator, threadId: event.thread_id, previousThreadId,
+        briefedThreadId: getPersistedSession(session.roomId)?.coordinatorBriefedThread,
+      }) : 'none';
+      if (briefPlan !== 'none') {
+        persistSession(session.roomId, event.thread_id, session.workdir, session.originRoomId, { coordinatorBriefedThread: event.thread_id });
+        if (briefPlan === 'deliver') {
+          deliverCoordinatorTurn(session, coordinatorTurnText('assigned', trackerLinksNow(COORDINATOR_BLOCK), memoryBlockNow({ coordinator: true, workdir: session.workdir }), noticesBlockNow({ coordinator: true, coordinatorOnly: true })))
+            .catch((e) => console.warn(`[coordinator] brief delivery failed: ${e.message}`));
+        }
+      }
       break;
     }
 
@@ -10946,6 +10960,11 @@ async function journalOnCoordinator(convoId, { role }) {
     if (session.busy && !session._deferredCommandText) session._deferredCommandText = '!restart --force';
   }
   const target = sessions.get(roomId) || session;
+  // The assigned turn is the brief: record it so the respawn's resume of this
+  // Codex thread does not send it a second time.
+  if (role === 'assigned' && target?.agent === AGENT_CODEX && target.claudeSessionId) {
+    persistSession(roomId, target.claudeSessionId, target.workdir, target.originRoomId, { coordinatorBriefedThread: target.claudeSessionId });
+  }
   await deliverCoordinatorTurn(target, coordinatorTurnText(role, trackerLinksNow(COORDINATOR_BLOCK), memoryBlockNow({ coordinator: role === 'assigned', workdir: target?.workdir }), noticesBlockNow({ coordinator: role === 'assigned', coordinatorOnly: true })));
 }
 
