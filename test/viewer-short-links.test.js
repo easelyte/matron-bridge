@@ -116,16 +116,18 @@ describe('GET /l/<code> for a page', () => {
 });
 
 describe('codes that do not resolve', () => {
+  // Each refusal page carries a fresh CSP nonce; compare the pages without it.
+  const sameNonce = (html) => html.replace(/nonce="[^"]*"/g, 'nonce=""');
   it('unknown, malformed and expired codes all answer exactly like an expired token', async () => {
     const expiredLong = await fetch(`${base}/sensitive?token=${encodeURIComponent(signed({ sensitiveId: 'x', label: 'k', exp: 1 }))}`);
-    const expected = { status: expiredLong.status, body: await expiredLong.text() };
+    const expected = { status: expiredLong.status, body: sameNonce(await expiredLong.text()) };
     expect(expected.status).toBe(403);
 
     // An expired code: stored, but its exp is in the past.
     const expiredCode = writer.add({ route: 'sensitive', token: signed({ sensitiveId: 'x', label: 'k' }), exp: Math.floor(Date.now() / 1000) - 5 });
     for (const code of ['AAAAAAAAAAAA', 'short', expiredCode, 'AAAAAAAAAAAA%2e', '__proto__']) {
       const res = await fetch(`${base}/l/${code}`);
-      expect({ status: res.status, body: await res.text() }).toEqual(expected);
+      expect({ status: res.status, body: sameNonce(await res.text()) }).toEqual(expected);
     }
   });
 
