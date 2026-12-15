@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { mkdtempSync, writeFileSync, symlinkSync, rmSync, mkdirSync, renameSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, symlinkSync, rmSync, mkdirSync, renameSync, linkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -212,6 +212,27 @@ describe('validateAndOpen', () => {
 
   it('rejects a sensitive file', async () => {
     expect(await denied(path.join(dir, '.env'), { workdir: dir })).toBe('sensitive');
+  });
+
+  it('rejects a hard link whose other name is a sensitive file', async () => {
+    const secret = path.join(outside, '.credentials.json');
+    writeFileSync(secret, '{"token":"x"}\n');
+    const link = path.join(dir, 'innocent-hardlink.txt');
+    linkSync(secret, link);
+    expect(await denied(link, { workdir: dir })).toBe('hardlink');
+    // Pinned roots take the same path.
+    expect(await denied(link, { allowedRoots: await pinAllowedRoots([dir]) })).toBe('hardlink');
+  });
+
+  it('serves a file again once its second name is gone', async () => {
+    const a = path.join(dir, 'twice.txt');
+    const b = path.join(dir, 'twice-b.txt');
+    writeFileSync(a, 'one file\n');
+    linkSync(a, b);
+    expect(await denied(a, { workdir: dir })).toBe('hardlink');
+    rmSync(b);
+    const { content } = await validateAndOpen(a, { workdir: dir });
+    expect(content.toString()).toBe('one file\n');
   });
 
   it('rejects a file over maxBytes', async () => {

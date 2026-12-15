@@ -1,4 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
+import nodeFs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createItemAttachmentSaver, safeAttachmentFilename } from '../lib/item-attachments.js';
 
 function memFs(initial = {}) {
@@ -194,5 +197,38 @@ describe('createItemAttachmentSaver', () => {
     const noRef = { name: 'x.csv', mime: 'text/csv' };
     expect((await save({}, [noRef]))[0]).toBe(noRef);
     expect(deps.fetchMedia).not.toHaveBeenCalled();
+  });
+});
+
+describe('item attachment saver on a real file system', () => {
+  it('creates the file exclusively, never writing through something planted at the name', async ({ skip }) => {
+    if (process.platform === 'win32') skip();
+    const dir = nodeFs.mkdtempSync(path.join(os.tmpdir(), 'item-attach-wx-'));
+    try {
+      const victim = path.join(dir, 'victim.txt');
+      nodeFs.writeFileSync(victim, 'untouched');
+      // freePath sees no audit.csv, then a symlink lands there before the write.
+      const racingFs = {
+        ...nodeFs,
+        existsSync: (p) => {
+          const seen = nodeFs.existsSync(p);
+          if (!seen && p === path.join(dir, 'audit.csv')) nodeFs.symlinkSync(victim, p);
+          return seen;
+        },
+      };
+      const warn = vi.fn();
+      const save = createItemAttachmentSaver({
+        fetchMedia: async () => ({ buffer: Buffer.from('new bytes') }),
+        dirFor: () => dir,
+        fsImpl: racingFs,
+        log: { warn },
+      });
+      const [out] = await save({}, [csv]);
+      expect(out.path).toBeUndefined();
+      expect(nodeFs.readFileSync(victim, 'utf8')).toBe('untouched');
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/could not save/));
+    } finally {
+      nodeFs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

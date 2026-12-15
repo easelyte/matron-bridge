@@ -27,8 +27,11 @@ describe('Codex programmatic session', () => {
       '-c', 'approval_policy="never"',
       '-c', 'sandbox_mode="workspace-write"',
       '-c', 'project_doc_fallback_filenames=["CLAUDE.md"]',
-      '--model', 'gpt-test', '-',
+      '--model=gpt-test', '-',
     ]);
+    // One argument, so the value is never parsed as a separate token.
+    expect(buildCodexExecArgs({ model: 'gpt-test' }).filter((a) => a.startsWith('--model'))).toEqual(['--model=gpt-test']);
+    expect(buildCodexExecArgs({ model: 'gpt-test' })).not.toContain('--model');
     expect(buildCodexExecArgs({ threadId: 'thread-1' })).toEqual([
       'exec', 'resume', '--json', '--skip-git-repo-check',
       '-c', 'approval_policy="never"',

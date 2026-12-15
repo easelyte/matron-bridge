@@ -88,6 +88,48 @@ describe.skipIf(!FFMPEG)('extractVideoFrames — real ffmpeg', () => {
     expect(streams[0].height).toBe(360);
   });
 
+  // The input allowlist (lib/ffmpeg-input.js), with a real ffmpeg. Each case
+  // needs an encoder some builds lack, and skips without it.
+  function canEncode(encoder) {
+    try {
+      const out = execFileSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      return new RegExp(`^\\s\\S{6}\\s+${encoder}\\s`, 'm').test(out);
+    } catch {
+      return false;
+    }
+  }
+
+  function makeFile(name, args) {
+    const file = path.join(tmpDir, name);
+    execFileSync('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', ...args, file], { stdio: 'ignore', timeout: 60_000 });
+    return fs.readFileSync(file);
+  }
+
+  const picture = ['-f', 'lavfi', '-i', 'testsrc=size=160x120:duration=2:rate=10'];
+
+  it.skipIf(!canEncode('magicyuv'))('a video in a codec off the allowlist (MagicYUV) is refused before it is decoded', async () => {
+    const buf = makeFile('magicyuv.mov', [...picture, '-c:v', 'magicyuv', '-f', 'mov']);
+    await expect(extractVideoFrames(buf, 'video/quicktime', {
+      outDir: path.join(tmpDir, 'magicyuv-frames'),
+    })).rejects.toThrow(/not on whitelist|Error while opening decoder|Invalid argument/);
+  });
+
+  it.skipIf(!canEncode('mov_text') || !canEncode('libx264'))('a video with a subtitle track still gives frames (ffprobe may open it)', async () => {
+    const subs = path.join(tmpDir, 'subs.srt');
+    fs.writeFileSync(subs, '1\n00:00:00,000 --> 00:00:01,500\nhello\n');
+    const buf = makeFile('subtitled.mp4', [...picture, '-i', subs, '-map', '0:v', '-map', '1:s',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:s', 'mov_text', '-f', 'mp4']);
+    const result = await extractVideoFrames(buf, 'video/mp4', { outDir: path.join(tmpDir, 'subtitled-frames') });
+    expect(result.frames.length).toBeGreaterThan(0);
+  });
+
+  it.skipIf(!canEncode('dca') || !canEncode('libx264'))('a video with DTS sound still gives frames (ffprobe may open it, ffmpeg never decodes it)', async () => {
+    const buf = makeFile('dts.mkv', [...picture, '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=2',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'dca', '-strict', '-2', '-f', 'matroska']);
+    const result = await extractVideoFrames(buf, 'video/webm', { outDir: path.join(tmpDir, 'dts-frames') });
+    expect(result.frames.length).toBeGreaterThan(0);
+  });
+
   it('garbage bytes reject instead of hanging or returning empty frames', async () => {
     await expect(extractVideoFrames(Buffer.from('not a video at all'), 'video/mp4', {
       outDir: path.join(tmpDir, 'garbage-frames'),

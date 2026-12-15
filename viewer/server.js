@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import path from 'path';
@@ -6,7 +7,7 @@ import { formatSecretContextHtml, secretConversationUrl } from '../lib/secret-co
 import { viewerApiKey, VIEWER_KEY_HEADER_NAME } from '../lib/api-auth.js';
 import { validateAndOpen, FileLinkDenied, MAX_DOWNLOAD_BYTES, MAX_PAGE_BYTES, PAGE_HEADERS, isPageFile } from '../lib/file-link-guard.js';
 import { createShortLinkReader, shortLinksFile } from '../lib/short-links.js';
-import { PAGE_CSS, renderMessagePage } from './page-style.js';
+import { PAGE_CSS, renderMessagePage as renderSharedMessagePage } from './page-style.js';
 export { generateSignedUrl, verifyToken };
 
 // Port resolution with a legacy-name fallback: the Matrix→Matron rename left
@@ -23,21 +24,32 @@ export function resolveViewerPort(env = process.env, warn = console.warn) {
   return 9803;
 }
 
-// Express's `trust proxy`, from MATRON_VIEWER_TRUST_PROXY. Off by default: the
-// client address is then the socket's, and an X-Forwarded-For header cannot
-// change it. Behind a tunnel or reverse proxy that would make every visitor
-// the proxy's address and every rate limit one shared budget, so a proxied
-// deployment names the proxy it trusts: `loopback` for a tunnel daemon or
-// proxy on this host (cloudflared, nginx), a hop count, or a comma-separated
-// list of addresses or subnets. The rate limiters key on req.ip, which is
-// then the client address the trusted proxy forwarded. There is deliberately
-// no "trust everything" value: Express's `true` takes the left-most
-// X-Forwarded-For entry, which the client writes, so anyone could pick their
-// own address and step round the limits. `on`/`true`/`yes` therefore leave
-// trust proxy off and say so.
+// Express's `trust proxy`, from MATRON_VIEWER_TRUST_PROXY. Behind a tunnel or
+// reverse proxy every visitor arrives as the proxy's address, so the rate
+// limits would be one shared budget; a proxied deployment therefore names the
+// proxy it trusts: `loopback` for a tunnel daemon or proxy on this host
+// (cloudflared, nginx), a hop count, or a comma-separated list of addresses or
+// subnets. The rate limiters key on req.ip, which is then the client address
+// the trusted proxy forwarded. There is deliberately no "trust everything"
+// value: Express's `true` takes the left-most X-Forwarded-For entry, which the
+// client writes, so anyone could pick their own address and step round the
+// limits. `on`/`true`/`yes` therefore leave trust proxy off and say so.
+//
+// Unset, the default follows the viewer's own public URL. The viewer listens
+// on 127.0.0.1 only, so when VIEWER_BASE_URL (or VIEWER_PAGE_BASE_URL) is a
+// public https URL, whatever publishes it reaches the viewer over loopback:
+// a tunnel daemon or reverse proxy on this host. The default is then
+// `loopback`. Without such a URL nothing is published and trust proxy stays
+// off, so X-Forwarded-For is ignored. There is no other signal for "a tunnel
+// is configured": provisioning the tunnel is outside this repository. An
+// explicit `off` always wins. If the proxy in front does not set
+// X-Forwarded-For, a client could pick its own rate-limit key, which costs
+// little: the limits that guard token checks count only failed checks, and a
+// signed token cannot be guessed anyway.
 export function resolveTrustProxy(env = process.env, warn = console.warn) {
   const raw = String(env.MATRON_VIEWER_TRUST_PROXY ?? '').trim();
-  if (['', 'off', 'false', 'no', '0'].includes(raw.toLowerCase())) return false;
+  if (raw === '') return hasPublicBaseUrl(env) ? 'loopback' : false;
+  if (['off', 'false', 'no', '0'].includes(raw.toLowerCase())) return false;
   if (/^\d+$/.test(raw)) return Number(raw);
   if (['on', 'true', 'yes'].includes(raw.toLowerCase())) {
     warn(`[viewer] MATRON_VIEWER_TRUST_PROXY=${raw} would trust any client's X-Forwarded-For; ignoring it. Use loopback, a hop count or the proxy's addresses.`);
@@ -46,11 +58,33 @@ export function resolveTrustProxy(env = process.env, warn = console.warn) {
   return raw;
 }
 
+// An https URL on a host other than this machine's own names.
+function hasPublicBaseUrl(env) {
+  return [env.VIEWER_BASE_URL, env.VIEWER_PAGE_BASE_URL].some((value) => {
+    let url;
+    try { url = new URL(String(value ?? '').trim()); } catch { return false; }
+    if (url.protocol !== 'https:') return false;
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return !(host === 'localhost' || host.endsWith('.localhost') || host === '::1'
+      || host === '0.0.0.0' || /^127\./.test(host));
+  });
+}
+
 const PORT = resolveViewerPort();
 const SECRET = process.env.HMAC_SECRET;
 
 const app = express();
 app.set('trust proxy', resolveTrustProxy());
+const BASE_CSP = ["default-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"];
+app.use((req, res, next) => {
+  res.set({
+    'Content-Security-Policy': BASE_CSP.join('; '),
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+  });
+  next();
+});
+
 // App-wide urlencoded parsing keeps body-parser's 100 KB default — /sensitive
 // /reveal accepts urlencoded bodies too, and nothing about a secure-input form
 // should widen ITS ceiling. Only POST /secret gets the bigger parser, mounted
@@ -74,6 +108,40 @@ const isSecretPost = (req) => req.method === 'POST' && (routePath(req) === '/sec
 app.use((req, res, next) => (isSecretPost(req) ? next() : appFormParser(req, res, next)));
 app.use((req, res, next) => (isSecretPost(req) ? next() : appJsonParser(req, res, next)));
 
+// Rate limits. Behind a tunnel without a trusted proxy every request shares
+// one address, so a limiter that counted every request would let anyone spend
+// the budget with made-up tokens and lock the link's owner out. The limiters
+// that guard a token check therefore count only FAILED checks: a request
+// whose token verifies is skipped before it is counted, so it is never
+// refused however many guesses came before it. Routes that read files also
+// have a generous cap of their own on requests with a valid token, which
+// bounds the disk reads a token holder can trigger; guesses never count
+// toward it. In-memory store: one viewer process, and a restart resetting the
+// counters is harmless.
+function perMinute(limit, skip) {
+  return rateLimit({
+    windowMs: 60_000,
+    limit,
+    standardHeaders: false,
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: false },
+    skip,
+  });
+}
+const envLimit = (name, fallback) => parseInt(process.env[name] || fallback, 10);
+const signedQueryToken = (req) => verifyToken(req.query?.token) !== null;
+const signedBodyToken = (req) => verifyToken(req.body?.token) !== null;
+// A token that verifies AND was minted for this route: one minted for
+// another route counts as a failed check, never as a read.
+const queryTokenFor = (accepts) => (req) => {
+  const data = verifyToken(req.query?.token);
+  return data !== null && accepts(data);
+};
+// Counts only requests whose token fails `isValid`.
+const failedTokenLimiter = (limit, isValid) => perMinute(limit, isValid);
+// Counts only requests whose token passes `isValid`.
+const fileReadLimiter = (isValid) => perMinute(envLimit('FILE_READ_RATE_LIMIT', '300'), (req) => !isValid(req));
+
 // Escape a value for interpolation into HTML text or attribute context.
 function escapeHtml(value) {
   return String(value)
@@ -87,11 +155,53 @@ function escapeHtml(value) {
 // Browser-facing refusal for a missing, expired or unknown link: the same
 // status and wording as before, in the shared page look.
 function refuse(res, status, message) {
-  return res.status(status).type('html').send(renderMessagePage(status === 404 ? 'Not found' : 'Link unavailable', message));
+  return res.status(status).type('html').send(renderMessagePage(res, status === 404 ? 'Not found' : 'Link unavailable', message));
+}
+
+// Security headers. Every response gets a deny-all Content-Security-Policy,
+// nosniff and a framing ban by default (an error string sent by res.send is
+// text/html too). A page this server renders then replaces the policy with
+// one naming exactly what that page loads, via pageSecurity(), and gets a
+// fresh nonce for its own inline <style> and <script>. /page sets its own
+// headers (PAGE_HEADERS in lib/file-link-guard.js) over these. The defaults
+// themselves are set first thing, near the top of the file.
+
+// Sets the policy for one rendered page and returns the nonce its inline
+// <style> and <script> elements carry. `scripts` and `styles` are extra
+// sources (exact URLs); `connect` allows fetch() to this origin; `form`
+// allows a form to post to this origin.
+function pageSecurity(res, { scripts = null, styles = [], connect = false, form = false } = {}) {
+  const nonce = crypto.randomBytes(16).toString('base64');
+  const csp = [
+    "default-src 'none'",
+    ['style-src', `'nonce-${nonce}'`, ...styles].join(' '),
+    scripts && ['script-src', `'nonce-${nonce}'`, ...scripts].join(' '),
+    connect && "connect-src 'self'",
+    "base-uri 'none'",
+    `form-action ${form ? "'self'" : "'none'"}`,
+    "frame-ancestors 'none'",
+  ].filter(Boolean).join('; ');
+  res.set('Content-Security-Policy', csp);
+  return nonce;
+}
+
+// Pinned with Subresource Integrity: a changed file on the CDN is refused
+// rather than run on a page that shows a token-gated file.
+const HLJS_SCRIPT = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js';
+const HLJS_SCRIPT_SRI = 'sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp';
+const HLJS_STYLE_LIGHT = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css';
+const HLJS_STYLE_LIGHT_SRI = 'sha384-eFTL69TLRZTkNfYZOLM+G04821K1qZao/4QLJbet1pP4tcF+fdXq/9CdqAbWRl/L';
+const HLJS_STYLE = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css';
+const HLJS_STYLE_SRI = 'sha384-wH75j6z1lH97ZOpMOInqhgKzFkAInZPPSPlZpYKYTOqsaizPvhQZmAtLcPKXpLyH';
+
+// A plain message page (refused links, errors on the secret form) in the
+// shared page look, its inline style under this response's nonce.
+function renderMessagePage(res, title, message) {
+  return renderSharedMessagePage(title, message, pageSecurity(res));
 }
 
 // Syntax highlighting via highlight.js CDN
-function renderHtml(filename, content) {
+function renderHtml(filename, content, nonce) {
   const escaped = escapeHtml(content);
 
   // Only [A-Za-z0-9_-] extensions make sense as a highlight.js language
@@ -106,9 +216,9 @@ function renderHtml(filename, content) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${safeFilename}</title>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" media="(prefers-color-scheme: light)">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" media="(prefers-color-scheme: dark)">
-  <style>${PAGE_CSS}
+  <link rel="stylesheet" href="${HLJS_STYLE_LIGHT}" integrity="${HLJS_STYLE_LIGHT_SRI}" crossorigin="anonymous" media="(prefers-color-scheme: light)">
+  <link rel="stylesheet" href="${HLJS_STYLE}" integrity="${HLJS_STYLE_SRI}" crossorigin="anonymous" media="(prefers-color-scheme: dark)">
+  <style nonce="${nonce}">${PAGE_CSS}
     .header { padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--line); font-size: 14px; }
     .filename { font-weight: 600; }
     pre { margin: 0; padding: 16px 20px; overflow-x: auto; }
@@ -119,8 +229,8 @@ function renderHtml(filename, content) {
 <body>
   <div class="header"><span class="filename">${safeFilename}</span></div>
   <pre><code class="${langClass}">${escaped}</code></pre>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-  <script>hljs.highlightAll();</script>
+  <script src="${HLJS_SCRIPT}" integrity="${HLJS_SCRIPT_SRI}" crossorigin="anonymous" nonce="${nonce}"></script>
+  <script nonce="${nonce}">hljs.highlightAll();</script>
 </body>
 </html>`;
 }
@@ -138,7 +248,7 @@ function renderHtml(filename, content) {
 // the bridge byte-for-byte — the CRLF→LF conversion happens once, on the
 // bridge's submit path (lib/secret-requests.js normalizeLineEndings), so every
 // client of that API writes the same bytes. The form says so below.
-function renderSecretForm(label, token, multiline = false, context = '', convoId = null) {
+function renderSecretForm(nonce, label, token, multiline = false, context = '', convoId = null) {
   const origin = secretConversationUrl(convoId);
   const field = multiline
     ? '<textarea name="value" rows="12" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="Paste value here..." autofocus required></textarea>'
@@ -149,7 +259,7 @@ function renderSecretForm(label, token, multiline = false, context = '', convoId
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Enter Secret</title>
-  <style>${PAGE_CSS}
+  <style nonce="${nonce}">${PAGE_CSS}
     body { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
     .card { padding: 28px; max-width: 544px; width: 100%; box-sizing: border-box; margin: 16px; }
     .card.wide { max-width: 760px; }
@@ -186,14 +296,14 @@ function renderSecretForm(label, token, multiline = false, context = '', convoId
 </html>`;
 }
 
-function renderSecretSuccess() {
+function renderSecretSuccess(nonce) {
   return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Secret Submitted</title>
-  <style>${PAGE_CSS}
+  <style nonce="${nonce}">${PAGE_CSS}
     body { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
     .card { text-align: center; padding: 40px; margin: 16px; }
     h2 { margin-top: 0; color: var(--ok); }
@@ -237,7 +347,7 @@ export function sensitiveFilename(label, filename) {
 // the view ("already been viewed" before the user ever saw it). The secret
 // only moves on POST /sensitive/reveal, which nothing automated sends —
 // mode 'view' shows it in-page, mode 'download' saves it straight to a file.
-function renderSensitiveShell(label, token, mode, oneTime = true) {
+function renderSensitiveShell(nonce, label, token, mode, oneTime = true) {
   const labelEscaped = escapeHtml(label);
   const tokenJson = scriptJsonString(token);
   const modeJson = scriptJsonString(mode);
@@ -254,7 +364,7 @@ function renderSensitiveShell(label, token, mode, oneTime = true) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${labelEscaped}</title>
-  <style>${PAGE_CSS}
+  <style nonce="${nonce}">${PAGE_CSS}
     body { padding: 20px; }
     .header { padding: 20px; margin-bottom: 20px; }
     .label { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
@@ -279,7 +389,7 @@ function renderSensitiveShell(label, token, mode, oneTime = true) {
   <div class="content card" id="box">
     <button id="go"></button>
   </div>
-  <script>
+  <script nonce="${nonce}">
     const TOKEN = ${tokenJson};
     const MODE = ${modeJson};
     const box = document.getElementById('box');
@@ -352,7 +462,13 @@ function renderSensitiveShell(label, token, mode, oneTime = true) {
 </html>`;
 }
 
-app.get('/view', async (req, res) => {
+// /view had no limit of its own; a token guesser now spends a budget here
+// too, apart from the download one.
+const viewToken = queryTokenFor((d) => typeof d.path === 'string' && d.dl !== true && d.page !== true);
+const viewLimiter = failedTokenLimiter(envLimit('DOWNLOAD_RATE_LIMIT', '30'), viewToken);
+const viewReadLimiter = fileReadLimiter(viewToken);
+
+app.get('/view', viewLimiter, viewReadLimiter, async (req, res) => {
   const { token } = req.query;
   if (!token) return refuse(res, 400, 'Missing token');
 
@@ -367,27 +483,21 @@ app.get('/view', async (req, res) => {
     // rejection — denied, missing, oversize — is a uniform 404 so the
     // response leaks nothing about why.
     const { content, realPath } = await validateAndOpen(data.path, scopeFromToken(data));
-    res.type('html').send(renderHtml(path.basename(realPath), content.toString('utf-8')));
+    const nonce = pageSecurity(res, { scripts: [HLJS_SCRIPT], styles: [HLJS_STYLE_LIGHT, HLJS_STYLE] });
+    res.type('html').send(renderHtml(path.basename(realPath), content.toString('utf-8'), nonce));
   } catch (err) {
     if (!(err instanceof FileLinkDenied)) console.error('Error reading file:', err);
     refuse(res, 404, 'File not found');
   }
 });
 
-// Bounds the disk reads a token holder — or a token guesser — can trigger.
-// In-memory store is fine here: one viewer process, restart resets are
-// harmless. Behind the Cloudflare tunnel every request shares the loopback
-// IP, so this is effectively a global budget — right shape for a single-
-// user deployment.
-const downloadLimiter = rateLimit({
-  windowMs: 60_000,
-  limit: parseInt(process.env.DOWNLOAD_RATE_LIMIT || '30', 10),
-  standardHeaders: false,
-  legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
-});
+// Failed token checks on /download, and on the sensitive-link shell pages
+// (sensitiveShellLimiter, below), each on a counter of its own.
+const downloadToken = queryTokenFor((d) => typeof d.path === 'string' && d.dl === true);
+const downloadLimiter = failedTokenLimiter(envLimit('DOWNLOAD_RATE_LIMIT', '30'), downloadToken);
+const downloadReadLimiter = fileReadLimiter(downloadToken);
 
-app.get('/download', downloadLimiter, async (req, res) => {
+app.get('/download', downloadLimiter, downloadReadLimiter, async (req, res) => {
   const { token } = req.query;
   if (!token) return refuse(res, 400, 'Missing token');
 
@@ -413,16 +523,12 @@ app.get('/download', downloadLimiter, async (req, res) => {
   }
 });
 
-// Own budget: a page link lives for days and is opened during screen
+// Own budgets: a page link lives for days and is opened during screen
 // shares, so a burst of shell or download traffic must not 429 it (and vice
 // versa).
-const pageLimiter = rateLimit({
-  windowMs: 60_000,
-  limit: parseInt(process.env.PAGE_RATE_LIMIT || '60', 10),
-  standardHeaders: false,
-  legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
-});
+const signedPageToken = (req) => readPageToken(req.query?.token) !== null;
+const pageLimiter = failedTokenLimiter(envLimit('PAGE_RATE_LIMIT', '60'), signedPageToken);
+const pageReadLimiter = fileReadLimiter(signedPageToken);
 
 // Renders an agent-written HTML file as a web page. The file is served
 // verbatim, so everything rests on PAGE_HEADERS (lib/file-link-guard.js):
@@ -430,7 +536,7 @@ const pageLimiter = rateLimit({
 // the secret and sensitive-data routes this origin also serves. The usual
 // serve-time guards run on every open, so the link always shows the current
 // file and never anything outside the workdir or sensitive-named.
-app.get('/page', pageLimiter, async (req, res) => {
+app.get('/page', pageLimiter, pageReadLimiter, async (req, res) => {
   const { token } = req.query;
   if (!token) return refuse(res, 400, 'Missing token');
 
@@ -489,16 +595,8 @@ async function secretStillPending(secretId) {
 }
 
 // Opening the request (the form, or its JSON for the apps) has its own
-// budget, apart from the submit's: the JSON answer asks the bridge whether
-// the request is still open, and a reload loop must not spend the budget
-// the Send button needs.
-const secretReadLimiter = rateLimit({
-  windowMs: 60_000,
-  limit: parseInt(process.env.SECRET_READ_RATE_LIMIT || '60', 10),
-  standardHeaders: false,
-  legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
-});
+// failure budget, apart from the submit's.
+const secretReadLimiter = failedTokenLimiter(envLimit('SECRET_READ_RATE_LIMIT', '60'), signedQueryToken);
 
 app.get('/secret', secretReadLimiter, async (req, res) => {
   const json = wantsJson(req);
@@ -528,27 +626,30 @@ app.get('/secret', secretReadLimiter, async (req, res) => {
       expires_at: Number.isFinite(data.exp) ? data.exp * 1000 : null,
     });
   }
-  res.type('html').send(renderSecretForm(data.label, token, data.multiline === true, data.context, data.convoId));
+  res.type('html').send(renderSecretForm(pageSecurity(res, { form: true }), data.label, token, data.multiline === true, data.context, data.convoId));
 });
 
-// The secure-input POST's own budget and its own parser. The budget exists
-// for the same reason revealLimiter does — behind the tunnel every request is
-// one loopback IP, so a shared counter lets cheap repeatable traffic starve
-// the one action the user pressed a button for — and it matters more here
-// than anywhere else on this server: a secret link now lives 24 h rather than
-// 15 min, so the window in which a token guesser can hammer this route is
-// ~96× longer than it was for a file link.
-const secretLimiter = rateLimit({
-  windowMs: 60_000,
-  limit: parseInt(process.env.SECRET_RATE_LIMIT || '30', 10),
-  standardHeaders: false,
-  legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
-});
+// The secure-input POST's own failure budget and its own parser. A secret
+// link lives 24 h rather than 15 min, so a token guesser has a long window
+// here, and the budget must not be one a guesser can spend for the user:
+// the parsers run first so the limiter can see the token and count only
+// submissions whose token fails to verify.
+const secretLimiter = failedTokenLimiter(envLimit('SECRET_RATE_LIMIT', '30'), signedBodyToken);
 const secretFormParser = express.urlencoded({ extended: false, limit: '512kb' });
 const secretJsonParser = express.json({ limit: '512kb' });
 
-app.post('/secret', secretLimiter, secretFormParser, secretJsonParser, async (req, res) => {
+// What to tell the user when the bridge refuses a submission. A client
+// error's reason is passed on (the page escapes it). A server error's message
+// is the bridge's own exception text, which can name where secrets are kept,
+// so it gets a fixed message instead.
+async function submitFailureReason(resp) {
+  const reason = resp.status < 500
+    ? await resp.json().then((b) => (typeof b?.error === 'string' ? b.error : null)).catch(() => null)
+    : null;
+  return reason || 'The bridge could not save the secret. Try again.';
+}
+
+app.post('/secret', secretFormParser, secretJsonParser, secretLimiter, async (req, res) => {
   const json = wantsJson(req);
   const { token, value } = req.body || {};
   // An empty submission is the only rejected value: everything else — leading
@@ -576,22 +677,14 @@ app.post('/secret', secretLimiter, secretFormParser, secretJsonParser, async (re
       // 404 from the bridge: not pending any more. The token is valid (checked
       // above), so it was answered already, here or on another device.
       if (resp.status === 404) return secretJsonError(res, 409, 'answered', 'This secret has already been submitted');
-      // Pass on a client error's reason. A server error's message is the
-      // bridge's own exception text, which can name where secrets are kept.
-      const bridgeError = resp.status < 500
-        ? await resp.json().then((b) => (typeof b?.error === 'string' ? b.error : null)).catch(() => null)
-        : null;
-      return secretJsonError(res, resp.status >= 400 && resp.status < 600 ? resp.status : 502, 'failed', bridgeError || 'The bridge could not save the secret. Try again.');
+      return secretJsonError(res, resp.status >= 400 && resp.status < 600 ? resp.status : 502, 'failed', await submitFailureReason(resp));
     }
 
     if (!resp.ok) {
-      const err = await resp.text();
-      return res.status(resp.status).type('html').send(
-        renderMessagePage('Submission failed', err)
-      );
+      return res.status(resp.status).type('html').send(renderMessagePage(res, 'Submission failed', await submitFailureReason(resp)));
     }
 
-    res.type('html').send(renderSecretSuccess());
+    res.type('html').send(renderSecretSuccess(pageSecurity(res)));
   } catch (err) {
     console.error('Secret submit proxy error:', err?.message ?? err);
     if (json) return secretJsonError(res, 502, 'unreachable', 'Failed to reach bridge API');
@@ -608,9 +701,8 @@ app.use((err, req, res, next) => {
   if (err && (err.type === 'entity.too.large' || err.status === 413)) {
     console.warn('[viewer] secret submission rejected: body too large');
     if (wantsJson(req)) return secretJsonError(res, 413, 'too_large', 'That value is bigger than the bridge accepts');
-    return res.status(413).type('html').send(
-      renderMessagePage('Too large', 'That value is bigger than this form accepts. Go back and submit a smaller one, or hand the agent a file path instead.')
-    );
+    return res.status(413).type('html').send(renderMessagePage(res, 'Too large',
+      'That value is bigger than this form accepts. Go back and submit a smaller one, or hand the agent a file path instead.'));
   }
   // Malformed JSON. Node's parse error quotes the start of the body, and the
   // body is the secret, so this must never reach Express's default handler
@@ -627,10 +719,15 @@ app.use((err, req, res, next) => {
 // must be safe to repeat (prefetchers, Safe Browsing, URL previewers), so the
 // one-time consumption happens exclusively in POST /sensitive/reveal below.
 // They still answer "is this token valid?" though, so they stay rate-limited
-// alongside the routes that move bytes: a guesser must not get unlimited
-// probes just because this particular reply is only a shell page. What they
-// no longer share is the reveal POST's budget — see revealLimiter below.
-app.get('/sensitive', downloadLimiter, (req, res) => {
+// on the same failure budget size as /download: a guesser must not get
+// unlimited probes just because this particular reply is only a shell page.
+// A valid token is never counted.
+const sensitiveShellLimiter = failedTokenLimiter(
+  envLimit('DOWNLOAD_RATE_LIMIT', '30'),
+  queryTokenFor((d) => Boolean(d.sensitiveId && d.label)),
+);
+
+app.get('/sensitive', sensitiveShellLimiter, (req, res) => {
   const { token } = req.query;
   if (!token) return refuse(res, 400, 'Missing token');
 
@@ -652,12 +749,12 @@ app.get('/sensitive', downloadLimiter, (req, res) => {
       expires_at: Number.isFinite(data.exp) ? data.exp * 1000 : null,
     });
   }
-  if (data.ap === true) return res.type('html').send(renderAppOnlyPage(data.label));
-  res.type('html').send(renderSensitiveShell(data.label, token, 'view', data.ot !== false));
+  if (data.ap === true) return res.type('html').send(renderAppOnlyPage(pageSecurity(res), data.label));
+  res.type('html').send(renderSensitiveShell(pageSecurity(res, { scripts: [], connect: true }), data.label, token, 'view', data.ot !== false));
 });
 
 // A Face ID share in a browser: there is nothing to press here.
-function renderAppOnlyPage(label) {
+function renderAppOnlyPage(nonce, label) {
   return `<!DOCTYPE html>
 <html>
 <head>
@@ -665,7 +762,7 @@ function renderAppOnlyPage(label) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <title>Open in the Matron app</title>
-  <style>
+  <style nonce="${nonce}">
     body { margin: 0; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
     .box { max-width: 420px; padding: 24px; }
     h2 { margin-top: 0; }
@@ -685,7 +782,7 @@ function renderAppOnlyPage(label) {
 // instead of rendering the content. Requires dl:true in the token (same
 // discriminator pattern as /view vs /download) so the two link flavours stay
 // distinct in chat even though both now land on a click-through page.
-app.get('/sensitive-download', downloadLimiter, (req, res) => {
+app.get('/sensitive-download', sensitiveShellLimiter, (req, res) => {
   const { token } = req.query;
   if (!token) return refuse(res, 400, 'Missing token');
 
@@ -694,24 +791,12 @@ app.get('/sensitive-download', downloadLimiter, (req, res) => {
     return refuse(res, 403, 'Invalid or expired token');
   }
 
-  if (data.ap === true) return res.type('html').send(renderAppOnlyPage(data.label));
-  res.type('html').send(renderSensitiveShell(data.label, token, 'download', data.ot !== false));
+  if (data.ap === true) return res.type('html').send(renderAppOnlyPage(pageSecurity(res), data.label));
+  res.type('html').send(renderSensitiveShell(pageSecurity(res, { scripts: [], connect: true }), data.label, token, 'download', data.ot !== false));
 });
 
-// Own budget, deliberately not the GET one. Behind the tunnel every request
-// arrives from the loopback IP, so a shared limiter is one global counter —
-// and the shell GETs are the requests nobody controls: previewers, Safe
-// Browsing, a refresh, a probe. Any of that could spend the window and 429
-// the single POST the user actually pressed a button for. Separate counters
-// keep both properties: guessing stays bounded per route, and cheap
-// repeatable GETs can no longer starve the one action that matters.
-const revealLimiter = rateLimit({
-  windowMs: 60_000,
-  limit: parseInt(process.env.REVEAL_RATE_LIMIT || '30', 10),
-  standardHeaders: false,
-  legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
-});
+// Own failure budget, apart from the shell GETs'.
+const revealLimiter = failedTokenLimiter(envLimit('REVEAL_RATE_LIMIT', '30'), signedBodyToken);
 
 // The only place the secret actually moves. POST-only so nothing automated
 // triggers it (link previewers and browser prefetch send GETs); called by the
@@ -774,16 +859,13 @@ function scriptJsonString(value) {
 // its token grant exactly the same access, so that body tells the code's
 // holder nothing new. An unknown, malformed, expired or pruned code gets the
 // expired-token answer, so a reply never tells whether a code ever existed.
-// Lookups have their own budget on top of the route's: it is the one a code
-// guesser spends.
+// Failed lookups have their own budget on top of the route's: it is the one
+// a code guesser spends. A code that resolves is never counted.
 const shortLinks = createShortLinkReader({ file: shortLinksFile() });
-const shortLinkLimiter = rateLimit({
-  windowMs: 60_000,
-  limit: parseInt(process.env.SHORT_LINK_RATE_LIMIT || '120', 10),
-  standardHeaders: false,
-  legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
-});
+const shortLinkLimiter = failedTokenLimiter(
+  envLimit('SHORT_LINK_RATE_LIMIT', '120'),
+  (req) => shortLinks.resolve(req.params?.code) !== null,
+);
 
 app.get('/l/:code', shortLinkLimiter, (req, res, next) => {
   res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });

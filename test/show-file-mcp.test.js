@@ -3,6 +3,7 @@ import { createShowFileHandler } from '../lib/show-file-mcp-adapter.js';
 
 const DENIAL_REASONS = [
   'sensitive',
+  'hardlink',
   'outside-scope',
   'too-large',
   'not-a-file',

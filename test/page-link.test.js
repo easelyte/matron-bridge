@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync, realpathSync, symlinkSync, renameSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, realpathSync, symlinkSync, renameSync, mkdirSync, linkSync } from 'node:fs';
 import { pinAllowedRootsSync } from '../lib/file-link-guard.js';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,6 +16,8 @@ beforeAll(() => {
   writeFileSync(path.join(workdir, 'notes.txt'), 'hi');
   writeFileSync(path.join(outside, 'other.html'), '<html></html>');
   symlinkSync(path.join(outside, 'other.html'), path.join(workdir, 'escape.html'));
+  writeFileSync(path.join(outside, '.credentials.json'), '{}');
+  linkSync(path.join(outside, '.credentials.json'), path.join(workdir, 'linked.html'));
   const sessions = new Map([['room-1', { workdir, showFilePinnedRoots: pinAllowedRootsSync([workdir]) }], ['room-nowd', {}], ['room-nopin', { workdir }]]);
   handler = createPageLinkHandler({ sessions, secret: SECRET, baseUrl: 'https://viewer.example.com' });
 });
@@ -50,6 +52,12 @@ describe('page-link handler', () => {
     expect(token).not.toContain(Buffer.from(workdir).toString('base64url').slice(0, 8));
     // Only the right secret opens it.
     expect(readPageToken(token, 'another-secret')).toBeNull();
+  });
+
+  it('refuses a hard link, which could be another name for a credential file', async () => {
+    const { status, body } = await handler({ roomId: 'room-1', path: 'linked.html' });
+    expect(status).toBe(403);
+    expect(body.error).toMatch(/more than one name/);
   });
 
   it('accepts an absolute path inside the workdir and a custom ttl', async () => {

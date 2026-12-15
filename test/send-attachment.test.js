@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import path from 'path';
-import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync, rmSync } from 'fs';
+import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync, rmSync, linkSync } from 'fs';
 import { realpath } from 'fs/promises';
 import { tmpdir } from 'os';
 import { checkLocalUpload, classifyContentType, createSendAttachmentHandler, resolveAndUploadLocalFile } from '../lib/send-attachment.js';
@@ -238,6 +238,27 @@ describe('createSendAttachmentHandler', () => {
     const res = await handler({ roomId: '!room1', path: 'adir' });
     expect(res.status).toBe(400);
     expect(res.body.error).toMatch(/not a regular file/i);
+  });
+
+  it('refuses a hard link, whose other name may be a credential file', async () => {
+    const { handler, workdir } = makeFixture();
+    // The other name sits outside the workdir under a sensitive name; the
+    // link inside the workdir has an innocent one.
+    const elsewhere = mkTmp('send-attach-secret-');
+    const secret = path.join(elsewhere, '.credentials.json');
+    writeFileSync(secret, '{"token":"x"}');
+    linkSync(secret, path.join(workdir, 'notes.txt'));
+    const res = await handler({ roomId: '!room1', path: 'notes.txt' });
+    expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/more than one name/i);
+  });
+
+  it('refuses a hard link through checkLocalUpload too (the items path)', async () => {
+    const dir = mktempWorkdir();
+    linkSync(path.join(dir, 'report.pdf'), path.join(dir, 'copy.pdf'));
+    const res = await checkLocalUpload({ session: { workdir: dir }, reqPath: 'copy.pdf', downloadDirFor: () => null });
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe(403);
   });
 
   it('accepts an absolute path that resolves inside the workdir', async () => {

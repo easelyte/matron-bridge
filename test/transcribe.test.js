@@ -29,6 +29,7 @@ vi.mock('fs', () => ({
 
 import { execFile } from 'child_process';
 import fs from 'fs';
+import { AUDIO_INPUT_OPTIONS } from '../lib/ffmpeg-input.js';
 import { transcribeAudio, transcribeAudioSegments, parseWhisperSegments, localWhisperAvailable, whisperCliPath, resolveWhisperPrompt, makeWhisperPrompt, promptLooksTruncated, DEFAULT_WHISPER_PROMPT, MIME_TO_EXT, TRANSCRIBE_UNAVAILABLE } from '../lib/transcribe.js';
 
 function mockExecFile(ffmpegResult, whisperResult) {
@@ -150,6 +151,13 @@ describe('transcribeAudio', () => {
 
     const whisperCall = execFileCalls.find(c => c.cmd.includes('whisper-cli'));
     expect(whisperCall.cmd).toBe('/opt/whisper/build/bin/whisper-cli');
+  });
+
+  it('puts the input allowlist right before -i', async () => {
+    mockExecFile({ stdout: '' }, { stdout: 'text' });
+    await transcribeAudio(fakeBuffer, 'audio/mp4', CONFIG);
+    const { args } = execFileCalls.find((c) => c.cmd === 'ffmpeg');
+    expect(args.slice(args.indexOf('-i') - AUDIO_INPUT_OPTIONS.length, args.indexOf('-i'))).toEqual([...AUDIO_INPUT_OPTIONS]);
   });
 
   it('uses correct file extension from MIME type', async () => {
@@ -526,6 +534,13 @@ describe('transcribeAudioSegments', () => {
     await transcribeAudioSegments(fakeBuffer, 'video/mp4', { ...CONFIG, prompt: 'Matron.' });
     const whisperCall = execFileCalls.find((c) => c.cmd.includes('whisper-cli'));
     expect(whisperCall.args.slice(whisperCall.args.indexOf('--prompt'))).toEqual(['--prompt', 'Matron.']);
+  });
+
+  it('puts the input allowlist right before -i', async () => {
+    mockExecFile({ stdout: '' }, { stdout: '[00:00:00.000 --> 00:00:01.000] x' });
+    await transcribeAudioSegments(fakeBuffer, 'video/mp4', CONFIG);
+    const { args } = execFileCalls.find((c) => c.cmd === 'ffmpeg');
+    expect(args.slice(args.indexOf('-i') - AUDIO_INPUT_OPTIONS.length, args.indexOf('-i'))).toEqual([...AUDIO_INPUT_OPTIONS]);
   });
 
   it('accepts a video container: input keeps the video extension, ffmpeg drops the video track', async () => {

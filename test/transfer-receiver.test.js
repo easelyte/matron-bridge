@@ -51,12 +51,13 @@ function fixture() {
   return { root, workdir, owner, guest, dirFor, stateFile: path.join(root, 'inbox-state.json') };
 }
 
-function makeReceiver(fx, { client = fakeClient(), sessions, muted = () => false, deliver = vi.fn() } = {}) {
+function makeReceiver(fx, { client = fakeClient(), sessions, muted = () => false, deliver = vi.fn(), maxBytes } = {}) {
   const all = sessions || [fx.owner, fx.guest];
   const sessionsForRoom = vi.fn((roomId, fromConvoId) => all.filter((s) => s.journalConvoId !== fromConvoId));
   const receiver = createTransferReceiver({
     client, dirFor: fx.dirFor, deliver, sessionsForRoom, isMuted: (roomId, s) => muted(s),
     stateFile: fx.stateFile, log: silent, now: () => 1_000, sleep: noSleep,
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
   });
   return { receiver, client, deliver, sessionsForRoom };
 }
@@ -151,6 +152,90 @@ describe('transfer receiver', () => {
     receiver.onReady(transferOf());
     await receiver.idle();
     expect(readFileSync(path.join(dir, 'build.log'))).toEqual(CONTENT);
+  });
+
+  it('a stream longer than the declared size is cut off before the extra bytes land, and the .part deleted', async () => {
+    const fx = fixture();
+    const dir = fx.dirFor(fx.guest);
+    let partSizes = [];
+    let receiver;
+    // Never ends on its own: the declared bytes, then more and more.
+    const endless = () => {
+      let n = 0;
+      const cancel = vi.fn();
+      const body = new ReadableStream({
+        pull(c) {
+          if (n++ === 0) { c.enqueue(CONTENT); return; }
+          // By now the declared bytes are on disk; nothing past them may be.
+          const part = receiver.partPathFor(dir, transferOf());
+          partSizes.push(existsSync(part) ? statSync(part).size : -1);
+          c.enqueue(Buffer.alloc(1024, 'x'));
+        },
+        cancel,
+      });
+      return { res: new Response(body, { status: 200 }), cancel };
+    };
+    const cancels = [];
+    const client = fakeClient({ download: async () => { const { res, cancel } = endless(); cancels.push(cancel); return res; } });
+    let deliver;
+    ({ receiver, deliver } = makeReceiver(fx, { client }));
+    receiver.onReady(transferOf());
+    await receiver.idle();
+    // Counted as a failed verification: one retry from zero, then a failure.
+    expect(client.download).toHaveBeenCalledTimes(2);
+    for (const cancel of cancels) expect(cancel).toHaveBeenCalled();
+    for (const size of partSizes) expect(size).toBeLessThanOrEqual(CONTENT.length);
+    expect(existsSync(dir) ? readdirSync(dir) : []).toEqual([]);
+    expect(deliver.mock.calls.map((c) => c[1])).toEqual(['[file "build.log" failed verification and was not saved]']);
+    expect(client.failed).toHaveBeenCalledWith('tr-1', 'sha256 mismatch after retry');
+    expect(client.received).not.toHaveBeenCalled();
+    expect(readState(fx.stateFile).pending).toEqual({});
+  });
+
+  it('a resumed download that overruns the declared size is cut off too', async () => {
+    const fx = fixture();
+    const dir = fx.dirFor(fx.guest);
+    mkdirSync(dir, { recursive: true });
+    const client = fakeClient({
+      download: async (id, { start = 0 } = {}) => new Response(Buffer.concat([CONTENT.subarray(start), Buffer.from('extra')]), {
+        status: start > 0 ? 206 : 200,
+        headers: start > 0 ? { 'content-range': `bytes ${start}-${CONTENT.length + 4}/${CONTENT.length + 5}` } : {},
+      }),
+    });
+    const { receiver } = makeReceiver(fx, { client });
+    writeFileSync(receiver.partPathFor(dir, transferOf()), CONTENT.subarray(0, 10));
+    receiver.onReady(transferOf());
+    await receiver.idle();
+    expect(client.download.mock.calls.map((c) => c[1].start)).toEqual([10, 0]);
+    expect(readdirSync(dir)).toEqual([]);
+    expect(client.received).not.toHaveBeenCalled();
+  });
+
+  it('a transfer declaring more than the local limit is refused without downloading', async () => {
+    const fx = fixture();
+    const { receiver, client, deliver } = makeReceiver(fx, { maxBytes: CONTENT.length - 1 });
+    receiver.onReady(transferOf());
+    await receiver.idle();
+    expect(client.download).not.toHaveBeenCalled();
+    expect(client.failed).toHaveBeenCalledWith('tr-1', 'too_large');
+    expect(deliver).not.toHaveBeenCalled();
+    expect(existsSync(fx.stateFile) ? readState(fx.stateFile).pending : {}).toEqual({});
+  });
+
+  it('a pending transfer over a since-lowered limit is dropped on resume, with its .part', async () => {
+    const fx = fixture();
+    const dir = fx.dirFor(fx.guest);
+    mkdirSync(dir, { recursive: true });
+    // Admitted earlier under a larger limit, part-way through its download.
+    writeFileSync(fx.stateFile, JSON.stringify({ pending: { 'tr-1': { transfer: transferOf(), dir } }, arrived: [] }));
+    const { receiver, client } = makeReceiver(fx, { maxBytes: 4 });
+    writeFileSync(receiver.partPathFor(dir, transferOf()), CONTENT.subarray(0, 5));
+    receiver.onReady(transferOf());
+    await receiver.idle();
+    expect(client.download).not.toHaveBeenCalled();
+    expect(client.failed).toHaveBeenCalledWith('tr-1', 'too_large');
+    expect(readdirSync(dir)).toEqual([]);
+    expect(readState(fx.stateFile).pending).toEqual({});
   });
 
   it('a sha mismatch retries once from zero, then reports failure and leaves no file', async () => {

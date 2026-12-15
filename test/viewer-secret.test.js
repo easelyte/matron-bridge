@@ -217,6 +217,26 @@ describe('POST /secret', () => {
     expect(await res.text()).toContain('already submitted');
   });
 
+  it('escapes a client error\'s reason from the bridge', async () => {
+    apiResponse = { status: 400, body: { error: 'Value <b>rejected</b>' } };
+    const res = await postValue(secretToken({ secretId: 'sec-1', label: 'k' }), DUMMY);
+    expect(res.status).toBe(400);
+    const html = await res.text();
+    expect(html).toContain('Value &lt;b&gt;rejected&lt;/b&gt;');
+    expect(html).not.toContain('{"error"');
+  });
+
+  it('shows a fixed message for a bridge server error, never its internal text', async () => {
+    apiResponse = { status: 500, body: { error: 'Failed to write secret: EACCES /home/u/.secrets/sec-1.txt' } };
+    const res = await postValue(secretToken({ secretId: 'sec-1', label: 'k' }), DUMMY);
+    expect(res.status).toBe(500);
+    const html = await res.text();
+    expect(html).toContain('Submission failed');
+    expect(html).toContain('The bridge could not save the secret. Try again.');
+    expect(html).not.toContain('.secrets');
+    expect(html).not.toContain('EACCES');
+  });
+
   it('rejects an expired token with 403 and forwards nothing', async () => {
     const token = secretToken({ secretId: 'sec-1', label: 'k' }, { expIn: -10 });
     const res = await postValue(token, DUMMY);

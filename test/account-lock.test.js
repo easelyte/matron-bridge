@@ -155,8 +155,10 @@ describe('while the account is locked', () => {
     expect(responses.map((r) => r.error?.code)).toEqual(Array(7).fill('account_locked'));
     expect(startSession).not.toHaveBeenCalled();
     expect(controlSession).not.toHaveBeenCalled();
+    // The read-only box RPCs (folders, memories) are refused too: a locked
+    // account reads nothing from the box.
     handler({ request_id: 'folders', from_device_id: 4, method: 'recent_folders', params: {} });
-    expect(responses[7].ok).toBe(true);
+    expect(responses[7].error?.code).toBe('account_locked');
     locked = false;
     handler({ request_id: 'c', from_device_id: 4, method: 'start', params: {} });
     expect(responses[8].ok).toBe(true);
