@@ -303,7 +303,7 @@ import { queueFlushNotice } from './lib/queue-flush-notice.js';
 import {
   canSteerClaude, buildSteerLine, noteSteerWritten, applySteerLifecycle, decideSteerHold, noteSteerTurnOpened,
   beginSteerHold, endSteerHold, steerPendingTurn, takeUnstartedSteers, takeFailedSteer, resetClaudeSteer, claudeSteerEnabled,
-  steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
+  steerableEntryText, steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
 } from './lib/claude-steer.js';
 import { isCompactCommand, compactBatchSize, hasQueuedCompact, batchDeferralReason } from './lib/compact-priority.js';
 import { attachPendingMediaMirror, pendingMediaMirror } from './lib/media-mirror.js';
@@ -7211,10 +7211,8 @@ function commitSteeredMessage(session, entry) {
 const requeuedSteerAt = new WeakMap();
 
 // Put steered messages the CLI never received back on the queue, with the
-// usual queued card, so nothing typed is lost. They were typed before
-// anything now in the queue (a steer needs an empty queue), so each goes in
-// ahead of later messages: after a leading /compact (which always flushes
-// first and alone) and after older requeued steers. queuedMessages and
+// usual queued card, so nothing typed is lost. Retry them at the front,
+// after a leading /compact and older requeued steers. queuedMessages and
 // queueNotifications move together, so the card positions stay in lockstep;
 // cancel and release resolve cards by item id, not position. If the card did
 // not reserve its slot synchronously, the message stays at the end rather
@@ -7236,6 +7234,7 @@ function requeueSteeredMessages(session, entries) {
     const queue = session.queuedMessages;
     const notifs = session.queueNotifications;
     const queued = tagCauses(markJournalOrigin([...entry.blocks]), entry.causes);
+    if (entry.blocks.queuedMedia) Object.defineProperty(queued, 'queuedMedia', { value: true });
     if (bridgeOrigin) markBridgeOrigin(queued);
     if (entry.source) queued.steerSource = entry.source;
     const at = Number.isFinite(entry.at) ? entry.at : 0;
@@ -7788,16 +7787,16 @@ function steerableBatchText(queued) {
   if (!Array.isArray(queued) || !queued.length) return null;
   const parts = [];
   for (const entry of queued) {
-    if (!Array.isArray(entry) || entry.length !== 1 || entry[0]?.type !== 'text' || typeof entry[0].text !== 'string') return null;
-    parts.push(entry[0].text);
+    const text = steerableEntryText(entry);
+    if (text === null) return null;
+    parts.push(text);
   }
   return parts.join('\n\n');
 }
 
 // True when `queued` can be written into the session's running print-mode
-// Claude turn right now: the flag is on, every entry is the user's own text
-// (judged by the causes it carries, lib/claude-steer.js), and canSteerClaude
-// agrees about the session's state.
+// Claude turn right now. Check the incoming entries' authorship by cause
+// and the running turn's foreign status through canSteerClaude.
 function claudeSteerEligible(session, queued, { logRefusal = false } = {}) {
   if (!CLAUDE_STEER_ENABLED || session?.agent !== AGENT_CLAUDE || !session.busy) return false;
   // One line per refused attempt (callers pass logRefusal only for a user
@@ -10706,6 +10705,8 @@ const journalMediaRouter = createJournalMediaRouter({
 async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, bridgeOrigin = false }) {
   if (!session.queuedMessages) session.queuedMessages = [];
   const entry = tagCauses([...blocks], cause);
+  // Saved file paths and voice transcripts can be represented by text blocks.
+  Object.defineProperty(entry, 'queuedMedia', { value: true });
   if (!mirrorToJournal) markJournalOrigin(entry);
   // Bridge-composed text queues silently: the card is for text a person wrote.
   if (bridgeOrigin) markBridgeOrigin(entry);
