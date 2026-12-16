@@ -336,6 +336,25 @@ describe('createItemTurnRouter', () => {
     expect(deps.queueText.mock.calls[0][1].bridgeOrigin).toBe(true);
   });
 
+  it.each([
+    ['offered', 'target', '📌 Handover offer:'],
+    ['accepted', 'source', '📌 Handover done:'],
+  ])('queues an %s handover marker silently on a busy session', async (stage, journalConvoId, prefix) => {
+    const { deps, route } = fixture();
+    const session = { busy: true, journalConvoId };
+    const payload = {
+      ...base,
+      action: 'updated',
+      handover: { stage, from_convo_id: 'source', to_convo_id: 'target' },
+    };
+    await route(session, { payload });
+    expect(deps.queueText).toHaveBeenCalledExactlyOnceWith(session, expect.objectContaining({
+      text: expect.stringContaining(prefix),
+      bridgeOrigin: true,
+    }));
+    expect(deps.injectBlocks).not.toHaveBeenCalled();
+  });
+
   it('the user\'s own reply and tap on a busy session queue unmarked (card)', async () => {
     const { deps, route } = fixture();
     await route({ busy: true }, { payload: { ...base, action: 'commented', comment: { id: 'ic', body: 'x', attachments: [] } } }, { username: 'alice' });

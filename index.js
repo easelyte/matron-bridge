@@ -7798,13 +7798,15 @@ function steerableBatchText(queued) {
 // Claude turn right now. Check the incoming entries' authorship by cause
 // and the running turn's foreign status through canSteerClaude.
 function claudeSteerEligible(session, queued, { logRefusal = false } = {}) {
-  if (!CLAUDE_STEER_ENABLED || session?.agent !== AGENT_CLAUDE || !session.busy) return false;
   // One line per refused attempt (callers pass logRefusal only for a user
   // message arriving mid-turn). Never the message text.
   const refuse = (reason, extra = '') => {
-    if (logRefusal) console.log(`[steer] not steered, room ${session.roomId}: ${reason}${extra}`);
+    if (logRefusal) console.log(`[steer] not steered, room ${session?.roomId}: ${reason}${extra}`);
     return false;
   };
+  if (!CLAUDE_STEER_ENABLED) return refuse('steer-disabled');
+  if (session?.agent !== AGENT_CLAUDE) return refuse(`agent=${String(session?.agent)}`);
+  if (!session.busy) return refuse('not-busy');
   const text = steerableBatchText(queued);
   if (text === null) return refuse('not-steerable-text');
   const origin = steerOriginFromCauses(queued);
