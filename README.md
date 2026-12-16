@@ -455,6 +455,7 @@ that POST instead of restarting at once.
 | `FILE_READ_RATE_LIMIT` | Requests per minute with a valid token on each file-reading route (`/view`, `/download`, `/page`), counted apart from failed checks | `300` |
 | `PAGE_RATE_LIMIT` | Failed token checks per minute on rendered HTML pages (`/page`) | `60` |
 | `VIEWER_PAGE_BASE_URL` | Optional separate public URL (pointed at the same viewer) for `share_html_page` links | `VIEWER_BASE_URL` |
+| `MATRON_VIEWER_SECRET_CORS_ORIGINS` | Comma-separated web app origins for browser access to `GET`, `POST`, and preflight `OPTIONS` on the long `/secret` link. Use exact HTTP(S) origins such as `https://app.example.com,https://preview.example.com:8443`, with no paths, trailing slashes or wildcards. Browser requests use `credentials: 'omit'` and the signed secret-request token. If the viewer is behind a login proxy, allow all three methods on `/secret` through to the viewer. | empty (cross-origin access disabled) |
 | `MATRON_SHORT_LINKS` | Set to `off` to hand out long signed links instead of short `/l/<code>` ones (see "Short links") | on |
 | `MATRON_SHORT_LINKS_FILE` | The short-link store, written by the bridge and read by the viewer | `~/.matron-bridge-short-links.json` |
 | `SHORT_LINK_RATE_LIMIT` | Failed `/l/<code>` lookups per minute (a code that resolves is never counted), before the route's own limit | `120` |
