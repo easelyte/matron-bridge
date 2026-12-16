@@ -26,7 +26,7 @@ function harness() {
   const codex = new CodexExecSession({ spawnImpl: () => child });
   const received = [];
   const session = {
-    alive: true, busy: true, codex, responseBuffer: '', toolCalls: [], chatHistory: [],
+    agent: 'codex', alive: true, busy: true, codex, responseBuffer: '', toolCalls: [], chatHistory: [],
     queuedMessages: [{ text: 'follow up' }],
     sendCallback: text => received.push(text),
   };
@@ -40,7 +40,7 @@ function harness() {
     recordConversationMessage: (s, role, text) => s.chatHistory.push({ role, text }),
     applyFallbackTitle: vi.fn(), SERVER_LABEL: 'bridge', updateRoomName: vi.fn(),
     splitMessage: text => [text],
-    armReplyRef, settleReplyRef, sessionMessageModel, withMessageModel,
+    armReplyRef, settleReplyRef, sessionMessageModel, withMessageModel, replyTurnCauses: () => null,
   });
   vm.runInContext(['codexToolIndicator', 'handleCodexEvent', 'flushResponse'].map(functionSource).join('\n'), context);
   codex.on('event', event => context.handleCodexEvent(session, event));

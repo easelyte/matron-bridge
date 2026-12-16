@@ -1,19 +1,22 @@
 import { describe, it, expect } from 'vitest';
-import { promptButtons, promptResponseForButton } from '../lib/prompt-buttons.js';
+import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice } from '../lib/prompt-buttons.js';
 
 const numbered = {
+  id: 'prompt-a',
   kind: 'numbered',
   question: 'Pick one:',
   options: [{ key: '1', label: 'Alpha' }, { key: '2', label: 'Beta' }],
   freeTextIdx: null,
 };
 const yesno = {
+  id: 'prompt-b',
   kind: 'yes-no',
   question: 'Proceed?',
   options: [{ key: 'y', label: 'Yes' }, { key: 'n', label: 'No' }],
   freeTextIdx: null,
 };
 const arrow = {
+  id: 'prompt-c',
   kind: 'arrow-menu',
   question: 'Choose:',
   options: [{ label: 'One', selected: true }, { label: 'Two', selected: false }],
@@ -25,15 +28,15 @@ describe('promptButtons', () => {
     expect(promptButtons(numbered)).toEqual({
       mode: 'pick_one',
       buttons: [
-        { id: 'prompt-opt-0', label: 'Alpha', value: 'prompt-opt:0' },
-        { id: 'prompt-opt-1', label: 'Beta', value: 'prompt-opt:1' },
+        { id: 'prompt-opt-prompt-a-0', label: 'Alpha', value: 'prompt-opt:prompt-a:0' },
+        { id: 'prompt-opt-prompt-a-1', label: 'Beta', value: 'prompt-opt:prompt-a:1' },
       ],
     });
   });
 
   it('builds buttons for yes-no and arrow menus', () => {
     expect(promptButtons(yesno).buttons.map(b => b.label)).toEqual(['Yes', 'No']);
-    expect(promptButtons(arrow).buttons.map(b => b.value)).toEqual(['prompt-opt:0', 'prompt-opt:1']);
+    expect(promptButtons(arrow).buttons.map(b => b.value)).toEqual(['prompt-opt:prompt-c:0', 'prompt-opt:prompt-c:1']);
   });
 
   it('returns null (→ text fallback) for a free-text slot', () => {
@@ -65,5 +68,27 @@ describe('promptResponseForButton', () => {
     expect(promptResponseForButton(numbered, -1)).toBeNull();
     expect(promptResponseForButton(null, 0)).toBeNull();
     expect(promptResponseForButton({ kind: 'numbered', options: [{ label: 'Foo' }], freeTextIdx: null }, 0)).toBeNull();
+  });
+});
+
+
+describe('prompt identity and display safety', () => {
+  it('accepts only the current prompt wire identity', () => {
+    const next = { ...numbered, id: 'prompt-next' };
+    expect(resolveInteractivePromptChoice(numbered, promptButtons(numbered).buttons[0].value)?.index).toBe(0);
+    expect(resolveInteractivePromptChoice(numbered, promptButtons(numbered).buttons[1].id)?.index).toBe(1);
+    for (const choice of ['Alpha', '1', 'prompt-opt:0', 'prompt-opt-0', promptButtons(numbered).buttons[0].value]) {
+      expect(resolveInteractivePromptChoice(next, choice)).toBeNull();
+    }
+  });
+  it('does not offer or answer an incomplete prompt', () => {
+    const partial = { ...numbered, questionComplete: false };
+    expect(promptButtons(partial)).toBeNull();
+    expect(promptResponseForButton(partial, 0)).toBeNull();
+    expect(promptButtons({ ...numbered, id: undefined })).toBeNull();
+  });
+  it('removes bidi controls from option labels, including controls-only labels', () => {
+    expect(promptButtons({ ...numbered, options: [{ key: '1', label: '\u202eAlpha\u2069' }] }).buttons[0].label).toBe('Alpha');
+    expect(promptButtons({ ...numbered, options: [{ key: '1', label: '\u202e\u2069' }] })).toBeNull();
   });
 });

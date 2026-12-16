@@ -101,6 +101,16 @@ describe('items handlers', () => {
     expect((await h.create({ roomId: '!r:s', kind: 'task', title: 'Rotate', labels: ['secret-rotation'] })).status).toBe(201);
   });
 
+  it('create: the approval-key-setup label is reserved for the bridge, in any case or spacing', async () => {
+    const { h, client } = fixture();
+    for (const label of ['approval-key-setup', 'Approval-Key-Setup', ' APPROVAL-KEY-SETUP ']) {
+      const r = await h.create({ roomId: '!r:s', kind: 'notice', title: 'Set up a key', labels: [label] });
+      expect(r.status).toBe(400);
+      expect(r.body.error).toMatch(/reserved for the bridge's own approval-key notice/);
+    }
+    expect(client.create).not.toHaveBeenCalled();
+  });
+
   it('create: invalid links are rejected before any upload', async () => {
     const { h, client, uploadLocalFile } = fixture();
     const base = { roomId: '!r:s', kind: 'task', title: 'T' };
@@ -545,6 +555,15 @@ describe('item_comment add_labels', () => {
   it('refuses to add the reserved secret label', async () => {
     const { h, client } = fixture();
     const r = await h.comment({ roomId: '!r:s', id: 'it_1', body: 'x', add_labels: ['dispatched', 'Secret'] });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/reserved/);
+    expect(client.comment).not.toHaveBeenCalled();
+    expect(client.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses to add the reserved approval-key-setup label', async () => {
+    const { h, client } = fixture();
+    const r = await h.comment({ roomId: '!r:s', id: 'it_1', body: 'x', add_labels: ['approval-key-setup'] });
     expect(r.status).toBe(400);
     expect(r.body.error).toMatch(/reserved/);
     expect(client.comment).not.toHaveBeenCalled();
