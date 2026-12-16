@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
@@ -11,6 +11,7 @@ import path from 'node:path';
 // sensitive store's one-time semantics (first fetch wins, the rest get 403).
 
 const SECRET = 'test-secret';
+const WEB_ORIGIN = 'https://app.example.com';
 let server, base, apiServer, tmpDir, storeFile, writer;
 let sensitive; // Map<id, { content, oneTime, viewed }>
 let secretSubmits;
@@ -54,6 +55,7 @@ beforeAll(async () => {
   process.env.DOWNLOAD_RATE_LIMIT = '200';
   process.env.REVEAL_RATE_LIMIT = '200';
   process.env.SHORT_LINK_RATE_LIMIT = '500';
+  vi.stubEnv('MATRON_VIEWER_SECRET_CORS_ORIGINS', WEB_ORIGIN);
   const { startServer } = await import('../viewer/server.js');
   server = startServer(0);
   await new Promise((r) => server.on('listening', r));
@@ -63,6 +65,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  vi.unstubAllEnvs();
   server?.close();
   apiServer?.close();
   try { rmSync(tmpDir, { recursive: true, force: true }); } catch {}
@@ -239,19 +242,22 @@ describe('GET /l/<code> for a secret request', () => {
     expect(secretSubmits).toEqual([{ id: 'sec-9', body: { value: 'dummy-not-a-secret' } }]);
   });
 
-  it('answers the apps in JSON, and takes their submission posted back to the short link', async () => {
+  it('answers the apps in JSON on short links without a CORS grant', async () => {
     const token = signed({ secretId: 'sec-10', label: 'Deploy key', multiline: true });
     const short = await shorten(`${base}/secret?token=${token}`);
-    const res = await fetch(short, { headers: { Accept: 'application/json' } });
+    const headers = { Accept: 'application/json', Origin: WEB_ORIGIN };
+    const res = await fetch(short, { headers });
     expect(res.status).toBe(200);
+    expect(res.headers.get('access-control-allow-origin')).toBeNull();
     const meta = await res.json();
     expect(meta).toMatchObject({ token, label: 'Deploy key', multiline: true });
     const sub = await fetch(short, {
       method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: meta.token, value: 'dummy-not-a-secret' }),
     });
     expect(sub.status).toBe(200);
+    expect(sub.headers.get('access-control-allow-origin')).toBeNull();
     expect(await sub.json()).toEqual({ ok: true });
     expect(secretSubmits).toEqual([{ id: 'sec-10', body: { value: 'dummy-not-a-secret' } }]);
   });

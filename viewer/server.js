@@ -72,6 +72,11 @@ function hasPublicBaseUrl(env) {
 
 const PORT = resolveViewerPort();
 const SECRET = process.env.HMAC_SECRET;
+const secretCorsOrigins = new Set((process.env.MATRON_VIEWER_SECRET_CORS_ORIGINS ?? '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter((origin) => /^https?:\/\//.test(origin) && !origin.includes('*')
+    && URL.canParse(origin) && new URL(origin).origin === origin));
 
 const app = express();
 app.set('trust proxy', resolveTrustProxy());
@@ -82,6 +87,37 @@ app.use((req, res, next) => {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
   });
+  next();
+});
+
+// Check the original URL because short links re-enter the router at /secret.
+// Set headers before parsing and rate limiting so their errors are readable.
+app.use((req, res, next) => {
+  const { method } = req;
+  if (!secretCorsOrigins.size || req.originalUrl.split('?', 1)[0] !== '/secret'
+    || !['GET', 'POST', 'OPTIONS'].includes(method)) return next();
+
+  res.vary('Origin');
+  const origin = req.get('Origin');
+  if (!secretCorsOrigins.has(origin)) return next();
+
+  if (method === 'OPTIONS') {
+    res.vary('Access-Control-Request-Method');
+    res.vary('Access-Control-Request-Headers');
+    const requestedMethod = req.get('Access-Control-Request-Method');
+    const requestedHeaders = req.get('Access-Control-Request-Headers');
+    if (requestedMethod !== 'GET' && requestedMethod !== 'POST') return next();
+    if (requestedHeaders && requestedHeaders.trim().toLowerCase() !== 'content-type') return next();
+    res.set('Access-Control-Allow-Methods', requestedMethod);
+    if (requestedHeaders) res.set('Access-Control-Allow-Headers', 'Content-Type');
+  }
+
+  res.set({
+    'Access-Control-Allow-Origin': origin,
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+  });
+  if (method === 'OPTIONS') return res.status(204).end();
   next();
 });
 
@@ -685,8 +721,8 @@ app.post('/secret', secretFormParser, secretJsonParser, secretLimiter, async (re
     }
 
     res.type('html').send(renderSecretSuccess(pageSecurity(res)));
-  } catch (err) {
-    console.error('Secret submit proxy error:', err?.message ?? err);
+  } catch {
+    console.error('[viewer] secret submission failed: bridge API error');
     if (json) return secretJsonError(res, 502, 'unreachable', 'Failed to reach bridge API');
     refuse(res, 500, 'Failed to reach bridge API');
   }
