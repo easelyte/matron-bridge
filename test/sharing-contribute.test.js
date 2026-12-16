@@ -125,6 +125,9 @@ describe('contributor writes', () => {
     const spoof = await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'question', title: 'Key', labels: ['Secret'], links: [{ url: 'https://example.com/x', title: 'Enter secret' }] });
     expect(spoof.status).toBe(400);
     expect(spoof.body.error).toMatch(/reserved/);
+    const setup = await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'task', title: 'Key', labels: ['approval-key-setup'] });
+    expect(setup.status).toBe(400);
+    expect(setup.body.error).toMatch(/reserved/);
     expect(client.contribItem).not.toHaveBeenCalled();
     await h.shared_item_create({ roomId: R, shared_by: 'alice', mission: 4, kind: 'task', title: 'Book the band', labels: ['music'] });
     expect(client.contribItem).toHaveBeenCalledWith('ms_9', { kind: 'task', title: 'Book the band', convo_id: 'c-1', labels: ['music'] });

@@ -233,6 +233,15 @@ describe('missions-format against real journal response bodies', () => {
     expect(formatMissionList({})).toBe('No missions.');
   });
 
+  it('a refused mission name says so, instead of the generic limits sentence', () => {
+    for (const op of ['start', 'create', 'update']) {
+      expect(formatJournalError(op, { error: 'bad_request', detail: 'name_too_long' })).toBe('the journal rejected the name — a mission name is at most 80 characters (at most 20 on a journal from before the longer names); shorten it, the title can say the rest; nothing changed');
+      expect(formatJournalError(op, { error: 'bad_request', detail: 'bad_name' })).toMatch(/^the journal rejected the name — it must be a single line/);
+    }
+    // Any other 400 keeps the generic sentence.
+    expect(formatJournalError('create', { error: 'bad_request', detail: 'title_too_long' })).toMatch(/^the journal rejected it — check the number and the limits/);
+  });
+
   it('status errors: bad_request names the limits AND an old journal; forbidden and closed are sentences', () => {
     expect(formatJournalError('status', shapes.error_400_bad_request)).toBe('the journal rejected the status — it must be 1–600 characters after trimming, with no control characters other than newlines and tabs (a journal older than mission status rejects every status: deploy the journal update)');
     // Every other op keeps the existing sentence.

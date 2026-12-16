@@ -77,13 +77,14 @@ import { createBoxLock } from './lib/box-lock.js';
 import { createAccountLock, ACCOUNT_LOCKED_LINE } from './lib/account-lock.js';
 import { plain } from './lib/plain-copy.js';
 import { createTapVerifier } from './lib/items-approval.js';
-import { createSensitiveView, viewItemTitle, viewItemBody, VIEW_ACTION, VIEW_LABEL } from './lib/sensitive-view.js';
+import { createSensitiveView, viewItemTitle, viewItemBody, sweepViewCards, VIEW_ACTION, VIEW_LABEL } from './lib/sensitive-view.js';
 import { createJournalRequester } from './lib/journal-http.js';
 import { createTransferClient } from './lib/transfer-client.js';
 import { createTransferSender } from './lib/transfer-sender.js';
 import { createTransferOutcomeNotify } from './lib/transfer-outcome.js';
 import { createTransferReceiver } from './lib/transfer-receiver.js';
 import { createItemsHandlers } from './lib/items-tools.js';
+import { redactViewerLinkFields } from './lib/viewer-link-redaction.js';
 import { createReminderHandlers } from './lib/reminder-tools.js';
 import { createRestartNotes, takeNoteDeliveries, restartNoteTurnText } from './lib/restart-notes.js';
 import { createNoteDelivery } from './lib/restart-note-delivery.js';
@@ -191,7 +192,7 @@ import { createEffortDefaultGuard } from './lib/claude-effort-default.js';
 import { parseTimerCommand, formatDuration as formatTimerDuration, createTimerStore, timerCancelButton, timerSendNowButton, timerPromptId, keepAwakeMarker } from './lib/timer-command.js';
 import { formatRepeat } from './lib/daily-repeat.js';
 import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand, SLEEP_NOT_CONFIGURED } from './lib/sleep-command.js';
-import { promptButtons, promptResponseForButton } from './lib/prompt-buttons.js';
+import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
 import { promptCardQuestion, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
 import { sendDelayedPromptAnswer, writePromptAnswer } from './lib/prompt-answer-delivery.js';
@@ -220,11 +221,11 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
-import { formatSubagentToolBody, subagentToolStep } from './lib/subagent-tool-format.js';
+import { createClaudePublishGuard, PENDING_REDACTION_TEXT } from './lib/claude-publish.js';
 import { ivUploadDir, ivUploadAnnotation, ivUploadsRoot } from './lib/iv-uploads.js';
 import { matronFilesDir, matronFilesRoot, sessionDownloadDir } from './lib/matron-files.js';
 import { classifyClaudeAuthText, claudeLoginConfirmed, createLoginTracker, buildLogins, isClaudeSubscriptionBanner, CLAUDE_LOGIN_PROBE_MIN_MS } from './lib/login-health.js';
@@ -309,6 +310,7 @@ import { attachPendingMediaMirror, pendingMediaMirror } from './lib/media-mirror
 import { seedJournalTitle, applyFallbackTitle, withSessionShort, titleMarkerFor, recordTitleEarned } from './lib/journal-title-seed.js';
 import { createSummaryModel, parseSummaryProviders } from './lib/summary-model.js';
 import { createSummaryModelNag } from './lib/summary-model-nag.js';
+import { createApprovalKeyNotice } from './lib/approval-key-notice.js';
 import { createLoginExpiryNotice, isLoginExpiredText, loginExpiredFromAssistantEvent, loginExpiredMessage, loginExpiredCardText, loginButtons } from './lib/login-expiry.js';
 import { createTitleSummary } from './lib/title-summary.js';
 import { activityStateChanged, truncateActivityDetail, shouldResumeThinkingAfterTool } from './lib/journal-activity.js';
@@ -1392,6 +1394,16 @@ const sensitiveView = createSensitiveView({
   user: () => journalIdentity.name(),
   log: console,
 });
+// A secret that went out as a plain link because the account has no approval
+// key gets one tracker notice (labelled `approval-key-setup`, which the apps
+// answer with a "Set Up Approval Key" button), at most once a week per
+// account on this box (lib/approval-key-notice.js).
+const approvalKeyNotice = createApprovalKeyNotice({
+  client: itemsClient,
+  file: path.join(os.homedir(), '.matron-bridge-approval-key-notice.json'),
+  account: () => journalIdentity.name(),
+  log: (m) => console.log(m),
+});
 
 const trackerUrlBaseNow = () => trackerUrlBase({ httpBase: journalHttpBase, userName: journalIdentity.name() });
 function trackerLinksNow(text) {
@@ -1471,6 +1483,7 @@ const JOURNAL_STREAM_INTERVAL_MS = (() => {
 // Module-level rather than per-session so the single onStreamResync
 // dispatcher below can route a server resync to its pump directly.
 const toolStreamPumps = new Map();
+const claudePublish = createClaudePublishGuard();
 function toolStreamKey(convoId, messageRef) {
   return `${convoId}\0${messageRef}`;
 }
@@ -2294,6 +2307,9 @@ function journalRepoField(session) {
 // until the convo id arrives. Most callers ignore it.
 function journalPublish(session, method, payload, options) {
   if (!JOURNAL_ENABLED) return false;
+  if (session.agent !== AGENT_CODEX && /^publish(?:Text|Prompt|ToolOutput|Diff|Summary)/.test(method)) {
+    payload = claudePublish.fields(payload);
+  }
   const convoId = journalConvoIdFor(session);
   if (convoId) {
     // Protocol requirement: a convo_upsert must reach the server before (or
@@ -2452,7 +2468,8 @@ function journalActivity(session, state, detail) {
   // unconditional idle re-publishes (iv.on('prompt'),
   // handleInteractiveScreenUpdate) must not. See lib/effort-tracker.js.
   if (state === 'idle' && noteEffortIdle(session)) persistEffortLevel(session);
-  journalPublisher.publishActivity(convoId, state, detail);
+  journalPublisher.publishActivity(convoId, state,
+    typeof detail === 'string' && session.agent !== AGENT_CODEX ? claudePublish.text(detail) : detail);
 }
 
 // Compute and publish a structured `diff` journal event for an
@@ -2470,7 +2487,7 @@ function buildEditDiffPayload(session, toolName, input, label) {
   const absPath = path.isAbsolute(input.file_path)
     ? input.file_path
     : path.join(session.workdir, input.file_path);
-  const result = computeEditDiff(toolName, input, session.workdir);
+  const result = computeEditDiff(toolName, input, session.workdir, { redact: claudePublish.diffSource });
   if (!result) return null;
   return {
     file_path: absPath,
@@ -2504,7 +2521,7 @@ function publishEditDiffToConvo(session, convoId, toolName, input) {
   if (!JOURNAL_ENABLED || !convoId || !input?.file_path) return;
   const payload = buildEditDiffPayload(session, toolName, input, null);
   if (!payload) return;
-  journalPublisher.publishDiff(convoId, payload);
+  journalPublisher.publishDiff(convoId, claudePublish.fields(payload));
 }
 
 // Account-wide rate limits for the status frame, shared across all sessions
@@ -2987,7 +3004,9 @@ function journalStream(session, messageId, replaceText) {
   }
   session._journalStreamRef = nextRef;
   session._journalStreamMsgId = messageId;
-  journalPublisher.stream(convoId, nextRef, replaceText);
+  // A partial quote/PEM/operator pattern cannot be safely redacted. Never send
+  // a raw prefix, even ephemerally; flushResponse publishes the complete text.
+  journalPublisher.stream(convoId, nextRef, session.agent === AGENT_CODEX ? replaceText : PENDING_REDACTION_TEXT);
 }
 
 // Retire a still-open streaming overlay that was NOT already retired by a
@@ -4821,7 +4840,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // Emit collected tool-call summary if the user has !show_working on.
     if (session.toolCalls.length > 0 && session.showWorking && session.sendCallback) {
       const toolSummary = session.toolCalls.join('\n');
-      const chunks = splitMessage(toolSummary);
+      const chunks = splitMessage(claudePublish.text(toolSummary));
       for (const chunk of chunks) session.sendCallback(chunk);
     }
     session.toolCalls = [];
@@ -4879,6 +4898,10 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
 // Surface a detected TUI prompt to the user as a multiple-choice question.
 async function handleInteractivePrompt(session, prompt) {
   if (!session.sendCallback) return;
+  if (prompt.questionComplete === false) {
+    session.sendCallback(INCOMPLETE_PROMPT_NOTICE);
+    return;
+  }
   // Surface claude's explanatory prose (rendered above the menu) BEFORE the
   // question, so the user has the reasoning when choosing. In iv-mode that
   // prose only reaches the transcript after the answer, but it's on the live
@@ -4902,7 +4925,14 @@ async function handleInteractivePrompt(session, prompt) {
         // Self-clear so a stale capture can't suppress an unrelated later message.
         session.suppressPreambleTimer = setTimeout(() => { session._suppressPreambleText = null; }, 600_000);
         if (typeof session.suppressPreambleTimer.unref === 'function') session.suppressPreambleTimer.unref();
-        withMessageModel(session, sessionMessageModel(session), () => session.sendCallback(preamble));
+        // The agent's own words before its question: a reply like any
+        // other, tagged with its turn's causes (see flushResponse).
+        flushingReplyCauses = replyTurnCauses(session);
+        try {
+          withMessageModel(session, sessionMessageModel(session), () => session.sendCallback(preamble));
+        } finally {
+          flushingReplyCauses = null;
+        }
       }
     } catch (e) { debug('extractPreamble failed:', e?.message); }
   }
@@ -4945,7 +4975,7 @@ async function handleInteractivePrompt(session, prompt) {
   ].join('');
   const plain = [
     'Claude is asking:',
-    prompt.question || '',
+    promptQuestionForDisplay(prompt),
     '',
     ...optionLines,
     '',
@@ -4956,10 +4986,16 @@ async function handleInteractivePrompt(session, prompt) {
 
 // If the session has a pending TUI prompt and the user's message looks like
 // a valid response, send the keystroke and return true (so the message isn't
-// also forwarded to claude as a regular user message).
+// also forwarded to claude as a regular user message). 'refused' consumes
+// unsafe answers without recording them as delivered turn causes.
 function maybeResolveInteractivePrompt(session, userText) {
   const p = session.pendingInteractivePrompt;
   if (!p) return false;
+  if (p.questionComplete === false) {
+    if (/^!(esc|escape|stop)$/i.test((userText || '').trim())) return false;
+    session.sendCallback?.(INCOMPLETE_PROMPT_NOTICE);
+    return 'refused';
+  }
   const trimmed = (userText || '').trim().toLowerCase();
   const mirrorAnswer = (text) => recordUserAnswer(session, text);
 
@@ -5213,23 +5249,14 @@ function handleInteractiveScreenUpdate(session, update) {
 // Safety net for iv-mode: the detector emits `unclassified-prompt` when the
 // settled screen looks like a selection menu it couldn't parse into buttons
 // (e.g. option labels too long). Without this the user would be blind while the
-// TUI waits. Surface a best-effort, cleaned screen dump so they can answer; a
-// later bare number/letter reply is sent as raw keystrokes (see the message
-// handler) to drive the open menu. Detector-side dedup prevents repeats.
-function handleUnclassifiedPrompt(session, { screen }) {
+// TUI waits. Surface a refusal with a cancellation route; an unparsed screen
+// cannot establish the full question. Detector-side dedup prevents repeats.
+function handleUnclassifiedPrompt(session, _update) {
   if (!session.sendCallback) return;
-  // Clean the raw screen: drop blank lines, keep the tail (the menu sits at the
-  // bottom), and cap length so we don't dump the whole terminal.
-  const cleaned = String(screen || '')
-    .split('\n')
-    .map(l => l.replace(/\s+$/, ''))
-    .filter(l => l.trim().length > 0)
-    .slice(-20)
-    .join('\n')
-    .slice(0, 1500);
-  if (!cleaned) return;
-  const plain = `⚠️ Claude is waiting for input I couldn't turn into buttons. Reply with the option number shown (or send !esc to cancel):\n\n${cleaned}`;
-  session.sendCallback(plain);
+  // Unparsed screens cannot prove that the command/question is complete.
+  // Do not turn a cropped screen dump into a raw-keystroke approval route.
+  session.pendingInteractivePrompt = null;
+  session.sendCallback(INCOMPLETE_PROMPT_NOTICE);
   session.pendingUnclassifiedPrompt = true;
   // Unconditional (dedupes internally) — see the matching iv-prompt handler.
   journalSessionState(session, 'waiting');
@@ -5702,7 +5729,7 @@ function handleSubagentEvent(session, { agentId, label, agentType, workflowRunId
       if (text && !isFiller) {
         // Route to the child convo, no 🔀[label] prefix (spec PR B: drop the
         // parent-prefixed path). splitMessage keeps a long dump under the cap.
-        for (const chunk of splitMessage(text)) {
+        for (const chunk of splitMessage(claudePublish.text(text))) {
           journalPublisher.publishText(convoId, { body: chunk, from: 'assistant', ...messageModel(child.model) });
         }
         session.lastActivityAt = Date.now();
@@ -5728,12 +5755,11 @@ function handleSubagentEvent(session, { agentId, label, agentType, workflowRunId
         session.lastActivityAt = Date.now();
         continue;
       }
-      const body = formatSubagentToolBody(block.name, block.input || {});
+      const { body, step } = claudePublish.tool(block.name, block.input || {});
       if (!body) continue;
       // `step` is the same call as data (lib/subagent-tool-format.js): clients
       // read it for the plain-English activity line; older clients ignore it
       // and render the body exactly as before.
-      const step = subagentToolStep(block.name, block.input || {});
       journalPublisher.publishText(convoId, { body, from: 'assistant', ...(step ? { step } : {}) });
       session.lastActivityAt = Date.now();
     }
@@ -5962,7 +5988,14 @@ function handleClaudeEvent(session, event) {
       const content = event.message?.content;
       if (!Array.isArray(content)) break;
 
-      const isPartial = event.message?.stop_reason === null;
+      // Claude emits `assistant` after a content block is complete, in both
+      // stream-json and the interactive transcript. stop_reason can still be
+      // null: it describes the API message, not this block's completeness.
+      // Actual partial text arrives as `stream_event`, which we do not publish.
+      // Interrupted blocks are the exception: stdout and transcripts carry
+      // different explicit abort flags. Their text must stay withheld even if
+      // the following result repeats it without those flags.
+      const isAborted = event.aborted === true || event.isAbortedMidStream === true;
       const messageId = event.message?.id;
 
       let textParts = content.filter(b => b.type === 'text' && b.text).map(b => b.text);
@@ -5983,32 +6016,14 @@ function handleClaudeEvent(session, event) {
       }
 
       if (!isFiller && textParts.length > 0) {
-        if (isPartial && messageId && session._lastAssistantMsgId === messageId) {
-          session.responseBuffer = textParts.join('');
-        } else if (!isPartial && messageId && session._lastAssistantMsgId === messageId) {
-          session.responseBuffer = textParts.join('');
-        } else {
-          if (session.responseBuffer.trim() && !session.waitingForAnswer) {
-            flushResponse(session);
-          }
-          session.responseBuffer = session.waitingForAnswer ? '' : textParts.join('');
+        // Separate completed blocks can share a message id. Publish the prior
+        // block instead of treating the new one as a cumulative replacement.
+        if (session.responseBuffer.trim() && !session.waitingForAnswer) {
+          flushResponse(session);
         }
-        session._lastAssistantMsgId = messageId;
+        session.responseBuffer = session.waitingForAnswer ? '' : textParts.join('');
+        session._responseIsPartial = isAborted && Boolean(session.responseBuffer);
         session._responseModel = sessionMessageModel(session);
-
-        // Stream in-progress assistant text to viewing Matron clients. Only on
-        // isPartial (stop_reason === null): those are the growing-text deltas
-        // print-mode emits under --include-partial-messages. iv-mode reads
-        // complete messages from the on-disk transcript (no partials), so it
-        // simply gets the durable final message with no overlay — the "they
-        // differ" the brief notes, handled by this gate. Gated on a present
-        // messageId so the overlay keys stably per message. responseBuffer is
-        // the full cumulative text (replace_text, latest-wins). The final
-        // message is retired by the durable publish carrying this ref (see
-        // flushResponse -> sendToRoom), so no stream frame is sent on complete.
-        if (isPartial && messageId) {
-          journalStream(session, messageId, session.responseBuffer);
-        }
 
         // iv-mode: flush this assistant chunk NOW rather than waiting for
         // /turn-end. Two reasons: (1) the Stop hook races the transcript
@@ -6018,7 +6033,7 @@ function handleClaudeEvent(session, event) {
         // buffer forever, giving the user a stuck "typing…" indicator and
         // no visible progress. Print-mode keeps its existing accumulate-
         // and-flush-on-result flow.
-        if (session.iv && !isPartial && session.responseBuffer.trim() && !session.waitingForAnswer) {
+        if (session.iv && session.responseBuffer.trim() && !session.waitingForAnswer) {
           // If this assistant text is the prose we already surfaced as a
           // preamble (before an AskUserQuestion), drop the post-answer
           // duplicate instead of flushing it again. Only fires for a complete
@@ -6119,7 +6134,7 @@ function handleClaudeEvent(session, event) {
             // writes (`<liveLogDir>/matron-cmd-<tool_use_id>.log`). If MATRON_BASH_TEE
             // was disabled at spawn, the file won't exist and the viewer will
             // show its "Output expired" / WS-failed state.
-            const displayCommand = input.command;
+            const displayCommand = claudePublish.text(input.command);
             const liveToolUseId = block.id;
             const liveLogPath = liveLogPathFor(liveToolUseId);
 
@@ -6148,6 +6163,7 @@ function handleClaudeEvent(session, event) {
                 // uses keep the untruncated displayCommand.
                 const streamCommand = String(displayCommand).slice(0, 2000);
                 const pump = createToolStreamPump({
+                  deferPublication: true,
                   logPath: liveLogPath,
                   convoId: journalConvoId,
                   messageRef: liveToolUseId,
@@ -6210,7 +6226,7 @@ function handleClaudeEvent(session, event) {
           } else if (toolName === 'WebFetch' && input.url) {
             indicator = `🌐 ${input.url}`;
           } else if (toolName === 'Task' || toolName === 'Agent') {
-            const desc = (input.description || input.prompt || '').slice(0, 80);
+            const desc = claudePublish.text(input.description || input.prompt || '').slice(0, 80);
             indicator = `🔀 Subtask: ${desc}`;
             isKeyEvent = true;
             // Trigger the subagent watcher's discovery burst — the new
@@ -6352,7 +6368,7 @@ function handleClaudeEvent(session, event) {
       // Send collected tool calls as one message before the result (only if showWorking)
       if (session.toolCalls.length > 0 && session.showWorking && session.sendCallback) {
         const toolSummary = session.toolCalls.join('\n');
-        const chunks = splitMessage(toolSummary);
+        const chunks = splitMessage(claudePublish.text(toolSummary));
         for (const chunk of chunks) {
           session.sendCallback(chunk);
         }
@@ -6425,14 +6441,15 @@ function handleClaudeEvent(session, event) {
         session.pendingPlan = planText;
         session.pendingPlanDenialId = planDenial.tool_use_id;
 
-        const planPreview = planText.length > 500
-          ? planText.slice(0, 500) + '…'
-          : planText;
+        const safePlanText = claudePublish.text(planText);
+        const planPreview = safePlanText.length > 500
+          ? safePlanText.slice(0, 500) + '…'
+          : safePlanText;
 
         const plainPlan = `--- Plan Ready ---\n\n${planPreview}\n\nReply "build" to execute, or send feedback.`;
         session.sendCallback(plainPlan);
         // The card's mirror in the tracker (lib/plan-approval-items.js).
-        void planItems.opened(session, planText, { toolUseId: planDenial.tool_use_id });
+        void planItems.opened(session, safePlanText, { toolUseId: planDenial.tool_use_id });
       }
 
       // Held for a steered turn: the turn-end work below waits for its result.
@@ -6875,6 +6892,10 @@ function flushResponse(session) {
   session._responseModel = undefined;
 
   if (!text) return;
+  if (session.agent !== 'codex') {
+    text = session._responseIsPartial ? '[Output withheld: incomplete assistant message]' : claudePublish.text(text);
+    session._responseIsPartial = false;
+  }
 
   // /context reports get trimmed to their Model/Tokens headline — the full
   // table dump is noise on a phone-sized screen. /context-full (rewritten to
@@ -6909,11 +6930,18 @@ function flushResponse(session) {
 
   if (session.sendCallback) {
     const chunks = splitMessage(text);
-    withMessageModel(session, stamp, () => {
-      for (const chunk of chunks) {
-        session.sendCallback(chunk);
-      }
-    });
+    // The callback drives sendToRoom synchronously (see armReplyRef above),
+    // which tags each chunk's text event with these causes.
+    flushingReplyCauses = replyTurnCauses(session);
+    try {
+      withMessageModel(session, stamp, () => {
+        for (const chunk of chunks) {
+          session.sendCallback(chunk);
+        }
+      });
+    } finally {
+      flushingReplyCauses = null;
+    }
   }
   // Remember which ref this reply's text event carried (session._lastReplyRef)
   // for the turn-end summary pass — unless the pass will never see this reply
@@ -8071,6 +8099,10 @@ function deduplicateFilename(dir, filename) {
 // exactly the re-publish loop the return path must avoid (the journal
 // already has the user's own row for that content), so with the flag set
 // sendToRoom publishes nothing.
+// The causes of the reply flushResponse is sending right now (null
+// otherwise): set around its synchronous sendCallback loop.
+let flushingReplyCauses = null;
+
 async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = null } = {}) {
   // Journal mirror: every session reply and bridge notice that flows through
   // here is fine to mirror as-is (v1 doesn't distinguish the two). Rooms with
@@ -8079,6 +8111,12 @@ async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = nu
     const journalSession = sessions.get(roomId);
     if (journalSession) {
       const payload = { body: text, from: 'assistant', ...journalSession._journalMessageModel, ...(notice ? { notice } : {}) };
+      // An agent reply names what started its turn, so a client can show the
+      // replies to the user's own messages apart from the rest. Only a reply
+      // flushResponse is sending carries them (bridge lines that come through
+      // here without a notice tag do not), and they are the causes of the
+      // session that produced it, read when it flushed.
+      if (!notice && flushingReplyCauses) payload.turn_causes = flushingReplyCauses;
       // Thread the streaming overlay's ref into the durable message so a
       // viewing client retires its overlay by ref (payload.message_ref is the
       // only channel the server exposes to a client — the durable event shape
@@ -8113,15 +8151,13 @@ async function sendLiveOutputEvent(session, { command }) {
   // not here: live viewers get the command from the stream meta frames, and
   // history gets it from the finalize payload (spec §5.3). No viewer_url /
   // expires_at anywhere — live output rides the journal protocol.
-  journalActivity(session, 'tool', truncateActivityDetail(command));
+  journalActivity(session, 'tool', truncateActivityDetail(claudePublish.text(command)));
   return true;
 }
 
 // Completion seam for a journal-streamed Bash command: stop the pump, flush
-// whatever it hasn't caught up to yet, read only the tee log's TAIL via a
-// positioned read (never the whole file — see finalizeToolStreamEntry),
-// upload that tail as a media blob (with a truncation marker line prepended
-// when the read was actually capped), and publish the durable tool_output
+// any pending work, read a bounded log, redact complete records (withhold
+// incomplete ones), upload the safe bytes, and publish the durable tool_output
 // completion (spec §5.3) whose payload.message_ref retires the live overlay
 // on viewing clients and frees the server-side buffer. Called from the
 // tool_result handler (normal end, denied included) and killSession
@@ -8181,25 +8217,18 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
           await handle.close().catch(() => {});
         }
       } /* else denied / tee disabled at spawn: no log file — finalize anyway */
+      // A tail slice can begin inside a secret whose key/header was discarded.
+      // Withhold incomplete logs; otherwise redact the complete record BEFORE
+      // producing either a download or a snippet. Never upload raw log bytes.
+      if (logBuf) {
+        logBuf = Buffer.from(claudePublish.log(logBuf, {
+          complete: exitCode !== null && !truncated && logSize <= TOOL_LOG_UPLOAD_MAX_BYTES && logBuf.length === logSize,
+        }), 'utf8');
+      }
       let blobRef = null;
       if (logBuf && logBuf.length > 0) {
-        // logBuf is already the tail-capped read above: the end of a long
-        // log (the failure, the summary) is worth more than its head. When
-        // the true on-disk size exceeded the cap, prepend a marker line to
-        // the UPLOADED bytes only — never the snippet (derived from logBuf
-        // below, untouched by this), and never opts.truncated in the
-        // payload (that field means something else entirely: matron-tee's
-        // own per-command output cap) — so a blob reader knows it's looking
-        // at a silent tail slice, not the whole log.
-        const wasCapped = logSize > TOOL_LOG_UPLOAD_MAX_BYTES;
-        const uploadBytes = wasCapped
-          ? Buffer.concat([
-              Buffer.from(`[log truncated: showing last ${TOOL_LOG_UPLOAD_MAX_BYTES} of ${logSize} bytes]\n`, 'utf-8'),
-              logBuf,
-            ])
-          : logBuf;
         const media = await journalPublisher.uploadMedia({
-          bytes: uploadBytes,
+          bytes: logBuf,
           contentType: 'text/plain; charset=utf-8',
           name: `tool-output-${toolUseId}.log`,
         });
@@ -8214,7 +8243,7 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
       const text = tail ? decodeByteExact(tail).text : '';
       journalPublisher.finalizeToolOutput(entry.convoId, toolUseId, {
         message_ref: toolUseId,
-        command: entry.command,
+        command: claudePublish.text(entry.command),
         exit_code: exitCode,
         denied,
         truncated,
@@ -10065,6 +10094,7 @@ async function handleCommand(roomId, text, sendReply) {
 // `silent` marks a line that is only a record (see timerCardPayload): the
 // journal and the apps show it and tell nobody.
 function journalPublishNotice(convoId, body, notice = null, { silent = false } = {}) {
+  body = claudePublish.text(body);
   // An empty body is no notice (a retried resume note's later attempts ask for none).
   if (!JOURNAL_ENABLED || !convoId || !body) return;
   try {
@@ -10231,29 +10261,17 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     return;
   }
 
-  if (session.iv && maybeResolveInteractivePrompt(session, trimmed)) {
-    session.pendingUnclassifiedPrompt = false;
-    joinHeldTurn(session, causes);
+  const interactiveAnswer = session.iv && maybeResolveInteractivePrompt(session, trimmed);
+  if (interactiveAnswer) {
+    if (interactiveAnswer === true) {
+      session.pendingUnclassifiedPrompt = false;
+      joinHeldTurn(session, causes);
+    }
     return;
   }
 
   if (session.pendingUnclassifiedPrompt && session.iv && session.iv.alive && !trimmed.startsWith('!')) {
-    if (/^\d{1,3}$/.test(trimmed)) {
-      session.pendingUnclassifiedPrompt = false;
-      session.iv.respondToPrompt({ kind: 'numbered', key: trimmed }, { resetDetector: false });
-      joinHeldTurn(session, causes);
-      return;
-    }
-    if (/^[a-zA-Z]$/.test(trimmed)) {
-      session.pendingUnclassifiedPrompt = false;
-      session.iv.respondToPrompt({ kind: 'lettered', key: trimmed }, { resetDetector: false });
-      joinHeldTurn(session, causes);
-      return;
-    }
-    // Not a valid selector — do NOT type it into the still-open menu (it
-    // would desync the PTY). Notice instead of silently dropping it.
-    journalPublishNotice(journalConvoIdFor(session),
-      "That doesn't look like one of the options. Reply with the option number shown, or send !esc to cancel the menu.");
+    journalPublishNotice(journalConvoIdFor(session), INCOMPLETE_PROMPT_NOTICE);
     return;
   }
 
@@ -10300,6 +10318,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     sendRescueKeystroke: async (rescue) => {
       const ctx = journalSessionCommandCtx(session);
       if (rescue === 'enter') {
+        if (session.pendingInteractivePrompt?.questionComplete === false || session.pendingUnclassifiedPrompt) {
+          ctx.sendReply(INCOMPLETE_PROMPT_NOTICE);
+          return;
+        }
         try {
           session.iv.sendKeystroke('enter');
           ctx.sendReply('↵ Sent Enter to claude. If you had text queued in the input box, it should submit now.');
@@ -10309,8 +10331,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
         return;
       }
       try {
-        session.iv.sendKeystroke('esc');
-        session.pendingUnclassifiedPrompt = false;
+        if (!cancelInteractivePrompt(session)) {
+          ctx.sendReply('Could not send Esc: the interactive session is no longer running.');
+          return;
+        }
         if (session.busy) {
           session.busy = false;
           // Esc cancels the turn: the user deliberately ended it, so there is
@@ -10321,7 +10345,9 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           inflightMarker.noteTurnEnd(journalConvoIdFor(session));
           endTurn(session);
         }
-        ctx.sendReply('⎋ Sent Esc to claude (cancels the current turn / dismisses prompts).');
+        ctx.sendReply(session.iv.detector?.cancelling
+          ? '⎋ Sent Esc. Replies stay blocked until Claude confirms dismissal. If it does not, use /restart to recover.'
+          : '⎋ Sent Esc to claude (cancels the current turn / dismisses prompts).');
       } catch (err) {
         ctx.sendReply(`Could not send Esc: ${err.message}`);
       }
@@ -10462,9 +10488,10 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null } = 
   // what Matron was actually shown.
   if (session.iv && session.pendingInteractivePrompt) {
     const p = session.pendingInteractivePrompt;
+    if (p.questionComplete === false) return null;
     const built = promptButtons(p);
     if (built) {
-      const resolved = resolvePromptChoice(built.buttons, choice);
+      const resolved = resolveInteractivePromptChoice(p, choice);
       if (resolved) {
         const resp = promptResponseForButton(p, resolved.index);
         if (resp) {
@@ -10479,6 +10506,7 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null } = 
         }
       }
     }
+    if (choice != null) return null;
     // No option match (or promptButtons() returned null — a free-text-only /
     // multi-select prompt that was never journaled as structured `prompt`
     // options in the first place). Fall back to the prompt's own free-text
@@ -11758,6 +11786,7 @@ function pendingPeerFor(roomId) {
 function sessionOccupiedForRoomDelivery(session) {
   return !!session.busy || !!session._awaitingInputReady
     || !!session.waitingForAnswer || !!session.pendingInteractivePrompt
+    || !!session.pendingUnclassifiedPrompt
     || effortFlowHoldsInput(session) || signInDialogHoldsInput(session);
 }
 
@@ -13848,6 +13877,25 @@ function takeSensitive(sensitiveId, { approved }) {
   return { status: 200, body: { label: s.label, content: s.content, filename: s.filename } };
 }
 
+// View cards whose value this process no longer holds (a restart loses the
+// in-memory store and its expiry timers) are closed with a note, shortly
+// after start and then every few minutes (lib/sensitive-view.js).
+const VIEW_CARD_SWEEP_FIRST_MS = 60_000;
+const VIEW_CARD_SWEEP_EVERY_MS = 10 * 60_000;
+async function sweepLostViewCards() {
+  if (!journalHttpBase) return;
+  const r = await sweepViewCards({
+    list: (q) => itemsClient.list(q),
+    close: (id, body) => itemsClient.close(id, body),
+    boxName: () => journalPublisher.identity()?.name ?? null,
+    isLive: (secretId) => pendingSensitiveData.has(secretId),
+    log: console,
+  });
+  if (r.closed > 0) console.log(`[sensitive-view] closed ${r.closed} View card(s) whose value this box no longer holds`);
+}
+setTimeout(() => { sweepLostViewCards().catch(() => {}); }, VIEW_CARD_SWEEP_FIRST_MS).unref();
+setInterval(() => { sweepLostViewCards().catch(() => {}); }, VIEW_CARD_SWEEP_EVERY_MS).unref();
+
 // Pending print-mode permission prompts (spec 2026-08-10-auto-permission-mode).
 // The ask-user permission_request tool POSTs + polls; taps answer via the
 // journal prompt_reply perm: path. The TTL resolves from the same env var the
@@ -14394,6 +14442,10 @@ async function respondAgentChatRoute(res, data, handler, describe) {
   let status, resBody;
   try { ({ status, body: resBody } = await handler(data)); }
   catch (e) { status = 500; resBody = { error: e?.message || 'internal error' }; }
+  // Tracker, search and room tools can read the same prose as the journal
+  // proxy. Redact only this response copy, after tap verification and writes;
+  // the owner's apps still receive the stored link through their own channel.
+  resBody = redactViewerLinkFields(resBody);
   try { describe(status, resBody); } catch { /* debug lines must never break the response */ }
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(resBody));
@@ -15315,6 +15367,13 @@ const apiServer = createServer(async (req, res) => {
           }
           debug(`Cleaned up expired sensitive data: ${sensitiveId}`);
         }, ttlSeconds * 1000);
+
+        // Face ID is on but the account has no approval key: the link above
+        // went out plainly, so tell the person a key would put Face ID in
+        // front of it. After the share, never awaited, never failing it.
+        if (needsApproval === false && convoId && process.env.MATRON_SENSITIVE_FACE_ID === '1') {
+          approvalKeyNotice.maybeFile({ convoId, label, oneTime: record.oneTime }).catch(() => {});
+        }
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({

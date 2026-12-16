@@ -190,7 +190,7 @@ describe('missions wiring', () => {
   });
 
   it('every instruction file asks for a short mission name', () => {
-    const line = 'Give every mission a short `name` (≤20 characters): conversations on it are named "[xx] <name>" in the apps, so keep it recognisable.';
+    const line = 'Give every mission a `name` (≤80 characters): conversations on it are named "[xx] <name>" in the apps, and chat lists show its first 20, so lead with the words that make it recognisable.';
     expect(claudeMd).toContain(line);
     expect(codexMd).toContain(line);
     expect(coordinatorPlaybook()).toContain(line);
@@ -209,7 +209,7 @@ describe('missions wiring', () => {
     expect(slice('mission_leave', 'mission_get')).toMatch(/num: z\.number\(\)\.int\(\)\.min\(1\)/);
     // The short name (≤20 chars) the journal names the mission's conversations by.
     for (const [from, to] of [['mission_start', 'mission_create'], ['mission_create', 'milestone_post'], ['mission_update', 'mission_status']]) {
-      expect(slice(from, to)).toMatch(/name: z\.string\(\)\.optional\(\)\.describe\("A short name of at most 20 characters that becomes the conversation's name in the apps; the title stays the full description"\)/);
+      expect(slice(from, to)).toMatch(/name: z\.string\(\)\.optional\(\)\.describe\("A name of at most 80 characters that becomes the conversation's name in the apps\. Chat lists show its first 20, so lead with the words that identify the work; the title stays the full description"\)/);
     }
     expect(slice('mission_join', 'mission_leave')).not.toMatch(/already belongs/);
     expect(askUser).not.toMatch(/already belongs to another mission/);

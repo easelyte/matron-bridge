@@ -3,7 +3,7 @@ import { steerOriginFromCauses } from '../lib/claude-steer.js';
 import {
   CAUSE_KINDS, CAUSES_MAX, CAUSE_REF_MAX,
   cause, userMessageCause, itemCause, routineCause, spawnOutcomeCause, roomMessageCause, roomBatchCauses, roomIdemCause, roomFrameCause, bridgeCause, carryOnCause, plainCause, spawnedCause,
-  mergeCauses, mergeTurnCauses, mergeIntoTurn, queueCauses, tagCauses, tappedAction, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, causesForAsk,
+  mergeCauses, mergeTurnCauses, mergeIntoTurn, queueCauses, tagCauses, tappedAction, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, causesForAsk, replyTurnCauses,
 } from '../lib/turn-cause.js';
 
 const NOW = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
@@ -450,5 +450,32 @@ describe('itemCause on an integration item', () => {
   });
   it('an integration cause never counts as the user steering', () => {
     expect(steerOriginFromCauses([{ cause: [itemCause({ num: 7, source: SRC, comment: { created_at: at, action: 'yes' } })] }])).toBe(null);
+  });
+});
+
+describe('replyTurnCauses', () => {
+  it('is null with no open turn', () => {
+    expect(replyTurnCauses({})).toBeNull();
+    expect(replyTurnCauses(null)).toBeNull();
+    expect(replyTurnCauses({ currentTurn: { causes: null } })).toBeNull();
+  });
+
+  it('names each cause by kind and ref, without timestamps', () => {
+    const session = {};
+    beginTurn(session, [userMessageCause('c1', 42), roomMessageCause('r1', 7), plainCause('alert')]);
+    expect(replyTurnCauses(session)).toEqual([
+      { kind: 'user_message', ref: 'c1:42' },
+      { kind: 'room_message', ref: 'room:r1@7' },
+      { kind: 'alert' },
+    ]);
+  });
+
+  it('a reply flushed just after its turn ended keeps that turn; a new turn replaces it', () => {
+    const session = {};
+    beginTurn(session, [userMessageCause('c1', 42)]);
+    endTurn(session);
+    expect(replyTurnCauses(session)).toEqual([{ kind: 'user_message', ref: 'c1:42' }]);
+    beginTurn(session, [plainCause('alert')]);
+    expect(replyTurnCauses(session)).toEqual([{ kind: 'alert' }]);
   });
 });

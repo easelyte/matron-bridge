@@ -123,6 +123,7 @@ describe('subagentToolStep', () => {
   it('is published with the body on the subagent text event', () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const source = fs.readFileSync(path.join(here, '..', 'index.js'), 'utf8');
-    expect(source).toMatch(/const step = subagentToolStep\(block\.name, block\.input \|\| \{\}\);\s*journalPublisher\.publishText\(convoId, \{ body, from: 'assistant', \.\.\.\(step \? \{ step \} : \{\}\) \}\);/);
+    expect(source).toContain('const { body, step } = claudePublish.tool(block.name, block.input || {});');
+    expect(source).toContain("journalPublisher.publishText(convoId, { body, from: 'assistant', ...(step ? { step } : {}) });");
   });
 });

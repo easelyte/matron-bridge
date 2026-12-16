@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createSensitiveView, viewSubject, liveKeysFrom, VIEW_ACTION } from '../lib/sensitive-view.js';
+import { createSensitiveView, viewSubject, liveKeysFrom, sweepViewCards, LOST_CARD_COMMENT, VIEW_ACTION, VIEW_LABEL } from '../lib/sensitive-view.js';
 import { createApprovalGate } from '../lib/approval-gate.js';
 import { promptDigest } from '../lib/items-approval.js';
 import { sign, otherKeyPem, vectors, SIGNED_AT, UNIX, tempKeys, PINNED } from './approval-helpers.js';
@@ -122,5 +122,56 @@ describe.skipIf(!UNIX)('sensitive view, keys pinned on the box', () => {
     } finally {
       t.cleanup();
     }
+  });
+});
+
+describe('closing View cards whose value the box no longer holds', () => {
+  const T = 1_000_000_000;
+  const card = (secret, { box = 'box-a', created = T - 600_000, id = `it_${secret}` } = {}) =>
+    ({ id, state: 'open', created_at: created, labels: [VIEW_LABEL], subject: viewSubject({ box, secretId: secret }) });
+
+  function run(pages, { live = [], boxName = 'box-a' } = {}) {
+    const closed = [];
+    const queries = [];
+    let i = 0;
+    return sweepViewCards({
+      list: async (q) => { queries.push(q); return pages[i++] ?? { status: 200, data: { items: [] } }; },
+      close: async (id, body) => { closed.push({ id, body }); return { status: 200, data: {} }; },
+      boxName,
+      isLive: (s) => live.includes(s),
+      now: () => T,
+      log: { warn() {} },
+    }).then((r) => ({ r, closed, queries }));
+  }
+
+  it('closes this box\'s open cards whose value is gone, with a note', async () => {
+    const { r, closed, queries } = await run([{ status: 200, data: { items: [card('lost'), card('kept')] } }], { live: ['kept'] });
+    expect(r.closed).toBe(1);
+    expect(closed).toEqual([{ id: 'it_lost', body: { resolution: 'cancelled', comment: LOST_CARD_COMMENT } }]);
+    expect(queries[0]).toMatchObject({ label: VIEW_LABEL, state: 'open' });
+  });
+
+  it('leaves other boxes\' cards, fresh cards and cards with no View subject alone', async () => {
+    const items = [
+      card('other', { box: 'box-b' }),
+      card('fresh', { created: T - 10_000 }),
+      { id: 'it_plain', state: 'open', created_at: T - 600_000, labels: [VIEW_LABEL], subject: { op: 'something_else', box: 'box-a', secret: 'x' } },
+    ];
+    const { r, closed } = await run([{ status: 200, data: { items } }]);
+    expect(r.closed).toBe(0);
+    expect(closed).toEqual([]);
+  });
+
+  it('follows the next page', async () => {
+    const { r } = await run([
+      { status: 200, data: { items: [card('a')], next_cursor: 'c1' } },
+      { status: 200, data: { items: [card('b')] } },
+    ]);
+    expect(r.closed).toBe(2);
+  });
+
+  it('does nothing before the box knows its name, or when the list fails', async () => {
+    expect((await run([], { boxName: null })).r.skipped).toBe('no_identity');
+    expect((await run([{ status: 0, data: null }])).r.skipped).toBe('list_failed');
   });
 });

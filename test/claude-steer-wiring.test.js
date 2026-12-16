@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as steer from '../lib/claude-steer.js';
+import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { sendPrintInterrupt, applyInterruptAck } from '../lib/print-interrupt.js';
 import { markJournalOrigin, planQueueFlush } from '../lib/queue-flush.js';
 import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginOrJoinTurn } from '../lib/turn-cause.js';
@@ -50,6 +51,7 @@ function setup({ session: overrides = {}, steerEnabled = true } = {}) {
     Date, JSON, Map, Set, Promise, Math, Number, String, Object, Array, Boolean, Error,
     setTimeout, clearTimeout,
     ...steer,
+    claudePublish: createClaudePublishGuard(),
     sendPrintInterrupt, applyInterruptAck,
     CLAUDE_STEER_ENABLED: steerEnabled,
     roomId: 'room', cwd: '.', shuttingDown: false,
@@ -776,6 +778,17 @@ describe('review follow-ups', () => {
     expect(h.session.sendCallback).toHaveBeenCalledWith('--- Plan Ready ---\n\ndo it\n\nReply "build" to execute, or send feedback.');
     expect(h.context.planItems.opened).toHaveBeenCalledTimes(1);
     expect(h.context.journalPublishNotice).not.toHaveBeenCalledWith('convo', steer.STEER_PROMPT_SUPERSEDED_NOTICE);
+  });
+
+  it('redacts a complete plan before the preview cap and tracker copy', () => {
+    const h = setup();
+    h.session.sendCallback = vi.fn();
+    const event = planResult();
+    event.permission_denials[0].tool_input.plan = 'token="' + 'fixture-data\n'.repeat(90) + '"';
+    h.context.handleClaudeEvent(h.session, event);
+    expect(h.session.sendCallback.mock.calls[0][0]).not.toContain('fixture-data');
+    expect(h.context.planItems.opened.mock.calls[0][1]).not.toContain('fixture-data');
+    expect(h.session.pendingPlan).toContain('fixture-data');
   });
 
   it('a question the turn ended on is superseded during a hold, and its reply text still flushes', () => {
