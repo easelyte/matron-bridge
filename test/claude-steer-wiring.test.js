@@ -178,17 +178,26 @@ describe('steer refusal logging', () => {
     expect(log).toHaveBeenCalledWith('[steer] not steered, room room: flush-refused');
   });
 
-  it('stays silent when steering is off, the session is idle, or the check is not a user attempt', () => {
-    const off = setup({ steerEnabled: false });
-    const offLog = logged(off);
-    off.context.trySteerEntry(off.session, userEntry());
-    const idle = setup({ session: { busy: false } });
-    const idleLog = logged(idle);
-    idle.context.trySteerEntry(idle.session, userEntry());
+  it.each([
+    ['steer-disabled', { steerEnabled: false }],
+    ['agent=undefined', { session: { agent: undefined } }],
+    ['agent=codex', { session: { agent: 'codex' } }],
+    ['not-busy', { session: { busy: false } }],
+  ])('logs %s only when requested', (reason, options) => {
+    const h = setup(options);
+    const log = logged(h);
+    expect(h.context.claudeSteerEligible(h.session, [userEntry()])).toBe(false);
+    expect(log).not.toHaveBeenCalled();
+    expect(h.context.trySteerEntry(h.session, userEntry())).toBe(false);
+    expect(log).toHaveBeenCalledExactlyOnceWith(`[steer] not steered, room room: ${reason}`);
+    expect(h.stdinWrite).not.toHaveBeenCalled();
+  });
+
+  it('stays silent for a later refusal when logging is not requested', () => {
     const h = setup({ session: { pendingInterrupt: { id: 1 } } });
     const log = logged(h);
-    h.context.claudeSteerEligible(h.session, [userEntry()]);
-    expect([offLog, idleLog, log].map((l) => l.mock.calls.length)).toEqual([0, 0, 0]);
+    expect(h.context.claudeSteerEligible(h.session, [userEntry()])).toBe(false);
+    expect(log).not.toHaveBeenCalled();
   });
 });
 

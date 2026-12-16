@@ -3,6 +3,8 @@ import {
   STEER_HOLD_BACKSTOP_MS, applySteerLifecycle, beginSteerHold, buildSteerLine, canSteerClaude,
   claudeSteerEnabled, endSteerHold, noteSteerWritten, takeUnstartedSteers, resetClaudeSteer, steerOriginFromCauses, steerPendingTurn,
 } from '../lib/claude-steer.js';
+import { markBridgeOrigin } from '../lib/queue-flush.js';
+import { plainCause, tagCauses } from '../lib/turn-cause.js';
 
 function steerable(overrides = {}) {
   return {
@@ -46,8 +48,50 @@ describe('steerOriginFromCauses', () => {
 });
 
 describe('canSteerClaude', () => {
+  const queuedText = (text, kind = 'user_message') => tagCauses([{ type: 'text', text }], plainCause(kind));
+
   it('accepts plain user text into a running, initialised print-mode turn', () => {
     expect(canSteerClaude(steerable(), ctx())).toEqual({ ok: true });
+  });
+
+  it.each([
+    ['a subagent outcome', [plainCause('spawn_outcome')]],
+    ['a reminder', [plainCause('reminder')]],
+    ['an agent room message', [plainCause('room_message')]],
+    ['another bridge event', [plainCause('other')]],
+    ['an event without a recorded cause', null],
+  ])('accepts user text into a turn started by %s', (_label, causes) => {
+    const session = steerable({ currentTurn: { causes } });
+    expect(canSteerClaude(session, ctx())).toEqual({ ok: true });
+  });
+
+  it('refuses a room turn started by another person', () => {
+    const session = steerable({
+      currentTurn: { causes: [plainCause('room_message')] },
+      foreignTurn: { person: 'peer' },
+      queuedMessages: [queuedText('earlier')],
+    });
+    expect(canSteerClaude(session, ctx())).toEqual({ ok: false, reason: 'foreign-turn' });
+  });
+
+  it('accepts user text past a queue of only the user’s own plain text', () => {
+    const queuedMessages = [queuedText('first'), queuedText('second')];
+    expect(canSteerClaude(steerable({ queuedMessages }), ctx())).toEqual({ ok: true });
+  });
+
+  it.each([
+    ['an injected turn', queuedText('reminder', 'reminder')],
+    ['a room message', queuedText('room message', 'room_message')],
+    ['a tracker reply', queuedText('reply', 'item_reply')],
+    ['a tracker tap', queuedText('answer', 'item_tap')],
+    ['a bridge-origin entry', markBridgeOrigin(queuedText('injected text'))],
+    ['an attachment', tagCauses([{ type: 'image' }], plainCause('user_message'))],
+    ['media represented as text', Object.assign(queuedText('transcript'), { queuedMedia: true })],
+    ['a command', queuedText('/compact')],
+    ['a magic word', queuedText('send')],
+  ])('refuses a mixed queue containing %s', (_label, entry) => {
+    const queuedMessages = [queuedText('earlier'), entry];
+    expect(canSteerClaude(steerable({ queuedMessages }), ctx()).reason).toBe('queue-not-empty');
   });
 
   it('accepts the session queue itself as the batch being flushed', () => {
