@@ -86,12 +86,24 @@ describe('canSteerClaude', () => {
     ['a tracker tap', queuedText('answer', 'item_tap')],
     ['a bridge-origin entry', markBridgeOrigin(queuedText('injected text'))],
     ['an attachment', tagCauses([{ type: 'image' }], plainCause('user_message'))],
-    ['media represented as text', Object.assign(queuedText('transcript'), { queuedMedia: true })],
     ['a command', queuedText('/compact')],
     ['a magic word', queuedText('send')],
   ])('refuses a mixed queue containing %s', (_label, entry) => {
     const queuedMessages = [queuedText('earlier'), entry];
     expect(canSteerClaude(steerable({ queuedMessages }), ctx()).reason).toBe('queue-not-empty');
+  });
+
+  it('accepts user text past a queue holding the user’s own media, but not bridge-origin or command media', () => {
+    const media = (text, extra = {}) => Object.assign(tagCauses([{ type: 'text', text }, { type: 'image' }], plainCause('user_message')), { queuedMedia: true }, extra);
+    expect(canSteerClaude(steerable({ queuedMessages: [media('look'), media('')] }), ctx())).toEqual({ ok: true });
+    expect(canSteerClaude(steerable({ queuedMessages: [markBridgeOrigin(media('x'))] }), ctx()).reason).toBe('queue-not-empty');
+    expect(canSteerClaude(steerable({ queuedMessages: [media('/compact')] }), ctx()).reason).toBe('queue-not-empty');
+  });
+
+  it('allows an empty caption only for media', () => {
+    expect(canSteerClaude(steerable(), ctx({ text: '', media: true }))).toEqual({ ok: true });
+    expect(canSteerClaude(steerable(), ctx({ text: '' })).reason).toBe('empty');
+    expect(canSteerClaude(steerable(), ctx({ text: '/x', media: true })).reason).toBe('command');
   });
 
   it('accepts the session queue itself as the batch being flushed', () => {
