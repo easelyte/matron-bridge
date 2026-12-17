@@ -2,7 +2,10 @@ import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { formatAndRoute, redactAndRoute } from '../lib/codex-event-format.js';
+import {
+  formatAndRoute, redactAndRoute, trimCommandOutput,
+  OUTPUT_HEAD_BYTES, OUTPUT_TAIL_BYTES,
+} from '../lib/codex-event-format.js';
 import { createJournalPublisher } from '../lib/journal-publisher.js';
 import { createPublishRedactor } from '../lib/redact.js';
 
@@ -794,5 +797,76 @@ describe('formatAndRoute known protocol events', () => {
     expect(calls.filter(call => call.method === 'publishText')).toEqual([]);
     expect(calls).toContainEqual({ method: 'publishActivity', args: [ctx.convoId, 'tool', 'Todo list'] });
     expect(ctx.state.durableEvents).toBe(0);
+  });
+});
+
+describe('command output display cap', () => {
+  const MARKER_RE = /\n… (\d+ B|[\d.]+ [KM]B) trimmed …\n/;
+
+  it('passes output within the cap through unchanged', () => {
+    const exact = 'a'.repeat(OUTPUT_HEAD_BYTES + OUTPUT_TAIL_BYTES);
+    expect(trimCommandOutput(exact)).toBe(exact);
+    expect(trimCommandOutput('')).toBe('');
+    expect(trimCommandOutput(undefined)).toBeUndefined();
+    expect(trimCommandOutput(42)).toBe(42);
+  });
+
+  it('keeps the first 1024 and last 3072 bytes around one marker', () => {
+    const body = Array.from({ length: 50000 }, (_, i) => String.fromCharCode(97 + (i % 26))).join('');
+    const out = trimCommandOutput(body);
+    expect(out).toBe(`${body.slice(0, 1024)}\n… 45 KB trimmed …\n${body.slice(-3072)}`);
+    expect(out.match(/trimmed/g)).toHaveLength(1);
+  });
+
+  it('labels small trims in bytes', () => {
+    const out = trimCommandOutput('x'.repeat(4096 + 10));
+    expect(out).toContain('\n… 10 B trimmed …\n');
+  });
+
+  it('keeps multi-byte characters intact at both cut points', () => {
+    // 3-byte chars; offsets 1024 and len-3072 fall mid-character for this prefix.
+    const body = 'a' + '€'.repeat(5000);
+    const out = trimCommandOutput(body);
+    expect(out).not.toContain('�');
+    const [head, tail] = out.split(MARKER_RE).filter((_, i) => i !== 1);
+    expect(Buffer.byteLength(head)).toBeLessThanOrEqual(OUTPUT_HEAD_BYTES);
+    expect(Buffer.byteLength(head)).toBeGreaterThan(OUTPUT_HEAD_BYTES - 4);
+    expect(Buffer.byteLength(tail)).toBeLessThanOrEqual(OUTPUT_TAIL_BYTES);
+    expect(Buffer.byteLength(tail)).toBeGreaterThan(OUTPUT_TAIL_BYTES - 4);
+    expect(/^€+$/.test(head.slice(1))).toBe(true);
+    expect(/^€+$/.test(tail)).toBe(true);
+    // 4-byte characters (astral) too.
+    const astral = '\u{1F600}'.repeat(4000);
+    const out2 = trimCommandOutput(astral);
+    expect(out2).not.toContain('�');
+    expect(Buffer.from(out2, 'utf8').toString('utf8')).toBe(out2);
+  });
+
+  it('trims a large command_execution tool_output payload', () => {
+    const big = `HEAD${'x'.repeat(200000)}TAIL`;
+    const { calls, ctx } = makeContext();
+    formatAndRoute({
+      type: 'item.completed',
+      item: {
+        id: 'item_big', type: 'command_execution', command: 'cat big.log',
+        aggregated_output: big, exit_code: 0, status: 'completed',
+      },
+    }, ctx);
+    const published = calls.filter(call => call.method === 'publishToolOutput');
+    expect(published).toHaveLength(1);
+    const payload = published[0].args[1];
+    expect(Buffer.byteLength(payload.output)).toBeLessThan(4096 + 64);
+    expect(payload.output.startsWith('HEAD')).toBe(true);
+    expect(payload.output.endsWith('TAIL')).toBe(true);
+    expect(payload.output).toMatch(MARKER_RE);
+    expect(payload.command).toBe('cat big.log');
+  });
+
+  it('leaves file_change output alone', () => {
+    const { calls, ctx } = makeContext();
+    const changes = Array.from({ length: 400 }, (_, i) => ({ kind: 'update', path: `src/dir/file-${i}.js` }));
+    formatAndRoute({ type: 'item.completed', item: { id: 'f1', type: 'file_change', changes, status: 'completed' } }, ctx);
+    const out = calls.find(call => call.method === 'publishToolOutput').args[1].output;
+    expect(out).toBe(changes.map(c => `update ${c.path}`).join('\n'));
   });
 });
