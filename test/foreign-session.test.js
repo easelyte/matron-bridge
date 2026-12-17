@@ -394,7 +394,7 @@ describe('Codex sessions with the Codex gate on', () => {
 
 describe('trusted people (MATRON_FOREIGN_ACTION_TRUSTED / MATRON_FOREIGN_NOTICE_TRUSTED)', () => {
   const trusted = { actions: new Set(['tim']), notices: new Set(['tim']) };
-  const verified = { roomId: 'room-1', person: 'Tim', role: 'owner', mission: null, verified: true };
+  const verified = { roomId: 'room-1', person: 'tim', role: 'owner', mission: null, verified: true };
 
   it('turnFor marks a turn verified only when told so', async () => {
     const r = rig();
@@ -415,7 +415,7 @@ describe('trusted people (MATRON_FOREIGN_ACTION_TRUSTED / MATRON_FOREIGN_NOTICE_
     expect(r.created[0].actions).toBeUndefined();
     expect(r.fs.pendingCount()).toBe(0);
     await Promise.resolve();
-    expect(r.closed[0]).toEqual(['it_1', { resolution: 'decided', comment: 'Allowed automatically: Tim is on this box\'s trusted list for these requests.' }]);
+    expect(r.closed[0]).toEqual(['it_1', { resolution: 'decided', comment: 'Allowed automatically: tim is on this box\'s trusted list for these requests.' }]);
     // The asking turn is still running: nothing started yet.
     expect(r.sent).toEqual([]);
     r.fs.end(s);
@@ -484,6 +484,14 @@ describe('trusted people (MATRON_FOREIGN_ACTION_TRUSTED / MATRON_FOREIGN_NOTICE_
     expect((await r.fs.raiseNotice(s, { title: 'PRs', text: 'Sixty of them.' })).status).toBe(200);
     expect(r.created).toHaveLength(1);
     expect(r.created[0].kind).toBe('notice');
+  });
+
+  it('a name in another case is another person', async () => {
+    const r = rig({ trusted });
+    const s = session();
+    r.fs.begin(s, { ...verified, person: 'Tim' });
+    await r.fs.requestAction(s, { tool_name: 'Bash', tool_input: { command: 'ls' }, why: 'w' });
+    expect(r.created[0].kind).toBe('question');
   });
 
   it('the two lists are separate', async () => {

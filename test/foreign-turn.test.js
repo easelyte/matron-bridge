@@ -227,17 +227,21 @@ describe('trusted people', () => {
   it('parses names and addresses, lower-cased, and reports junk', () => {
     const warned = [];
     const t = parseTrustedPeople(' Bob@Other.Example , tim,, not a person, @x', { warn: (m) => warned.push(m), setting: 'X' });
-    expect([...t].sort()).toEqual(['bob@other.example', 'tim']);
+    // The name kept as written, the host lower-cased.
+    expect([...t].sort()).toEqual(['Bob@other.example', 'tim']);
     expect(warned).toHaveLength(2);
     expect(warned[0]).toMatch(/^X: "not a person" is not a person/);
     expect(parseTrustedPeople(undefined).size).toBe(0);
   });
 
-  it('matches only a verified turn, whole and case-insensitively', () => {
-    const t = parseTrustedPeople('bob@other.example,tim');
-    expect(isTrustedTurn({ person: 'BOB@other.EXAMPLE', verified: true }, t)).toBe(true);
+  it('matches only a verified turn, whole: the name exactly, the host case-insensitively', () => {
+    const t = parseTrustedPeople('bob@Other.Example,tim');
+    expect(isTrustedTurn({ person: 'bob@other.EXAMPLE', verified: true }, t)).toBe(true);
     expect(isTrustedTurn({ person: 'tim', verified: true }, t)).toBe(true);
-    expect(isTrustedTurn({ person: 'Tim', verified: true }, t)).toBe(true);
+    // Journal usernames are case-sensitive: Tim and BOB are other people.
+    expect(isTrustedTurn({ person: 'Tim', verified: true }, t)).toBe(false);
+    expect(isTrustedTurn({ person: 'BOB@other.example', verified: true }, t)).toBe(false);
+    expect(isTrustedTurn({ person: 'tim', verified: true }, parseTrustedPeople('Tim'))).toBe(false);
     // Not verified: the person was inferred, not stamped by the journal.
     expect(isTrustedTurn({ person: 'tim' }, t)).toBe(false);
     expect(isTrustedTurn({ person: 'tim', verified: 'yes' }, t)).toBe(false);

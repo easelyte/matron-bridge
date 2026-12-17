@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, splitLeadingIcon, NOTICE_SUMMARY_MAX,
-  NOTICE_KINDS, parseSilentNoticeKinds, isSilentNotice,
+  NOTICE_KINDS, NEVER_SILENT_BY_ALL, parseSilentNoticeKinds, isSilentNotice,
 } from '../lib/system-notice.js';
 import { readFileSync } from 'node:fs';
 import { formatConsentNudge } from '../lib/consent-tools.js';
@@ -199,11 +199,21 @@ describe('MATRON_SILENT_NOTICE_KINDS', () => {
     expect(isSilentNotice(noticeMeta('consent', '🤝 ask'), s)).toBe(false);
   });
 
-  it('"all" quiets every tagged notice, never an untagged line', () => {
+  it('"all" quiets every tagged notice but the ones that exist to interrupt, never an untagged line', () => {
     const s = parseSilentNoticeKinds('all');
-    for (const kind of NOTICE_KINDS) expect(isSilentNotice({ kind }, s)).toBe(true);
+    expect(NEVER_SILENT_BY_ALL).toEqual(['unseen', 'alert']);
+    for (const kind of NOTICE_KINDS) expect(isSilentNotice({ kind }, s)).toBe(!NEVER_SILENT_BY_ALL.includes(kind));
     expect(isSilentNotice(null, s)).toBe(false);
     expect(isSilentNotice({}, s)).toBe(false);
+  });
+
+  it('unseen and alert are quieted when listed by name, with or without all', () => {
+    for (const v of ['unseen,alert', 'all,unseen,alert']) {
+      const s = parseSilentNoticeKinds(v);
+      expect(isSilentNotice({ kind: 'unseen' }, s)).toBe(true);
+      expect(isSilentNotice({ kind: 'alert' }, s)).toBe(true);
+    }
+    expect(isSilentNotice({ kind: 'alert' }, parseSilentNoticeKinds('all,unseen'))).toBe(false);
   });
 
   it('a name that is no kind is reported and quiets nothing', () => {

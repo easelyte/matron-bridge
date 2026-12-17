@@ -12172,7 +12172,7 @@ function startCodeUpdateWatcher() {
       // part: the interrupted chats get their card as before.
       if (info.forced) {
         try {
-          writeSelfRestartStamp(SELF_RESTART_STAMP_FILE, { bootId: BRIDGE_BOOT_ID, sha: info.sha, busy: info.busy });
+          writeSelfRestartStamp(SELF_RESTART_STAMP_FILE, { bootId: BRIDGE_BOOT_ID, sha: info.sha, busy: info.busy, carried: carriedForStamp(autoCarriedThisBoot) });
         } catch (e) {
           try { console.warn(`[code-update] could not write ${SELF_RESTART_STAMP_FILE}: ${e?.message ?? e} — interrupted chats will get a carry-on card instead`); } catch { /* logging must never throw */ }
         }
@@ -17269,7 +17269,7 @@ async function gracefulShutdown(signal, { exitCode = 0 } = {}) {
     // failed write only means cards, as before.
     if (RESTART_AUTO_CARRY_ON && signal !== 'code-update') {
       try {
-        writeSelfRestartStamp(SELF_RESTART_STAMP_FILE, restartStamp({ bootId: BRIDGE_BOOT_ID, carried: carriedForStamp(autoCarriedThisBoot, Date.now()) }));
+        writeSelfRestartStamp(SELF_RESTART_STAMP_FILE, restartStamp({ bootId: BRIDGE_BOOT_ID, carried: carriedForStamp(autoCarriedThisBoot) }));
       } catch (e) {
         try { console.warn(`[restart] could not write ${SELF_RESTART_STAMP_FILE}: ${e?.message ?? e} — interrupted chats will get a carry-on card instead`); } catch { /* logging must never throw */ }
       }

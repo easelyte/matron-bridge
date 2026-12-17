@@ -79,7 +79,7 @@ describe('code-update self-restart wiring', () => {
   });
 
   it('stamps a FORCED restart with its bootId before exiting, and shrugs off a failed write', () => {
-    expect(fn).toMatch(/if \(info\.forced\) \{\n\s*try \{\n\s*writeSelfRestartStamp\(SELF_RESTART_STAMP_FILE, \{ bootId: BRIDGE_BOOT_ID, sha: info\.sha, busy: info\.busy \}\);/);
+    expect(fn).toMatch(/if \(info\.forced\) \{\n\s*try \{\n\s*writeSelfRestartStamp\(SELF_RESTART_STAMP_FILE, \{ bootId: BRIDGE_BOOT_ID, sha: info\.sha, busy: info\.busy, carried: carriedForStamp\(autoCarriedThisBoot\) \}\);/);
     expect(fn).toMatch(/could not write \$\{SELF_RESTART_STAMP_FILE\}/);
     // The stamp is written BEFORE the shutdown that exits the process.
     expect(fn.indexOf('writeSelfRestartStamp(')).toBeLessThan(fn.indexOf("gracefulShutdown('code-update'"));
@@ -109,7 +109,7 @@ describe('code-update self-restart wiring', () => {
 
   it('MATRON_RESTART_AUTO_CARRY_ON=all stamps a clean shutdown, before any session is killed, never over the self-restart', () => {
     expect(index).toMatch(/const RESTART_AUTO_CARRY_ON = restartAutoCarryOnMode\(process\.env\.MATRON_RESTART_AUTO_CARRY_ON\) === 'all';/);
-    expect(shutdown).toMatch(/if \(RESTART_AUTO_CARRY_ON && signal !== 'code-update'\) \{\n\s*try \{\n\s*writeSelfRestartStamp\(SELF_RESTART_STAMP_FILE, restartStamp\(\{ bootId: BRIDGE_BOOT_ID, carried: carriedForStamp\(autoCarriedThisBoot, Date\.now\(\)\) \}\)\);/);
+    expect(shutdown).toMatch(/if \(RESTART_AUTO_CARRY_ON && signal !== 'code-update'\) \{\n\s*try \{\n\s*writeSelfRestartStamp\(SELF_RESTART_STAMP_FILE, restartStamp\(\{ bootId: BRIDGE_BOOT_ID, carried: carriedForStamp\(autoCarriedThisBoot\) \}\)\);/);
     expect(shutdown.indexOf('writeSelfRestartStamp(')).toBeGreaterThan(-1);
     expect(shutdown.indexOf('writeSelfRestartStamp(')).toBeLessThan(shutdown.indexOf('killSession(session)'));
     // A failed write only means cards.
