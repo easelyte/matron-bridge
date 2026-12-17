@@ -331,7 +331,7 @@ describe('MCP tool wiring (source inspection)', () => {
     expect(src).toContain('restarted._effortFlowReturnToPrint = session._effortFlowReturnToPrint;');
     expect(src.match(/session\._effortFlowReturnToPrint = null;/g)?.length).toBe(2);
     // New input waits while the typed /effort settles (Bugbot): user sends and room delivery.
-    expect(src).toContain('if (session.busy || effortFlowHoldsInput(session)) {');
+    expect(src).toContain('if (session.busy || effortFlowHoldsInput(session) || session._codexSteerPending) {');
     expect(src).toContain('|| !!session.waitingForAnswer || !!session.pendingInteractivePrompt\n    || !!session.pendingUnclassifiedPrompt\n    || effortFlowHoldsInput(session)');
     // Bugbot on 799390a: slash input queues during the hold, the room inbox
     // drains after it, and a crash-restart replacement re-arms the return.
