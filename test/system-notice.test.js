@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, splitLeadingIcon, NOTICE_SUMMARY_MAX,
   NOTICE_KINDS, NEVER_SILENT_BY_ALL, parseSilentNoticeKinds, isSilentNotice,
+  DISPLAY_MODES, DISPLAY_MODE_SILENT_KINDS, displayModeOf, silentKindsForMode, createSilentNotices,
 } from '../lib/system-notice.js';
 import { readFileSync } from 'node:fs';
 import { formatConsentNudge } from '../lib/consent-tools.js';
@@ -216,6 +217,14 @@ describe('MATRON_SILENT_NOTICE_KINDS', () => {
     expect(isSilentNotice({ kind: 'alert' }, parseSilentNoticeKinds('all,unseen'))).toBe(false);
   });
 
+  it('"none" quiets nothing and is no typo', () => {
+    const warned = [];
+    const s = parseSilentNoticeKinds('none', { warn: (m) => warned.push(m) });
+    expect(s.all).toBe(false);
+    expect(s.kinds.size).toBe(0);
+    expect(warned).toEqual([]);
+  });
+
   it('a name that is no kind is reported and quiets nothing', () => {
     const warned = [];
     const s = parseSilentNoticeKinds('queu,queue', { warn: (m) => warned.push(m) });
@@ -226,12 +235,105 @@ describe('MATRON_SILENT_NOTICE_KINDS', () => {
 
   it('index.js decides in one place, for both paths a tagged notice is published through', () => {
     const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-    expect(index).toMatch(/const SILENT_NOTICE_KINDS = parseSilentNoticeKinds\(process\.env\.MATRON_SILENT_NOTICE_KINDS/);
-    expect(index).toMatch(/function noticeSilent\(notice\) \{\n\s*return isSilentNotice\(notice, SILENT_NOTICE_KINDS\);/);
+    expect(index).toMatch(/const silentNotices = createSilentNotices\(\{ envValue: process\.env\.MATRON_SILENT_NOTICE_KINDS/);
+    expect(index).toMatch(/function noticeSilent\(notice\) \{\n\s*return silentNotices\.isSilent\(notice\);/);
     const publish = index.slice(index.indexOf('function journalPublishNotice('), index.indexOf('function noticeSilent('));
     expect(publish).toMatch(/\.\.\.\(silent \|\| noticeSilent\(notice\) \? \{ silent: true \} : \{\}\)/);
     const toRoom = index.slice(index.indexOf('async function sendToRoom('), index.indexOf('async function sendLiveOutputEvent('));
     expect(toRoom).toMatch(/\.\.\.\(noticeSilent\(notice\) \? \{ silent: true \} : \{\}\)/);
-    expect(index.match(/isSilentNotice\(/g)).toHaveLength(1);
+    expect(index).not.toMatch(/isSilentNotice\(|parseSilentNoticeKinds\(/);
+    expect(index.match(/silentNotices\.isSilent\(/g)).toHaveLength(1);
+  });
+});
+
+const silentKinds = (silent) => NOTICE_KINDS.filter((kind) => silent.isSilent({ kind }));
+
+describe('display mode picks the silent notice kinds', () => {
+  it('maps each mode to its kinds', () => {
+    expect(DISPLAY_MODES).toEqual(['quiet', 'standard', 'developer']);
+    expect([...DISPLAY_MODE_SILENT_KINDS.quiet].sort()).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn', 'unseen']);
+    expect([...DISPLAY_MODE_SILENT_KINDS.standard].sort()).toEqual(['queue', 'routine']);
+    expect(DISPLAY_MODE_SILENT_KINDS.developer).toEqual([]);
+    for (const mode of DISPLAY_MODES) {
+      for (const kind of DISPLAY_MODE_SILENT_KINDS[mode]) expect(NOTICE_KINDS).toContain(kind);
+      expect(silentKindsForMode(mode).all).toBe(false);
+    }
+    // Quiet still pushes what the user must act on or would miss.
+    for (const kind of ['consent', 'alert', 'reminder']) expect(DISPLAY_MODE_SILENT_KINDS.quiet).not.toContain(kind);
+  });
+
+  it('reads a missing or unknown display_mode as no mode, never as quiet', () => {
+    for (const v of [null, undefined, 'x', {}, { notices: true }, { display_mode: null }, { display_mode: 'Quiet' }, { display_mode: 'loud' }]) {
+      expect(displayModeOf(v)).toBeNull();
+    }
+    expect(displayModeOf({ display_mode: 'standard' })).toBe('standard');
+  });
+
+  it('quiets nothing before the first hello_ok and with no env', () => {
+    const silent = createSilentNotices({});
+    expect(silent.mode()).toBeNull();
+    expect(silent.overridden()).toBe(false);
+    expect(silentKinds(silent)).toEqual([]);
+  });
+
+  it('follows the mode from hello_ok and from live settings frames', () => {
+    const silent = createSilentNotices({ envValue: undefined });
+    expect(silent.onSettings({ notices: true, display_mode: 'quiet' }, { hello: true })).toBe(true);
+    expect(silentKinds(silent).sort()).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn', 'unseen']);
+    expect(silent.onSettings({ display_mode: 'standard' }, { hello: false })).toBe(true);
+    expect(silentKinds(silent).sort()).toEqual(['queue', 'routine']);
+    expect(silent.onSettings({ display_mode: 'developer' }, { hello: false })).toBe(true);
+    expect(silentKinds(silent)).toEqual([]);
+    // The same mode again is no change.
+    expect(silent.onSettings({ display_mode: 'developer' }, { hello: true })).toBe(false);
+    // Untagged text is never quieted, whatever the mode.
+    silent.onSettings({ display_mode: 'quiet' }, { hello: false });
+    expect(silent.isSilent(null)).toBe(false);
+  });
+
+  it('an older journal (hello_ok without display_mode) leaves behaviour as before: nothing silent', () => {
+    const silent = createSilentNotices({ envValue: '' });
+    expect(silent.onSettings(null, { hello: true })).toBe(false);
+    expect(silent.onSettings({ notices: false }, { hello: true })).toBe(false);
+    expect(silent.mode()).toBeNull();
+    expect(silentKinds(silent)).toEqual([]);
+  });
+
+  it('a hello_ok without a mode clears it; a live frame without one keeps it', () => {
+    const silent = createSilentNotices({});
+    silent.onSettings({ display_mode: 'standard' }, { hello: true });
+    expect(silent.onSettings({ notices: false }, { hello: false })).toBe(false);
+    expect(silent.mode()).toBe('standard');
+    expect(silentKinds(silent).sort()).toEqual(['queue', 'routine']);
+    expect(silent.onSettings({ notices: false }, { hello: true })).toBe(true);
+    expect(silent.mode()).toBeNull();
+    expect(silentKinds(silent)).toEqual([]);
+  });
+
+  it('MATRON_SILENT_NOTICE_KINDS set to anything but blanks overrides the mode; blank leaves it to the mode', () => {
+    const listed = createSilentNotices({ envValue: 'slow_tool' });
+    listed.onSettings({ display_mode: 'quiet' }, { hello: true });
+    expect(listed.overridden()).toBe(true);
+    expect(listed.mode()).toBe('quiet');
+    expect(silentKinds(listed)).toEqual(['slow_tool']);
+
+    const none = createSilentNotices({ envValue: 'none' });
+    none.onSettings({ display_mode: 'quiet' }, { hello: true });
+    expect(silentKinds(none)).toEqual([]);
+
+    const typo = createSilentNotices({ envValue: 'queu', warn: () => {} });
+    typo.onSettings({ display_mode: 'quiet' }, { hello: true });
+    expect(typo.overridden()).toBe(true);
+    expect(silentKinds(typo)).toEqual([]);
+
+    for (const blank of ['', '  ']) {
+      const s = createSilentNotices({ envValue: blank });
+      expect(s.overridden()).toBe(false);
+      s.onSettings({ display_mode: 'standard' }, { hello: true });
+      expect(silentKinds(s).sort()).toEqual(['queue', 'routine']);
+    }
+
+    // Before any hello the env alone decides.
+    expect(silentKinds(createSilentNotices({ envValue: 'queue' }))).toEqual(['queue']);
   });
 });

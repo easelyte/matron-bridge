@@ -321,7 +321,7 @@ import { buildSessionStatus, contextTokensFromAssistantEvent, postCompactContext
 import { stallFromAssistantEvent, stallResetsAt } from './lib/stall-detector.js';
 import { spawnModelFallback, stallModelFallback, isFableModel } from './lib/fable-fallback.js';
 import { planSessionControl, validateControlParams, controlNotice, authorizeControl, mergeParkedSlot, JOURNAL_DEVICE_ID, JOURNAL_ONLY_ACTIONS, CONTROL_KINDS, TURN_STARTING_OPS, occupied as controlOccupied } from './lib/session-control.js';
-import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, parseSilentNoticeKinds, isSilentNotice } from './lib/system-notice.js';
+import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, createSilentNotices } from './lib/system-notice.js';
 import { createSessionControlHandlers } from './lib/session-control-client.js';
 import { armFromStall, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
 import { handoffConfig, handoffIdleSince, handoffDue, planHandoff, handoffTurnText, handoffNotice, preReapCompactCommand, noteTurnStart as notePreReapTurnStart } from './lib/pre-reap-handoff.js';
@@ -551,10 +551,13 @@ const RESTART_AUTO_CARRY_ON = restartAutoCarryOnMode(process.env.MATRON_RESTART_
 // The chats this boot carried on by itself: {convoId -> {at, chain}}, handed
 // on in the next stamp so one that keeps being cut off gets a card.
 const autoCarriedThisBoot = new Map();
-// Notice kinds (lib/system-notice.js NOTICE_KINDS, or "all") published as
-// silent events: shown in the chat, but no push and never counted unread.
-// Unset quiets nothing. Applied in one place, noticeSilent().
-const SILENT_NOTICE_KINDS = parseSilentNoticeKinds(process.env.MATRON_SILENT_NOTICE_KINDS, { warn: (m) => console.warn(`[notice] ${m}`) });
+// Notice kinds published as silent events: shown in the chat, but no push
+// and never counted unread. Picked by the user's display mode (hello_ok's
+// settings and live settings frames, wired in the publisher's onSettings);
+// MATRON_SILENT_NOTICE_KINDS, when set, overrides the mode. No mode and no
+// env (before the first hello_ok, or an older journal): nothing silent.
+// Applied in one place, noticeSilent(). See lib/system-notice.js.
+const silentNotices = createSilentNotices({ envValue: process.env.MATRON_SILENT_NOTICE_KINDS, warn: (m) => console.warn(`[notice] ${m}`) });
 // Notes a session left itself with reminder_create restart_note (lib/restart-notes.js).
 const restartNotes = createRestartNotes({ file: path.join(os.homedir(), '.matron-bridge-restart-notes.json') });
 
@@ -1695,7 +1698,13 @@ const journalPublisher = createJournalPublisher({
   helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE] }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
-  onSettings: (settings, { hello }) => { if (hello) userSettings.onHello(settings); else userSettings.apply(settings); },
+  // The display mode in them picks the silent notice kinds (noticeSilent).
+  onSettings: (settings, { hello }) => {
+    if (hello) userSettings.onHello(settings); else userSettings.apply(settings);
+    if (silentNotices.onSettings(settings, { hello })) {
+      console.log(`[notice] display mode: ${silentNotices.mode() ?? 'none'}${silentNotices.overridden() ? ' (MATRON_SILENT_NOTICE_KINDS overrides it)' : ''}`);
+    }
+  },
   // Send-completion retry trigger (the mandatory one): re-publishes an
   // overflow-evicted release frame on a healthy socket that never reconnects.
   onSendCapacity: () => { republishPendingReleases(); sessionStateLatch.onCapacity(); },
@@ -10259,11 +10268,12 @@ function journalPublishNotice(convoId, body, notice = null, { silent = false } =
   }
 }
 
-// Whether a tagged bridge notice goes out silent (MATRON_SILENT_NOTICE_KINDS).
-// The one place that decides it: journalPublishNotice and sendToRoom, the two
-// paths a tagged notice is published through, both ask here.
+// Whether a tagged bridge notice goes out silent (the user's display mode,
+// or MATRON_SILENT_NOTICE_KINDS over it). The one place that decides it:
+// journalPublishNotice and sendToRoom, the two paths a tagged notice is
+// published through, both ask here.
 function noticeSilent(notice) {
-  return isSilentNotice(notice, SILENT_NOTICE_KINDS);
+  return silentNotices.isSilent(notice);
 }
 
 // Publish a picker card into a convo that has NO live session — the restart
