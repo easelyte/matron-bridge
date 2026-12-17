@@ -96,7 +96,7 @@ import { createProjectsHandlers } from './lib/projects-tools.js';
 import { createConsentClient } from './lib/consent-client.js';
 import { createConsentHandlers, formatConsentNudge } from './lib/consent-tools.js';
 import { createSharingClient } from './lib/sharing-client.js';
-import { personOfSender, personLabel, foreignFlagPath, setForeignFlag, clearForeignFlag, foreignHookOutput, claudeSessionFlagKey, claudeSessionFlagDir } from './lib/foreign-turn.js';
+import { personOfSender, personLabel, foreignFlagPath, setForeignFlag, clearForeignFlag, foreignHookOutput, claudeSessionFlagKey, claudeSessionFlagDir, parseTrustedPeople } from './lib/foreign-turn.js';
 import { foreignGateBlockedReason, managedHookPolicy, managedBypassDisabled } from './lib/claude-managed-settings.js';
 import { createForeignSessions } from './lib/foreign-session.js';
 import { createSharingHandlers } from './lib/sharing-tools.js';
@@ -217,6 +217,7 @@ import {
   DEFAULT_POLL_MS as CODE_UPDATE_POLL_DEFAULT_MS, DEFAULT_SETTLE_MS as CODE_UPDATE_SETTLE_DEFAULT_MS,
   DEFAULT_WARN_EVERY_MS as CODE_UPDATE_WARN_EVERY_DEFAULT_MS, DEFAULT_FORCE_AFTER_MS as CODE_UPDATE_FORCE_AFTER_DEFAULT_MS,
   parseMsOrOff as parseCodeUpdateMsOrOff,
+  restartAutoCarryOnMode, carriedForStamp, restartStamp, RESTART_AUTO_CARRY_ON_TEXT,
 } from './lib/code-update-restart.js';
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
@@ -320,7 +321,7 @@ import { buildSessionStatus, contextTokensFromAssistantEvent, postCompactContext
 import { stallFromAssistantEvent, stallResetsAt } from './lib/stall-detector.js';
 import { spawnModelFallback, stallModelFallback, isFableModel } from './lib/fable-fallback.js';
 import { planSessionControl, validateControlParams, controlNotice, authorizeControl, mergeParkedSlot, JOURNAL_DEVICE_ID, JOURNAL_ONLY_ACTIONS, CONTROL_KINDS, TURN_STARTING_OPS, occupied as controlOccupied } from './lib/session-control.js';
-import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind } from './lib/system-notice.js';
+import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, parseSilentNoticeKinds, isSilentNotice } from './lib/system-notice.js';
 import { createSessionControlHandlers } from './lib/session-control-client.js';
 import { armFromStall, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
 import { handoffConfig, handoffIdleSince, handoffDue, planHandoff, handoffTurnText, handoffNotice, preReapCompactCommand, noteTurnStart as notePreReapTurnStart } from './lib/pre-reap-handoff.js';
@@ -542,6 +543,18 @@ const CODE_UPDATE_FORCE_AFTER_MS = parseCodeUpdateMsOrOff(process.env.MATRON_COD
 // them. MATRON_CODE_UPDATE_AUTO_CARRY_ON=0 keeps the tap.
 const CODE_UPDATE_AUTO_CARRY_ON = codeUpdateAutoCarryOnEnabled(process.env.MATRON_CODE_UPDATE_AUTO_CARRY_ON);
 const SELF_RESTART_STAMP_FILE = path.join(os.homedir(), '.matron-bridge-self-restart.json');
+// MATRON_RESTART_AUTO_CARRY_ON=all: a clean shutdown from outside (systemctl
+// restart, SIGTERM, POST /shutdown) leaves the same kind of stamp, so the
+// turns it cut off carry on by themselves at the next boot instead of
+// waiting on a "Carry on" tap. A crash leaves no stamp and still gets cards.
+const RESTART_AUTO_CARRY_ON = restartAutoCarryOnMode(process.env.MATRON_RESTART_AUTO_CARRY_ON) === 'all';
+// The chats this boot carried on by itself: {convoId -> {at, chain}}, handed
+// on in the next stamp so one that keeps being cut off gets a card.
+const autoCarriedThisBoot = new Map();
+// Notice kinds (lib/system-notice.js NOTICE_KINDS, or "all") published as
+// silent events: shown in the chat, but no push and never counted unread.
+// Unset quiets nothing. Applied in one place, noticeSilent().
+const SILENT_NOTICE_KINDS = parseSilentNoticeKinds(process.env.MATRON_SILENT_NOTICE_KINDS, { warn: (m) => console.warn(`[notice] ${m}`) });
 // Notes a session left itself with reminder_create restart_note (lib/restart-notes.js).
 const restartNotes = createRestartNotes({ file: path.join(os.homedir(), '.matron-bridge-restart-notes.json') });
 
@@ -8252,7 +8265,7 @@ async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = nu
   if (!skipJournalMirror) {
     const journalSession = sessions.get(roomId);
     if (journalSession) {
-      const payload = { body: text, from: 'assistant', ...journalSession._journalMessageModel, ...(notice ? { notice } : {}) };
+      const payload = { body: text, from: 'assistant', ...journalSession._journalMessageModel, ...(notice ? { notice } : {}), ...(noticeSilent(notice) ? { silent: true } : {}) };
       // An agent reply names what started its turn, so a client can show the
       // replies to the user's own messages apart from the rest. Only a reply
       // flushResponse is sending carries them (bridge lines that come through
@@ -10240,10 +10253,17 @@ function journalPublishNotice(convoId, body, notice = null, { silent = false } =
   // An empty body is no notice (a retried resume note's later attempts ask for none).
   if (!JOURNAL_ENABLED || !convoId || !body) return;
   try {
-    journalPublisher.publishText(convoId, { body, from: 'assistant', ...(notice ? { notice } : {}), ...(silent ? { silent: true } : {}) });
+    journalPublisher.publishText(convoId, { body, from: 'assistant', ...(notice ? { notice } : {}), ...(silent || noticeSilent(notice) ? { silent: true } : {}) });
   } catch (e) {
     try { console.warn(`[journal-input] notice publish failed: ${e.message}`); } catch { /* logging must never throw */ }
   }
+}
+
+// Whether a tagged bridge notice goes out silent (MATRON_SILENT_NOTICE_KINDS).
+// The one place that decides it: journalPublishNotice and sendToRoom, the two
+// paths a tagged notice is published through, both ask here.
+function noticeSilent(notice) {
+  return isSilentNotice(notice, SILENT_NOTICE_KINDS);
 }
 
 // Publish a picker card into a convo that has NO live session — the restart
@@ -12629,6 +12649,13 @@ const foreignSessions = createForeignSessions({
   codexForeign: () => CODEX_FOREIGN_TURNS,
   trackerBase: () => trackerUrlBaseNow(),
   roomTitle: (id) => { const r = agentRooms.get(id); return r?.title || r?.topic || null; },
+  // People whose "Allow once" asks run without a card, and whose agents'
+  // notices are not filed: name@host (another journal) or name (this one),
+  // as the journal stamps them. Unset: nobody.
+  trusted: {
+    actions: parseTrustedPeople(process.env.MATRON_FOREIGN_ACTION_TRUSTED, { setting: 'MATRON_FOREIGN_ACTION_TRUSTED', warn: (m) => console.warn(`[foreign] ${m}`) }),
+    notices: parseTrustedPeople(process.env.MATRON_FOREIGN_NOTICE_TRUSTED, { setting: 'MATRON_FOREIGN_NOTICE_TRUSTED', warn: (m) => console.warn(`[foreign] ${m}`) }),
+  },
   store: {
     load: () => { try { return JSON.parse(fs.readFileSync(FOREIGN_ACTIONS_FILE, 'utf-8')); } catch { return {}; } },
     save: (obj) => atomicWriteFileSync(FOREIGN_ACTIONS_FILE, JSON.stringify(obj), { mode: 0o600 }),
@@ -12719,7 +12746,7 @@ function injectForeignRoomTurn(session, text, foreign) {
     journalPublishNotice(journalConvoIdFor(session), foreignGateNotice(foreign.person, gateReason));
     return false;
   }
-  const turn = foreignSessions.turnFor(foreign.roomId, foreign.person, foreignSessions.cachedContext(foreign.roomId));
+  const turn = foreignSessions.turnFor(foreign.roomId, foreign.person, foreignSessions.cachedContext(foreign.roomId), { verified: foreign.verified === true });
   return foreignSessions.inject(session, text, turn);
 }
 
@@ -12735,7 +12762,9 @@ function deliverForeignItemTurn(session, payload, person) {
     journalPublishNotice(journalConvoIdFor(session), foreignGateNotice(`${person}, on a tracker item`, gateReason).replace('The message is safe in the room.', 'The comment is safe on the item.'));
     return;
   }
-  foreignSessions.deliverItemTurn(session, payload, person).catch((e) => {
+  // Only ever called with the journal's own `person:` stamp on the marker
+  // (lib/journal-input-router.js), so the person is verified.
+  foreignSessions.deliverItemTurn(session, payload, person, { verified: true }).catch((e) => {
     try { console.warn(`[foreign] item turn failed: ${e?.message ?? e}`); } catch { /* logging must never throw */ }
   });
 }
@@ -12997,7 +13026,9 @@ function deliverRoomFrameTo(room, frame) {
     const deliverForeign = () => {
       const queuedBeforeF = roomDelivery.pendingCount(session.roomId);
       roomDelivery.deliver(session, session.roomId, {
-        roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq, idem: frame.idem, foreign: { person },
+        // `verified`: the journal's own `person:` stamp named them, not the
+        // room (lib/foreign-turn.js isTrustedTurn).
+        roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq, idem: frame.idem, foreign: { person, ...(senderPerson ? { verified: true } : {}) },
       });
       if (echoFrom && queuedBeforeF === 0 && roomDelivery.pendingCount(session.roomId) > 0) {
         journalPublishNotice(journalConvoIdFor(session), ROOM_MESSAGE_QUEUED_NOTICE, noticeMeta('queue', ROOM_MESSAGE_QUEUED_NOTICE));
@@ -17039,7 +17070,10 @@ function publishRestartCarryOnCards() {
   // AUTO_CARRY_ON_TEXT), after the journal socket has said hello and the
   // cards below have gone out. Everything else — a crash, a deploy's own
   // restart, the option off — keeps the tap.
-  const { auto, card } = selectAutoCarryOn(stale, stamp, { enabled: CODE_UPDATE_AUTO_CARRY_ON });
+  // An operator restart's stamp (reason "restart") counts only under
+  // MATRON_RESTART_AUTO_CARRY_ON=all.
+  const { auto, card, chain } = selectAutoCarryOn(stale, stamp, { enabled: CODE_UPDATE_AUTO_CARRY_ON, restartEnabled: RESTART_AUTO_CARRY_ON });
+  const operatorRestart = stamp?.reason === 'restart';
   // A turn another person started never carries on by itself: it would run
   // as the user's own turn with that person's request still in it. It gets
   // the card below, which says whose turn it was.
@@ -17047,9 +17081,19 @@ function publishRestartCarryOnCards() {
     // Background work is not a turn to carry on: it gets the card.
     .filter(rec => rec.kind !== 'background');
   if (autoResumable.length) {
-    try { console.log(`[code-update] ${autoResumable.length} chat(s) cut off by the self-restart onto ${String(stamp.sha || '').slice(0, 7)} carry on by themselves in ${CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS}ms`); } catch { /* logging must never throw */ }
+    try {
+      console.log(operatorRestart
+        ? `[restart] ${autoResumable.length} chat(s) cut off by the restart carry on by themselves in ${CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS}ms`
+        : `[code-update] ${autoResumable.length} chat(s) cut off by the self-restart onto ${String(stamp.sha || '').slice(0, 7)} carry on by themselves in ${CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS}ms`);
+    } catch { /* logging must never throw */ }
     setTimeout(() => {
       for (const rec of autoResumable) {
+        autoCarriedThisBoot.set(rec.convoId, { at: Date.now(), chain: chain.get(rec.convoId) ?? 1 });
+        if (operatorRestart) {
+          const notice = plain('restartAutoResumeOperator') ?? `🔄 The bridge restarted while this chat was mid-turn (interrupted ${formatInterruptedAgo(rec.ageMs)}) — resuming it to carry on automatically.`;
+          void carryOnConvo(rec.convoId, null, null, RESTART_AUTO_CARRY_ON_TEXT, notice);
+          continue;
+        }
         const notice = plain('restartAutoResume') ?? `🔄 The bridge restarted itself onto new code while this chat was mid-turn (interrupted ${formatInterruptedAgo(rec.ageMs)}) — resuming it to carry on automatically.`;
         void carryOnConvo(rec.convoId, null, null, CODE_UPDATE_AUTO_CARRY_ON_TEXT, notice);
       }
@@ -17219,6 +17263,17 @@ async function gracefulShutdown(signal, { exitCode = 0 } = {}) {
   // / killSession ran outside the try, so a throw there rejected the promise the
   // signal handlers ignore, and the process never exited (unhandled rejection).
   try {
+    // MATRON_RESTART_AUTO_CARRY_ON=all: stamp this clean exit before any
+    // session is killed, so the next boot carries on the turns it cuts off.
+    // Not for the self-restart, which stamps (or not) on its own terms. A
+    // failed write only means cards, as before.
+    if (RESTART_AUTO_CARRY_ON && signal !== 'code-update') {
+      try {
+        writeSelfRestartStamp(SELF_RESTART_STAMP_FILE, restartStamp({ bootId: BRIDGE_BOOT_ID, carried: carriedForStamp(autoCarriedThisBoot, Date.now()) }));
+      } catch (e) {
+        try { console.warn(`[restart] could not write ${SELF_RESTART_STAMP_FILE}: ${e?.message ?? e} — interrupted chats will get a carry-on card instead`); } catch { /* logging must never throw */ }
+      }
+    }
     // Last box-status report before this process goes: with the host
     // idle-stopping the VM right after, these are the numbers every client
     // will see for this box until it wakes again — so they are re-read first

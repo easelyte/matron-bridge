@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, splitLeadingIcon, NOTICE_SUMMARY_MAX,
+  NOTICE_KINDS, parseSilentNoticeKinds, isSilentNotice,
 } from '../lib/system-notice.js';
+import { readFileSync } from 'node:fs';
 import { formatConsentNudge } from '../lib/consent-tools.js';
 
 describe('splitLeadingIcon', () => {
@@ -171,5 +173,55 @@ describe('Coordinator switch and active-writer notices', () => {
       .toEqual({ kind: 'control', icon: '🧭', summary: 'This chat is now the Coordinator — applying it now (history preserved).' });
     expect(noticeMeta('error', '⚠️ thread 0199-abcd already has an active writer'))
       .toEqual({ kind: 'error', icon: '⚠️', summary: 'thread 0199-abcd already has an active writer' });
+  });
+});
+
+describe('MATRON_SILENT_NOTICE_KINDS', () => {
+  it('lists every kind the icons know, by the same names', () => {
+    expect(NOTICE_KINDS).toEqual(['consent', 'unseen', 'routine', 'alert', 'control', 'room', 'invite', 'spawn', 'reminder', 'handoff', 'queue', 'restart', 'slow_tool']);
+  });
+
+  it('unset or empty quiets nothing', () => {
+    for (const v of [undefined, null, '', ' , ']) {
+      const s = parseSilentNoticeKinds(v);
+      expect(s.all).toBe(false);
+      expect(s.kinds.size).toBe(0);
+      expect(isSilentNotice(noticeMeta('queue', '⏳ queued'), s)).toBe(false);
+    }
+  });
+
+  it('quiets only the kinds listed, trimmed and case-blind', () => {
+    const s = parseSilentNoticeKinds(' Queue, routine ,room');
+    expect([...s.kinds].sort()).toEqual(['queue', 'room', 'routine']);
+    expect(isSilentNotice(noticeMeta('queue', '⏳ queued'), s)).toBe(true);
+    expect(isSilentNotice(noticeMeta('routine', '🔔 Routine x'), s)).toBe(true);
+    expect(isSilentNotice(roomNoticeMeta({ from: 'a', body: 'hi' }), s)).toBe(true);
+    expect(isSilentNotice(noticeMeta('consent', '🤝 ask'), s)).toBe(false);
+  });
+
+  it('"all" quiets every tagged notice, never an untagged line', () => {
+    const s = parseSilentNoticeKinds('all');
+    for (const kind of NOTICE_KINDS) expect(isSilentNotice({ kind }, s)).toBe(true);
+    expect(isSilentNotice(null, s)).toBe(false);
+    expect(isSilentNotice({}, s)).toBe(false);
+  });
+
+  it('a name that is no kind is reported and quiets nothing', () => {
+    const warned = [];
+    const s = parseSilentNoticeKinds('queu,queue', { warn: (m) => warned.push(m) });
+    expect([...s.kinds]).toEqual(['queue']);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toMatch(/"queu" is not a notice kind/);
+  });
+
+  it('index.js decides in one place, for both paths a tagged notice is published through', () => {
+    const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    expect(index).toMatch(/const SILENT_NOTICE_KINDS = parseSilentNoticeKinds\(process\.env\.MATRON_SILENT_NOTICE_KINDS/);
+    expect(index).toMatch(/function noticeSilent\(notice\) \{\n\s*return isSilentNotice\(notice, SILENT_NOTICE_KINDS\);/);
+    const publish = index.slice(index.indexOf('function journalPublishNotice('), index.indexOf('function noticeSilent('));
+    expect(publish).toMatch(/\.\.\.\(silent \|\| noticeSilent\(notice\) \? \{ silent: true \} : \{\}\)/);
+    const toRoom = index.slice(index.indexOf('async function sendToRoom('), index.indexOf('async function sendLiveOutputEvent('));
+    expect(toRoom).toMatch(/\.\.\.\(noticeSilent\(notice\) \? \{ silent: true \} : \{\}\)/);
+    expect(index.match(/isSilentNotice\(/g)).toHaveLength(1);
   });
 });

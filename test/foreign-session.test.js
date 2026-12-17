@@ -4,7 +4,7 @@ import { actionHash, ACTION_INPUT_MAX, ACTION_PENDING_MAX } from '../lib/foreign
 
 // The stateful half of foreign turns: arming the gate, one-shot approvals,
 // the "Allow once" asks and the taps that answer them.
-function rig({ busy = false, setThrows = false, stored = {}, roomTitle = undefined } = {}) {
+function rig({ busy = false, setThrows = false, stored = {}, roomTitle = undefined, trusted = undefined, createFails = false } = {}) {
   const sent = [];
   const notices = [];
   const flags = new Set();
@@ -18,7 +18,7 @@ function rig({ busy = false, setThrows = false, stored = {}, roomTitle = undefin
       : { status: 404, data: { error: 'not_found' } })) },
     items: {
       get: async (id) => ({ status: 200, data: { item: { id, mission_id: id === 'it_in' ? 'mi_1' : 'mi_x' } } }),
-      create: async (body) => { created.push(body); return { status: 201, data: { item: { id: `it_${created.length}`, num: 100 + created.length } } }; },
+      create: async (body) => { if (createFails) return { status: 503, data: { error: 'down' } }; created.push(body); return { status: 201, data: { item: { id: `it_${created.length}`, num: 100 + created.length } } }; },
       close: async (id, body) => { closed.push([id, body]); return { status: 200, data: {} }; },
     },
     journalConvoIdFor: (s) => `convo-${s.roomId}`,
@@ -28,6 +28,7 @@ function rig({ busy = false, setThrows = false, stored = {}, roomTitle = undefin
     flag: { set: (k) => { if (setThrows) throw new Error('ro'); flags.add(k); }, clear: (k) => flags.delete(k) },
     store: { load: () => saved, save: (o) => { saved = o; } },
     roomTitle,
+    trusted,
   });
   return { fs, sent, notices, flags, created, closed, occupied, saved: () => saved };
 }
@@ -388,5 +389,108 @@ describe('Codex sessions with the Codex gate on', () => {
     const s = codexSession();
     r.fs.begin(s, { roomId: 'room-1', person: 'tim', role: 'owner', mission: null });
     expect((await r.fs.requestAction(s, { tool_name: 'mcp__ask_user__item_get', tool_input: { id: 'x' }, why: 'w' })).status).toBe(200);
+  });
+});
+
+describe('trusted people (MATRON_FOREIGN_ACTION_TRUSTED / MATRON_FOREIGN_NOTICE_TRUSTED)', () => {
+  const trusted = { actions: new Set(['tim']), notices: new Set(['tim']) };
+  const verified = { roomId: 'room-1', person: 'Tim', role: 'owner', mission: null, verified: true };
+
+  it('turnFor marks a turn verified only when told so', async () => {
+    const r = rig();
+    await r.fs.refreshContext('room-gone');
+    expect(r.fs.turnFor('room-gone', 'tim', null, { verified: true })).toEqual({ roomId: 'room-gone', person: 'tim', role: 'guest', mission: null, verified: true });
+    expect(r.fs.turnFor('room-gone', 'tim', null)).not.toHaveProperty('verified');
+  });
+
+  it('a trusted, verified person: no card, the record filed closed, and exactly that call allowed once at the next free moment', async () => {
+    const r = rig({ trusted, busy: true });
+    const s = session();
+    r.fs.begin(s, verified);
+    const out = await r.fs.requestAction(s, { tool_name: 'Bash', tool_input: { command: 'git log -3' }, why: 'tim wants the last commits' });
+    expect(out.status).toBe(200);
+    expect(out.body.allowed).toBe(true);
+    expect(r.created).toHaveLength(1);
+    expect(r.created[0]).toMatchObject({ kind: 'decision', awaiting: null, private: true });
+    expect(r.created[0].actions).toBeUndefined();
+    expect(r.fs.pendingCount()).toBe(0);
+    await Promise.resolve();
+    expect(r.closed[0]).toEqual(['it_1', { resolution: 'decided', comment: 'Allowed automatically: Tim is on this box\'s trusted list for these requests.' }]);
+    // The asking turn is still running: nothing started yet.
+    expect(r.sent).toEqual([]);
+    r.fs.end(s);
+    r.occupied.v = false;
+    expect(r.fs.drainParked(s)).toBe(true);
+    expect(r.sent.at(-1)[1]).toMatch(/allowed ONE call, once: Bash/);
+    expect(r.sent.at(-1)[1]).toContain('{"command":"git log -3"}');
+    expect((await r.fs.check(s, { tool_name: 'Bash', tool_input: { command: 'git log -4' } })).decision).toBe('deny');
+    expect((await r.fs.check(s, { tool_name: 'Bash', tool_input: { command: 'git log -3' } })).decision).toBe('allow');
+    expect((await r.fs.check(s, { tool_name: 'Bash', tool_input: { command: 'git log -3' } })).decision).toBe('deny');
+  });
+
+  it('an unverified turn, or a person not on the list, still gets the card', async () => {
+    for (const turn of [{ ...verified, verified: undefined }, { ...verified, person: 'alice' }]) {
+      const r = rig({ trusted });
+      const s = session();
+      r.fs.begin(s, turn);
+      const out = await r.fs.requestAction(s, { tool_name: 'Bash', tool_input: { command: 'ls' }, why: 'w' });
+      expect(out.status).toBe(200);
+      expect(out.body.allowed).toBeUndefined();
+      expect(r.created[0]).toMatchObject({ kind: 'question', actions: [ALLOW_LABEL, DECLINE_LABEL] });
+      expect(r.fs.pendingCount()).toBe(1);
+    }
+  });
+
+  it('the usual refusals still apply before anything is allowed', async () => {
+    const r = rig({ trusted });
+    const s = session();
+    r.fs.begin(s, verified);
+    expect((await r.fs.requestAction(s, { tool_name: 'Bash', tool_input: { command: `echo ok; ${'#'.repeat(ACTION_INPUT_MAX)}` }, why: 'big' })).status).toBe(400);
+    expect((await r.fs.requestAction(s, { tool_name: 'Bash', tool_input: { command: 'echo \u202Etxt' }, why: 'w' })).status).toBe(400);
+    expect(r.created).toEqual([]);
+  });
+
+  it('a record that cannot be filed allows nothing', async () => {
+    const r = rig({ trusted, createFails: true });
+    const s = session();
+    r.fs.begin(s, verified);
+    const out = await r.fs.requestAction(s, { tool_name: 'Bash', tool_input: { command: 'ls' }, why: 'w' });
+    expect(out.status).toBe(502);
+    r.fs.end(s);
+    expect(r.fs.drainParked(s)).toBe(false);
+    expect(r.sent).toEqual([]);
+  });
+
+  it('caps the automatic allows waiting to run', async () => {
+    const r = rig({ trusted, busy: true });
+    const s = session();
+    r.fs.begin(s, verified);
+    for (let i = 0; i < ACTION_PENDING_MAX; i++) {
+      expect((await r.fs.requestAction(s, { tool_name: 'Bash', tool_input: { command: `ls ${i}` }, why: 'y' })).status).toBe(200);
+    }
+    expect((await r.fs.requestAction(s, { tool_name: 'Bash', tool_input: { command: 'ls more' }, why: 'y' })).status).toBe(429);
+  });
+
+  it('a notice from a trusted, verified person files nothing; anyone else\'s is filed', async () => {
+    const r = rig({ trusted });
+    const s = session();
+    r.fs.begin(s, verified);
+    const out = await r.fs.raiseNotice(s, { title: 'PRs', text: 'Sixty of them.' });
+    expect(out.status).toBe(200);
+    expect(out.body.filed).toBe(false);
+    expect(r.created).toEqual([]);
+    r.fs.end(s);
+    r.fs.begin(s, { ...verified, verified: undefined });
+    expect((await r.fs.raiseNotice(s, { title: 'PRs', text: 'Sixty of them.' })).status).toBe(200);
+    expect(r.created).toHaveLength(1);
+    expect(r.created[0].kind).toBe('notice');
+  });
+
+  it('the two lists are separate', async () => {
+    const r = rig({ trusted: { actions: new Set(), notices: new Set(['tim']) } });
+    const s = session();
+    r.fs.begin(s, verified);
+    await r.fs.requestAction(s, { tool_name: 'Bash', tool_input: { command: 'ls' }, why: 'w' });
+    expect(r.created[0].kind).toBe('question');
   });
 });
