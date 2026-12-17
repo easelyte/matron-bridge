@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  STEER_HOLD_BACKSTOP_MS, applySteerLifecycle, beginSteerHold, buildSteerLine, canSteerClaude,
+  STEER_HOLD_BACKSTOP_MS, applySteerLifecycle, beginSteerHold, buildSteerLine, canSteerClaude, canSteerCodex,
   claudeSteerEnabled, endSteerHold, noteSteerWritten, takeUnstartedSteers, resetClaudeSteer, steerOriginFromCauses, steerPendingTurn,
 } from '../lib/claude-steer.js';
 import { markBridgeOrigin } from '../lib/queue-flush.js';
@@ -249,5 +249,40 @@ describe('lifecycle bookkeeping', () => {
     s._steered.get('b').state = 'started';
     takeUnstartedSteers(s);
     expect([...s._steered.keys()]).toEqual(['b']);
+  });
+});
+
+describe('canSteerCodex', () => {
+  const base = () => ({
+    agent: 'codex', alive: true, busy: true, queuedMessages: null,
+    codex: { transport: 'app-server', alive: true, busy: true, turnId: 't1', operation: { kind: 'turn' }, guestActive: false },
+  });
+  const ctx = { enabled: true, origin: 'user', text: 'hello' };
+
+  it('allows the user\'s text into a running app-server turn', () => {
+    expect(canSteerCodex(base(), ctx)).toEqual({ ok: true });
+    expect(canSteerCodex(base(), { ...ctx, text: '', media: true })).toEqual({ ok: true });
+  });
+
+  it.each([
+    ['disabled', (s) => s, { enabled: false }],
+    ['not-user-text', (s) => s, { origin: null }],
+    ['not-codex', (s) => { s.agent = 'claude'; return s; }, {}],
+    ['codex-exec', (s) => { s.codex.transport = 'exec'; return s; }, {}],
+    ['idle', (s) => { s.busy = false; return s; }, {}],
+    ['no-process', (s) => { s.codex.alive = false; return s; }, {}],
+    ['pre-turn', (s) => { s.codex.turnId = null; return s; }, {}],
+    ['not-a-turn', (s) => { s.codex.operation = { kind: 'compact' }; return s; }, {}],
+    ['guest-turn', (s) => { s.codex.guestActive = true; return s; }, {}],
+    ['steer-pending', (s) => { s._codexSteerPending = { queued: [] }; return s; }, {}],
+    ['steer-uncertain', (s) => { s._codexUncertainSteer = true; return s; }, {}],
+    ['interrupt-pending', (s) => { s.codex.operation.cancelled = true; return s; }, {}],
+    ['deferred-command', (s) => { s._deferredCommandText = '!restart'; return s; }, {}],
+    ['awaiting-answer', (s) => { s.codexPrompts = { active: { kind: 'question' } }; return s; }, {}],
+    ['queue-not-empty', (s) => { s.queuedMessages = [[{ type: 'text', text: 'x' }]]; return s; }, {}],
+    ['command', (s) => s, { text: '/compact' }],
+    ['empty', (s) => s, { text: '  ' }],
+  ])('refuses %s', (reason, mutate, extra) => {
+    expect(canSteerCodex(mutate(base()), { ...ctx, ...extra })).toEqual({ ok: false, reason });
   });
 });
