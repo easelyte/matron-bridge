@@ -20,7 +20,7 @@ function setup() {
     journalPublishNotice: vi.fn(), journalConvoIdFor: () => 'convo', dispatchDeferredCommand: vi.fn(), flushPendingSessionQueue: vi.fn(), maybeFlushRoomDelivery: vi.fn(),
     sendToSession: vi.fn(() => true), recordUserAnswer: vi.fn(),
   });
-  vm.runInContext(['restoreQueuedBatch', 'flushQueue', 'submitCodexAsyncAnswer', 'dispatchMergedFlush', 'journalRoutePromptReply'].map(sourceOf).join('\n'), context);
+  vm.runInContext(['restoreQueuedBatch', 'flushQueue', 'notifyUnconfirmedSteer', 'submitCodexAsyncAnswer', 'dispatchMergedFlush', 'journalRoutePromptReply'].map(sourceOf).join('\n'), context);
   const batch = [[{ type: 'text', text: 'Also check the test' }]];
   const snapshot = { convoId: 'convo', entries: [{ itemId: 'msg-1' }] };
   return { session, context, batch, snapshot, ack: value => ack(value), flush: () => context.flushQueue(session, batch, snapshot) };

@@ -301,7 +301,7 @@ import { buildSecretLinks } from './lib/secret-links.js';
 import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, markBridgeOrigin, isBridgeOrigin, planQueueFlush, queuedCleanupOf } from './lib/queue-flush.js';
 import { queueFlushNotice } from './lib/queue-flush-notice.js';
 import {
-  canSteerClaude, buildSteerLine, noteSteerWritten, applySteerLifecycle, decideSteerHold, noteSteerTurnOpened,
+  canSteerClaude, canSteerCodex, buildSteerLine, noteSteerWritten, applySteerLifecycle, decideSteerHold, noteSteerTurnOpened,
   beginSteerHold, endSteerHold, steerPendingTurn, takeUnstartedSteers, takeFailedSteer, resetClaudeSteer, claudeSteerEnabled,
   steerableEntryText, steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
 } from './lib/claude-steer.js';
@@ -558,11 +558,12 @@ const RESUME_READY_HARDCAP_MS = parseInt(process.env.RESUME_READY_HARDCAP_MS || 
 const MAX_MSG_LENGTH = 32768;  // practical size limit for one chat message
 const DEBUG = process.env.DEBUG === '1';
 const INTERACTIVE_MODE = process.env.MATRON_INTERACTIVE_MODE === '1';
-// Mid-turn steering for print-mode Claude (lib/claude-steer.js): a message typed
-// while a turn runs is written into the running turn through flushQueue (the
-// same send-into-turn path Codex steering uses) instead of waiting in the busy
-// queue. Off by default: messages queue in Matron unless
-// MATRON_CLAUDE_QUEUE_IN_MATRON=0|false|off.
+// Mid-turn steering (lib/claude-steer.js): a message typed while a turn runs
+// goes into the running turn through flushQueue instead of waiting in the busy
+// queue. Covers print-mode Claude (written to stdin) and Codex sessions on the
+// app-server transport (native turn/steer, the same path a Send tap takes);
+// codex exec sessions keep queueing. Off by default: messages queue in Matron
+// unless MATRON_CLAUDE_QUEUE_IN_MATRON=0|false|off. The name is historical.
 const CLAUDE_STEER_ENABLED = claudeSteerEnabled(process.env);
 // The ~/.claude-matrix-* state file names below are historical; renaming them
 // would need a migration.
@@ -7866,7 +7867,12 @@ function steerQueuedIntoOpenTurn(session) {
 // turn through flushQueue, the shared send path. True when it went in. False
 // means nothing was sent and nothing is left behind, so the caller queues it
 // the usual way (flushQueue puts a refused batch back, which is undone here).
-function trySteerEntry(session, entry) {
+//
+// `card` describes the "📨 Queued" card the caller would have posted
+// ({ preview, fullText, source, editMode }); a Codex steer that fails after
+// this returned true uses it to put the card up (restoreAutoSteerCard).
+function trySteerEntry(session, entry, card = null) {
+  if (session?.agent === AGENT_CODEX) return tryCodexSteerEntry(session, entry, card);
   if (!claudeSteerEligible(session, [entry], { logRefusal: true })) return false;
   const sent = flushQueue(session, [entry], { convoId: journalConvoIdFor(session), entries: [] });
   if (sent === true) return true;
@@ -7876,6 +7882,104 @@ function trySteerEntry(session, entry) {
     if (!session.queuedMessages.length) session.queuedMessages = null;
   }
   return false;
+}
+
+// The Codex half of trySteerEntry. Codex confirms a steer asynchronously, so
+// flushQueue answers 'deferred' and the entry is in flight, not refused: true
+// here. If Codex then refuses it (or never confirms), flushQueue's restore()
+// puts the entry back at the front of the queue together with `placeholder`
+// (which keeps queueNotifications aligned with queuedMessages) and its notice
+// says so; onSteerRestored then replaces the placeholder with the card the
+// message would have had if it had queued in the first place.
+function tryCodexSteerEntry(session, entry, card = null) {
+  if (!codexSteerEligible(session, [entry], { logRefusal: true })) return false;
+  const placeholder = {};
+  const sent = flushQueue(session, [entry], {
+    convoId: journalConvoIdFor(session),
+    entries: [],
+    notifications: [placeholder],
+    onSteerRestored: () => restoreAutoSteerCard(session, entry, placeholder, card),
+  });
+  if (sent === true || sent === 'deferred') return true;
+  console.log(`[steer] not steered, room ${session.roomId}: flush-refused`);
+  // A synchronous refusal restored the entry and its placeholder; undo both so
+  // the caller queues the message (and posts its card) the usual way.
+  if (Array.isArray(session.queuedMessages)) {
+    session.queuedMessages = session.queuedMessages.filter(e => e !== entry);
+    if (!session.queuedMessages.length) session.queuedMessages = null;
+  }
+  if (Array.isArray(session.queueNotifications)) {
+    session.queueNotifications = session.queueNotifications.filter(n => n !== placeholder);
+  }
+  return false;
+}
+
+// True when `queued` can go into the session's running Codex app-server turn
+// through native steering right now (lib/claude-steer.js canSteerCodex).
+function codexSteerEligible(session, queued, { logRefusal = false } = {}) {
+  const refuse = (reason) => {
+    if (logRefusal) console.log(`[steer] not steered, room ${session?.roomId}: ${reason}`);
+    return false;
+  };
+  if (!CLAUDE_STEER_ENABLED) return refuse('steer-disabled');
+  if (hasQueuedCompact(queued)) return refuse('compact');
+  const text = steerableBatchText(queued);
+  if (text === null) return refuse('not-steerable-text');
+  const verdict = canSteerCodex(session, {
+    enabled: CLAUDE_STEER_ENABLED, origin: steerOriginFromCauses(queued), text,
+    media: queued.some((entry) => entry?.queuedMedia), batch: queued,
+  });
+  if (verdict.ok) return true;
+  return refuse(verdict.reason === 'not-user-text' ? 'not-user-cause' : verdict.reason);
+}
+
+// An auto-steered Codex message came back to the queue (Codex refused or did
+// not confirm the steer, or a restart took the session mid-steer). Give it the
+// "📨 Queued" card it never got, in its own slot, so the user sees it waiting
+// and can Send or Cancel it like any queued message.
+function restoreAutoSteerCard(session, entry, placeholder, card = null) {
+  const index = (session.queuedMessages || []).indexOf(entry);
+  if (index < 0) return;
+  const text = steerableEntryText(entry) || '';
+  const fullText = card?.fullText ?? text;
+  const fallback = text || (entry.queuedMedia ? '📎 attachment' : '');
+  const preview = card?.preview ?? (fallback.length > 40 ? fallback.slice(0, 37) + '…' : fallback);
+  const source = card?.source ?? entry.steerSource ?? null;
+  const ctx = journalSessionCommandCtx(session);
+  const before = (session.queueNotifications || []).length;
+  // The card's slot is reserved synchronously; publishing it is not.
+  const published = notifyQueuedMessage(session, preview, {
+    sendReply: ctx.sendReply,
+    queueRelease: journalInputConsumer.queueRelease,
+    convoId: journalConvoIdFor(session),
+    fullText,
+    // Always false here (a Codex session), written like every call site.
+    allowSendOne: session.agent !== AGENT_CODEX,
+    source,
+    editMode: card?.editMode ?? null,
+    editHoldMs: QUEUE_EDIT_HOLD_MS,
+    insertAt: index,
+    edited: false,
+  });
+  // The new card took the slot: the placeholder that held it goes.
+  if ((session.queueNotifications || []).length > before) {
+    session.queueNotifications = session.queueNotifications.filter(n => n !== placeholder);
+  }
+  const settled = Promise.resolve(published);
+  settled.catch((e) => console.warn(`[steer] queued card for a returned message failed (it is queued): ${e?.message ?? e}`));
+  // flushQueue waits on this before a turn-end flush can retire the card.
+  return settled;
+}
+
+// The session ended (stop, idle reap, exit) without carrying its queue over
+// while Codex still owed an answer for a steer: the messages may or may not
+// have reached the turn, and nothing will retry them. Said once per steer.
+function notifyUnconfirmedSteer(session, steerPending, count) {
+  if (!steerPending || steerPending.reported || !count) return;
+  steerPending.reported = true;
+  journalPublishNotice(journalConvoIdFor(session), count > 1
+    ? `⚠️ ${count} messages sent into the running turn may not have been delivered: the session ended before Codex confirmed them.`
+    : '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.');
 }
 
 function flushQueue(session, queued, releaseSnapshot = null) {
@@ -7899,9 +8003,12 @@ function flushQueue(session, queued, releaseSnapshot = null) {
   // A turn another person started has a thread of its own: nothing the user
   // types is steered into it or interrupts it. It stays queued for the turn's end.
   if (session.codex?.guestActive) { restore(); return false; }
+  // A Codex steer still waiting for its answer goes first: nothing may be sent
+  // past it, into the turn or (once the turn ended) as a new one, until it
+  // settles and either lands or comes back to the front of the queue.
+  if (session._codexSteerPending) { restore(); return false; }
   session._codexUncertainSteer = false; // an explicit retry may release held input
   if (session.codex?.transport === 'app-server' && session.busy && !hasQueuedCompact(queued)) {
-    if (session._codexSteerPending) { restore(); return false; }
     const { blocks, mirrorText } = planQueueFlush(queued);
     const notifications = snapshot.notifications || (session.queueNotifications || []).slice(0, queued.length);
     // The steered entries join the running turn: their causes merge into it
@@ -7909,8 +8016,30 @@ function flushQueue(session, queued, releaseSnapshot = null) {
     // model may still have seen is counted too. Never replaced.
     const steerCauses = queueCauses(queued);
     if (steerCauses) mergeIntoTurn(session, steerCauses);
-    const steerPending = { queued, handedOff: false };
+    // onSteerRestored: an auto-steered message (tryCodexSteerEntry), which has
+    // no queue card until it comes back to the queue.
+    const onRestored = typeof snapshot.onSteerRestored === 'function' ? snapshot.onSteerRestored : null;
+    const steerPending = { queued, handedOff: false, onRestored, auto: !!onRestored, reported: false };
     session._codexSteerPending = steerPending;
+    // The turn-end flush a refused steer owes an idle session. With a card to
+    // publish first it waits for that publish to settle (a flush retires the
+    // card it sends with a `send` release, which must not overtake the card),
+    // and input stays held meanwhile so nothing typed now overtakes the batch.
+    const turnEndFlush = () => {
+      if (!session.alive || sessions.get(session.roomId) !== session) return;
+      if (session.busy || session._codexUncertainSteer || session._codexSteerPending) return;
+      if (!dispatchDeferredCommand(session) && !flushPendingSessionQueue(session)) maybeFlushRoomDelivery(session);
+    };
+    const afterCard = (published) => {
+      if (!published || typeof published.then !== 'function' || session.busy) { turnEndFlush(); return; }
+      const cardHold = { queued: [], handedOff: false, cardHold: true };
+      session._codexSteerPending = cardHold;
+      const release = () => {
+        if (session._codexSteerPending === cardHold) session._codexSteerPending = false;
+        turnEndFlush();
+      };
+      published.then(release, release);
+    };
     void session.codex.steer(blocks).then(sent => {
       session._codexSteerPending = false;
       if (!session.alive || sessions.get(session.roomId) !== session) {
@@ -7919,7 +8048,11 @@ function flushQueue(session, queued, releaseSnapshot = null) {
         // handedOff: killSession gave this batch to the replacement, which may
         // already have sent it; never delete files the new turn was told to read.
         const retained = new Set(sessions.get(session.roomId)?.queuedMessages || []);
-        if (!sent && !steerPending.handedOff) for (const entry of queued) if (!retained.has(entry)) runQueuedCleanup(entry);
+        if (!sent && !steerPending.handedOff) {
+          const lost = queued.filter(entry => !retained.has(entry));
+          for (const entry of lost) runQueuedCleanup(entry);
+          if (lost.length) notifyUnconfirmedSteer(session, steerPending, lost.length);
+        }
         return;
       }
       if (sent) {
@@ -7928,25 +8061,30 @@ function flushQueue(session, queued, releaseSnapshot = null) {
         for (const entry of queued) for (const payload of pendingMediaMirror(entry)) journalMirrorUserMedia(session, payload);
         finalizeSentQueue(snapshot.convoId, snapshot.entries);
         session.queueNotifications = (session.queueNotifications || []).filter(n => !notifications.includes(n));
-      } else {
-        restore();
-        session._codexUncertainSteer = session.codex.steerUncertain === true;
-        journalPublishNotice(snapshot.convoId, session._codexUncertainSteer
-          ? 'Codex did not confirm delivery. Your messages are retained, but will not resend automatically. Check the response before choosing Send or Cancel.'
-          : 'Codex could not steer this turn. Your messages are still queued for its end.');
+        turnEndFlush();
+        return;
       }
-      if (!session.busy && !session._codexUncertainSteer) {
-        if (!dispatchDeferredCommand(session) && !flushPendingSessionQueue(session)) maybeFlushRoomDelivery(session);
-      }
+      restore();
+      const published = onRestored?.();
+      session._codexUncertainSteer = session.codex.steerUncertain === true;
+      journalPublishNotice(snapshot.convoId, session._codexUncertainSteer
+        ? 'Codex did not confirm delivery. Your messages are retained, but will not resend automatically. Check the response before choosing Send or Cancel.'
+        : session.busy
+          ? 'Codex could not steer this turn. Your messages are still queued for its end.'
+          : 'Codex could not steer the turn before it ended. Your messages go out as the next turn.');
+      afterCard(published);
     }).catch(() => {
       session._codexSteerPending = false;
       if (!session.alive || sessions.get(session.roomId) !== session) {
         const retained = new Set(sessions.get(session.roomId)?.queuedMessages || []);
         if (steerPending.handedOff) return;
-        for (const entry of queued) if (!retained.has(entry)) runQueuedCleanup(entry);
+        const lost = queued.filter(entry => !retained.has(entry));
+        for (const entry of lost) runQueuedCleanup(entry);
+        if (lost.length) notifyUnconfirmedSteer(session, steerPending, lost.length);
         return;
       }
       restore();
+      onRestored?.();
       session._codexUncertainSteer = true;
       journalPublishNotice(snapshot.convoId, plain('codexDeliveryUncertain') ?? 'Could not confirm Codex delivery. Messages retained; check before resending.');
     });
@@ -10366,7 +10504,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
 
   // An /effort-from-print flow holds input like a running turn until it
   // returns to print (effortFlowHoldsInput); the return carries the queue.
-  if (session.busy || effortFlowHoldsInput(session)) {
+  // A Codex steer still waiting for its answer holds input like a running turn
+  // (lib/agent-handoff.js treats it the same way): a message dispatched now
+  // could overtake it if Codex then refuses it.
+  if (session.busy || effortFlowHoldsInput(session) || session._codexSteerPending) {
     // TUI-native slash commands bypass queueing: it's PTY input for claude's
     // own command palette, not a new chat turn, so it must reach claude
     // immediately even mid-turn. `//` escapes this (queues like ordinary
@@ -10392,13 +10533,20 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
       emitRelease,
     });
     if (handledMagicWord) return;
-    // Print-mode Claude with MATRON_CLAUDE_QUEUE_IN_MATRON=0: plain text the user typed
-    // goes into the running turn through flushQueue (lib/claude-steer.js)
-    // instead of waiting in the queue. Anything that cannot steer, and a
-    // refused write, falls through to the queue below so nothing is lost.
+    // MATRON_CLAUDE_QUEUE_IN_MATRON=0: plain text the user typed goes into the
+    // running turn through flushQueue (lib/claude-steer.js) instead of waiting
+    // in the queue, for print-mode Claude and Codex app-server sessions.
+    // Anything that cannot steer, and a refused write, falls through to the
+    // queue below so nothing is lost; a Codex steer refused later comes back
+    // to the queue with the card described here.
     const steerEntry = tagCauses(markJournalOrigin([{ type: 'text', text: trimmed }]), causes);
     if (bridgeOrigin) markBridgeOrigin(steerEntry);
-    if (trySteerEntry(session, steerEntry)) {
+    const steerCard = {
+      preview: trimmed.length > 40 ? trimmed.slice(0, 37) + '…' : trimmed,
+      fullText: trimmed,
+      editMode: bridgeOrigin ? null : 'replace',
+    };
+    if (trySteerEntry(session, steerEntry, steerCard)) {
       if (!bridgeOrigin) await ctx.sendReply(STEER_NOTICE);
       return;
     }
@@ -10720,7 +10868,7 @@ async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fu
   // the same gates (trySteerEntry); a tracker reply or a bridge-made turn
   // never does. A refused steer falls through to the queue unchanged. The
   // saved file stays for the CLI to read, so cleanup runs only on a discard.
-  if (!bridgeOrigin && !source && trySteerEntry(session, entry)) {
+  if (!bridgeOrigin && !source && trySteerEntry(session, entry, { preview, fullText, source: null, editMode: null })) {
     try { await ctx.sendReply(STEER_NOTICE); } catch (e) { console.warn(`[journal-media] steer notice failed (media was sent): ${e.message}`); }
     return;
   }
@@ -10799,7 +10947,11 @@ const itemTurnRouter = createItemTurnRouter({
   steerText: (session, { text, cause = null, source = null }) => {
     const entry = tagCauses(markJournalOrigin([{ type: 'text', text }]), cause);
     entry.steerSource = source;
-    return trySteerEntry(session, entry);
+    const preview = text.length > 40 ? text.slice(0, 37) + '…' : text;
+    return trySteerEntry(session, entry, {
+      preview, fullText: text, source,
+      editMode: source?.item_id && source?.comment_id ? 'resend' : null,
+    });
   },
   queueText: (session, { text, preview, source, cause = null, bridgeOrigin = false }) => journalQueueMedia(session, {
     blocks: [{ type: 'text', text }],
@@ -16391,12 +16543,22 @@ function clearPendingInterrupt(session) {
 function killSession(session, signal = 'SIGTERM', { preserveQueue = false } = {}) {
   if (!session) return;
   session._designLoginWatch?.stop();
-  if (preserveQueue && session._codexSteerPending?.queued) {
-    restoreQueuedBatch(session, session._codexSteerPending.queued);
-    session._codexSteerPending.handedOff = true;
+  const steerPending = session._codexSteerPending;
+  if (preserveQueue && steerPending?.queued?.length) {
+    restoreQueuedBatch(session, steerPending.queued);
+    // An auto-steered message has no card of its own yet: give it one before
+    // the queue carries over to the replacement.
+    try { steerPending.onRestored?.(); } catch (e) { console.warn(`[steer] queued card on restart failed: ${e?.message ?? e}`); }
+    steerPending.handedOff = true;
     session._codexSteerPending = false;
     session._codexUncertainSteer = true;
-    journalPublishNotice(journalConvoIdFor(session), 'Restart interrupted a send-now acknowledgement. Messages are retained but held; check the response before resending.');
+    journalPublishNotice(journalConvoIdFor(session), steerPending.auto
+      ? 'Restart interrupted a message sent into the running turn before Codex confirmed it. It is retained but held; check the response before resending.'
+      : 'Restart interrupted a send-now acknowledgement. Messages are retained but held; check the response before resending.');
+  } else if (!preserveQueue && steerPending?.queued?.length) {
+    // Nothing carries the batch on: say so now rather than when (or if) the
+    // steer's answer arrives for a dead session.
+    notifyUnconfirmedSteer(session, steerPending, steerPending.queued.length);
   }
   // Stop the subagent watcher up-front so its tails and burst timer don't
   // keep running if the child ignores SIGTERM. The close handler also
