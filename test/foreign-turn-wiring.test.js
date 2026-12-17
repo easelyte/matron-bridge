@@ -75,7 +75,9 @@ describe('index.js wiring', () => {
     // Any other device's agent frame in a person room is restricted too, in the room's person's name.
     expect(body).toMatch(/const person = senderPerson\s*\|\| \(typeof room\.person === 'string' && room\.person && sender\.startsWith\('agent:'\) && sender !== `agent:\$\{selfAgent\}`/);
     expect(body).toMatch(/if \(!person && roomReplyWaiters\.resolve\(/);
-    expect(body).toMatch(/foreign: \{ person \}/);
+    expect(body).toMatch(/foreign: \{ person, \.\.\.\(senderPerson \? \{ verified: true \} : \{\}\) \}/);
+    // Only the journal's own `person:` stamp verifies the person (a trusted list never matches an inferred one).
+    expect(body).not.toMatch(/foreign: \{ person, verified: true \}/);
     // Codex has no gate: never a foreign turn there.
     expect(body).toMatch(/if \(session\.codex && !CODEX_FOREIGN_TURNS\) \{[\s\S]*?return;/);
   });

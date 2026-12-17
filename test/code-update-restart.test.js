@@ -23,6 +23,13 @@ import {
   writeSelfRestartStamp,
   takeSelfRestartStamp,
   selectAutoCarryOn,
+  restartAutoCarryOnMode,
+  carriedForStamp,
+  restartStamp,
+  writeSelfRestartStamp as writeStamp,
+  RESTART_AUTO_CARRY_ON_TEXT,
+  RESTART_CARRY_ON_MAX_CHAIN,
+  RESTART_CARRY_ON_CHAIN_WINDOW_MS,
 } from '../lib/code-update-restart.js';
 
 // A bridge restarting ITSELF onto new code. A rollout that finds a live
@@ -632,10 +639,102 @@ describe('self-restart stamp — carrying on by itself', () => {
     const older = { convoId: 'c2', bootId: 'boot-0' };
     const unknown = { convoId: 'c3' };
     const stamp = { bootId: 'boot-1', sha: NEW };
-    expect(selectAutoCarryOn([mine, older, unknown], stamp)).toEqual({ auto: [mine], card: [older, unknown] });
-    expect(selectAutoCarryOn([mine, older], null)).toEqual({ auto: [], card: [mine, older] });
-    expect(selectAutoCarryOn([mine], stamp, { enabled: false })).toEqual({ auto: [], card: [mine] });
-    expect(selectAutoCarryOn(null, stamp)).toEqual({ auto: [], card: [] });
+    expect(selectAutoCarryOn([mine, older, unknown], stamp)).toEqual({ auto: [mine], card: [older, unknown], chain: new Map([['c1', 1]]) });
+    expect(selectAutoCarryOn([mine, older], null)).toEqual({ auto: [], card: [mine, older], chain: new Map() });
+    expect(selectAutoCarryOn([mine], stamp, { enabled: false })).toEqual({ auto: [], card: [mine], chain: new Map() });
+    expect(selectAutoCarryOn(null, stamp)).toEqual({ auto: [], card: [], chain: new Map() });
+  });
+});
+
+describe('carry-on after an operator restart (MATRON_RESTART_AUTO_CARRY_ON)', () => {
+  const mine = { convoId: 'c1', bootId: 'boot-1' };
+  const older = { convoId: 'c2', bootId: 'boot-0' };
+
+  it('only "all" turns it on', () => {
+    expect(restartAutoCarryOnMode('all')).toBe('all');
+    expect(restartAutoCarryOnMode(' ALL ')).toBe('all');
+    for (const v of [undefined, null, '', '0', '1', 'on', 'true', 'some']) expect(restartAutoCarryOnMode(v)).toBe('off');
+  });
+
+  it('a restart stamp counts only when restartEnabled, whatever the self-restart setting says', () => {
+    const stamp = restartStamp({ bootId: 'boot-1', at: T0 });
+    expect(stamp).toEqual({ bootId: 'boot-1', reason: 'restart', carried: {}, at: T0 });
+    expect(selectAutoCarryOn([mine, older], stamp)).toEqual({ auto: [], card: [mine, older], chain: new Map() });
+    expect(selectAutoCarryOn([mine, older], stamp, { enabled: true, restartEnabled: false }).auto).toEqual([]);
+    expect(selectAutoCarryOn([mine, older], stamp, { enabled: false, restartEnabled: true })).toEqual({ auto: [mine], card: [older], chain: new Map([['c1', 1]]) });
+  });
+
+  it('a self-restart stamp is unaffected by restartEnabled', () => {
+    const stamp = { bootId: 'boot-1', sha: NEW };
+    expect(selectAutoCarryOn([mine], stamp, { enabled: false, restartEnabled: true }).auto).toEqual([]);
+    expect(selectAutoCarryOn([mine], stamp, { enabled: true, restartEnabled: false }).auto).toEqual([mine]);
+  });
+
+  // Cut off one minute after the last boot carried it on.
+  const cut = { ...mine, touchedAt: T0 + 60_000 };
+
+  it('a chat carried on by itself MAX_CHAIN times in a row gets the card', () => {
+    const on = { restartEnabled: true };
+    const once = restartStamp({ bootId: 'boot-1', carried: { c1: { chain: 1, at: T0 } }, at: T0 });
+    expect(selectAutoCarryOn([cut], once, on)).toEqual({ auto: [cut], card: [], chain: new Map([['c1', 2]]) });
+    const capped = restartStamp({ bootId: 'boot-1', carried: { c1: { chain: RESTART_CARRY_ON_MAX_CHAIN, at: T0 } }, at: T0 });
+    expect(selectAutoCarryOn([cut], capped, on)).toEqual({ auto: [], card: [cut], chain: new Map() });
+    // Junk in carried is no run at all (an old bare count included).
+    for (const carried of [{ c1: 'x' }, { c1: 1 }, { c1: { chain: 1 } }, { c1: { chain: 0, at: T0 } }, ['c1']]) {
+      expect(selectAutoCarryOn([cut], { ...once, carried }, on).chain.get('c1')).toBe(1);
+    }
+  });
+
+  it('the window runs from the carry-on to the interruption (the marker\'s last progress), not to the shutdown', () => {
+    const on = { restartEnabled: true };
+    const capped = restartStamp({ bootId: 'boot-1', carried: { c1: { chain: RESTART_CARRY_ON_MAX_CHAIN, at: T0 } }, at: T0 + 5 * 60 * 60_000 });
+    // Hung one minute after the carry-on, killed hours later by a slow watchdog: still the same run.
+    expect(selectAutoCarryOn([{ ...mine, touchedAt: T0 + 60_000 }], capped, on).auto).toEqual([]);
+    expect(selectAutoCarryOn([{ ...mine, touchedAt: T0 + RESTART_CARRY_ON_CHAIN_WINDOW_MS }], capped, on).auto).toEqual([]);
+    // Made progress past the window after the carry-on: a new run.
+    const later = { ...mine, touchedAt: T0 + RESTART_CARRY_ON_CHAIN_WINDOW_MS + 1 };
+    expect(selectAutoCarryOn([later], capped, on)).toEqual({ auto: [later], card: [], chain: new Map([['c1', 1]]) });
+    // No progress time, or one from before the carry-on: no run to continue.
+    expect(selectAutoCarryOn([mine], capped, on).chain.get('c1')).toBe(1);
+    expect(selectAutoCarryOn([{ ...mine, touchedAt: T0 - 1 }], capped, on).chain.get('c1')).toBe(1);
+  });
+
+  it('the run carries across self-restarts and operator restarts alike', () => {
+    // An operator restart carried c1 on; the next exit is a forced self-restart.
+    const selfStamp = { bootId: 'boot-1', sha: NEW, carried: { c1: { chain: 1, at: T0 } } };
+    const first = selectAutoCarryOn([cut], selfStamp, { enabled: true });
+    expect(first.chain.get('c1')).toBe(2);
+    // ...whose boot carried it on again; then an operator restart: capped.
+    const opStamp = restartStamp({ bootId: 'boot-2', carried: carriedForStamp(new Map([['c1', { at: T0 + 120_000, chain: first.chain.get('c1') }]])) });
+    const again = { convoId: 'c1', bootId: 'boot-2', touchedAt: T0 + 180_000 };
+    expect(selectAutoCarryOn([again], opStamp, { restartEnabled: true })).toEqual({ auto: [], card: [again], chain: new Map() });
+  });
+
+  it('carriedForStamp hands on every valid run with when it was carried on', () => {
+    const map = new Map([
+      ['fresh', { at: T0 - 60_000, chain: 1 }],
+      ['old', { at: T0 - 10 * RESTART_CARRY_ON_CHAIN_WINDOW_MS, chain: 2 }],
+      ['bad', { at: NaN, chain: 1 }],
+      ['zero', { at: T0, chain: 0 }],
+    ]);
+    expect(carriedForStamp(map)).toEqual({ fresh: { chain: 1, at: T0 - 60_000 }, old: { chain: 2, at: T0 - 10 * RESTART_CARRY_ON_CHAIN_WINDOW_MS } });
+    expect(carriedForStamp(null)).toEqual({});
+  });
+
+  it('round-trips through the stamp file, read once', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'restart-stamp-'));
+    const file = path.join(dir, 'stamp.json');
+    writeStamp(file, restartStamp({ bootId: 'boot-1', carried: { c1: { chain: 1, at: T0 } } }), { write: (f, d) => fs.writeFileSync(f, d) });
+    const read = takeSelfRestartStamp(file);
+    expect(read).toMatchObject({ bootId: 'boot-1', reason: 'restart', carried: { c1: { chain: 1, at: T0 } } });
+    expect(Number.isFinite(read.at)).toBe(true);
+    expect(takeSelfRestartStamp(file)).toBeNull();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('the carried-on turn says it was a restart, marked as the bridge speaking', () => {
+    expect(RESTART_AUTO_CARRY_ON_TEXT).toMatch(/^\[auto-continue after bridge restart\] /);
+    expect(RESTART_AUTO_CARRY_ON_TEXT).not.toMatch(/new code/);
   });
 });
 

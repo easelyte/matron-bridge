@@ -220,6 +220,25 @@ describe('createRoomDelivery', () => {
     expect(injectTurn.mock.calls[1][2]).toEqual({ causes: [causeOf('room_message', 'room:room-1')] });
   });
 
+  it('a foreign turn is verified only when every message in it carried the journal\'s stamp for that person', () => {
+    const { delivery, injectTurn } = makeDelivery();
+    delivery.deliver({ alive: true, busy: false }, 'k1', msg({ roomId: 'r-p', foreign: { person: 'p', verified: true } }));
+    expect(injectTurn.mock.calls[0][2].foreign).toEqual({ roomId: 'r-p', person: 'p', verified: true });
+    const busy = { alive: true, busy: true };
+    delivery.deliver(busy, 'k2', msg({ roomId: 'r-p', foreign: { person: 'p', verified: true } }));
+    delivery.deliver(busy, 'k2', msg({ roomId: 'r-p', foreign: { person: 'p' } }));
+    busy.busy = false;
+    delivery.flush(busy, 'k2');
+    expect(injectTurn.mock.calls[1][2].foreign).toEqual({ roomId: 'r-p', person: 'p' });
+    delivery.deliver(busy, 'k3', msg({ roomId: 'r-p', foreign: { person: 'p', verified: true } }));
+    busy.busy = true;
+    delivery.deliver(busy, 'k3', msg({ roomId: 'r-p', foreign: { person: 'p', verified: true } }));
+    delivery.deliver(busy, 'k3', msg({ roomId: 'r-p', foreign: { person: 'p', verified: true } }));
+    busy.busy = false;
+    delivery.flush(busy, 'k3');
+    expect(injectTurn.mock.calls.at(-1)[2].foreign).toEqual({ roomId: 'r-p', person: 'p', verified: true });
+  });
+
   it('a foreign turn carries its causes beside the foreign meta', () => {
     const { delivery, injectTurn } = makeDelivery();
     delivery.deliver({ alive: true, busy: false }, 'k1', msg({ roomId: 'r-p', foreign: { person: 'p' } }));

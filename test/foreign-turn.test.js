@@ -5,7 +5,7 @@ import path from 'node:path';
 import {
   personOfSender, personLabel, canonicalJson, actionHash, decideForeignCall, foreignHookOutput,
   foreignRouteAllowed, foreignTurnBanner, allowanceTurnText, actionRequestItem,
-  foreignFlagPath, setForeignFlag, clearForeignFlag,
+  foreignFlagPath, setForeignFlag, clearForeignFlag, parseTrustedPeople, isTrustedTurn,
 } from '../lib/foreign-turn.js';
 
 // Foreign turns (sharing phase 2): the pure policy. A turn another person
@@ -220,5 +220,47 @@ describe('owner-only items', () => {
     expect((await decide(ownerTurn, `${A}item_get`, { id: 'it_secret' }, { lookupItem })).decision).toBe('deny');
     expect((await decide(ownerTurn, `${A}item_comment`, { id: 'it_secret', body: 'x' }, { lookupItem })).decision).toBe('deny');
     expect((await decide(ownerTurn, `${A}item_get`, { id: 'it_plain' }, { lookupItem })).decision).toBe('allow');
+  });
+});
+
+describe('trusted people', () => {
+  it('parses names and addresses, lower-cased, and reports junk', () => {
+    const warned = [];
+    const t = parseTrustedPeople(' Bob@Other.Example , tim,, not a person, @x', { warn: (m) => warned.push(m), setting: 'X' });
+    // The name kept as written, the host lower-cased.
+    expect([...t].sort()).toEqual(['Bob@other.example', 'tim']);
+    expect(warned).toHaveLength(2);
+    expect(warned[0]).toMatch(/^X: "not a person" is not a person/);
+    expect(parseTrustedPeople(undefined).size).toBe(0);
+  });
+
+  it('matches only a verified turn, whole: the name exactly, the host case-insensitively', () => {
+    const t = parseTrustedPeople('bob@Other.Example,tim');
+    expect(isTrustedTurn({ person: 'bob@other.EXAMPLE', verified: true }, t)).toBe(true);
+    expect(isTrustedTurn({ person: 'tim', verified: true }, t)).toBe(true);
+    // Journal usernames are case-sensitive: Tim and BOB are other people.
+    expect(isTrustedTurn({ person: 'Tim', verified: true }, t)).toBe(false);
+    expect(isTrustedTurn({ person: 'BOB@other.example', verified: true }, t)).toBe(false);
+    expect(isTrustedTurn({ person: 'tim', verified: true }, parseTrustedPeople('Tim'))).toBe(false);
+    // Not verified: the person was inferred, not stamped by the journal.
+    expect(isTrustedTurn({ person: 'tim' }, t)).toBe(false);
+    expect(isTrustedTurn({ person: 'tim', verified: 'yes' }, t)).toBe(false);
+    // Whole match only: a local "bob" is not bob on another journal, and the reverse.
+    expect(isTrustedTurn({ person: 'bob', verified: true }, t)).toBe(false);
+    expect(isTrustedTurn({ person: 'tim@other.example', verified: true }, t)).toBe(false);
+    expect(isTrustedTurn({ person: 'bob@other.example.evil', verified: true }, t)).toBe(false);
+    expect(isTrustedTurn({ person: 'tim', verified: true }, new Set())).toBe(false);
+    expect(isTrustedTurn(null, t)).toBe(false);
+  });
+
+  it('the record of an automatic allow is a decision with no buttons, showing the exact input', () => {
+    const item = actionRequestItem({ turn: bare, toolName: 'Bash', toolInput: { command: 'git log -3' }, why: 'w', auto: true });
+    expect(item.kind).toBe('decision');
+    expect(item.actions).toBeUndefined();
+    expect(item.private).toBe(true);
+    expect(item.title).toMatch(/^Allowed automatically: /);
+    expect(item.body).toMatch(/\*\*Allowed automatically:\*\* tim is on this box's trusted list/);
+    expect(item.body).not.toMatch(/\*\*Decline\*\*/);
+    expect(item.body).toContain('{"command":"git log -3"}');
   });
 });
