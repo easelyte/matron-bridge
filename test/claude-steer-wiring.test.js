@@ -24,7 +24,7 @@ function sourceOf(name) {
 
 const LIFTED = [
   'reportSessionSendFailure', 'notifyFinalUndeliveredQueue', 'retireSupersededQuestionCard', 'noteQuestionPromptEcho', 'journalHandleInboundEvent',
-  'bumpTurnGeneration', 'printModeInterrupt', 'submitAnswer', 'approvePlanBuild', 'clearPendingInterrupt', 'sendToSession', 'dispatchMergedFlush', 'applyPendingAgentHandoff', 'sendAllQuestions', 'notifyUndeliveredQueue', 'steerableBatchText', 'claudeSteerEligible', 'trySteerEntry', 'tryCodexSteerEntry', 'codexSteerEligible', 'restoreAutoSteerCard', 'flushQueue', 'restoreQueuedBatch', 'commitSteeredMessage',
+  'bumpTurnGeneration', 'printModeInterrupt', 'submitAnswer', 'approvePlanBuild', 'clearPendingInterrupt', 'sendToSession', 'dispatchMergedFlush', 'applyPendingAgentHandoff', 'sendAllQuestions', 'notifyUndeliveredQueue', 'steerableBatchText', 'claudeSteerEligible', 'trySteerEntry', 'tryCodexSteerEntry', 'codexSteerEligible', 'restoreAutoSteerCard', 'notifyUnconfirmedSteer', 'flushQueue', 'restoreQueuedBatch', 'commitSteeredMessage',
   'requeueSteeredMessages', 'settleDroppedSteers', 'releaseSteersToCli', 'requeueCancelledSteer',
   'requeueFailedSteer', 'journalQueueMedia', 'supersedePromptsForSteerHold', 'beginHeldSteerTurn', 'releaseStaleSteerHold',
   'steerQueuedIntoOpenTurn', 'handleClaudeEvent', 'journalRouteTextToSession', 'killSession', 'recreateSession',
@@ -1416,6 +1416,86 @@ describe('auto-steer into a running Codex app-server turn', () => {
     expect(h.session.codex.steer).toHaveBeenCalledTimes(1);
   });
 
+  function heldSteer(h) {
+    const pending = {};
+    h.session.codex.steer = vi.fn(() => new Promise((resolve, reject) => Object.assign(pending, { resolve, reject })));
+    return pending;
+  }
+
+  it('holds input typed after the turn ended until a pending steer settles, then sends in order', async () => {
+    const h = codexSetup();
+    const pending = heldSteer(h);
+    await h.context.journalRouteTextToSession(h.session, 'first', { causes: userCause });
+    // The turn ends while Codex has not answered the steer yet.
+    h.session.busy = false;
+    h.session.codex.busy = false;
+    await h.context.journalRouteTextToSession(h.session, 'second', { causes: userCause });
+    expect(h.context.sendTextToSession).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages.map((e) => e[0].text)).toEqual(['second']);
+    // A Send tap cannot push it past the pending steer either.
+    const batch = h.session.queuedMessages;
+    h.session.queuedMessages = null;
+    expect(h.context.flushQueue(h.session, batch, { convoId: 'convo', entries: [] })).toBe(false);
+    expect(h.session.queuedMessages.map((e) => e[0].text)).toEqual(['second']);
+    expect(h.context.flushPendingSessionQueue).not.toHaveBeenCalled();
+    pending.resolve(false);
+    await settle();
+    expect(h.session.queuedMessages.map((e) => e[0].text)).toEqual(['first', 'second']);
+    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', 'Codex could not steer the turn before it ended. Your messages go out as the next turn.');
+    expect(h.context.flushPendingSessionQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('a steer refused after the turn ended flushes only once its card is published', async () => {
+    const h = codexSetup();
+    const pending = heldSteer(h);
+    let publishCard;
+    h.session.sendButtonMessage = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { publishCard = resolve; }))
+      .mockImplementation(async () => '$card2');
+    expect(h.context.trySteerEntry(h.session, userEntry('first'))).toBe(true);
+    h.session.busy = false;
+    h.session.codex.busy = false;
+    pending.resolve(false);
+    await settle();
+    expect(h.session.sendButtonMessage).toHaveBeenCalledTimes(1);
+    expect(h.context.flushPendingSessionQueue).not.toHaveBeenCalled();
+    // Input stays held while the card is on its way.
+    expect(h.session._codexSteerPending).toBeTruthy();
+    await h.context.journalRouteTextToSession(h.session, 'second', { causes: userCause });
+    expect(h.context.sendTextToSession).not.toHaveBeenCalled();
+    publishCard('$card');
+    await settle();
+    expect(h.session._codexSteerPending).toBe(false);
+    expect(h.session.queueNotifications[0].eventId).toBe('$card');
+    expect(h.context.flushPendingSessionQueue).toHaveBeenCalledTimes(1);
+    expect(h.session.queuedMessages.map((e) => e[0].text)).toEqual(['first', 'second']);
+  });
+
+  it.each([
+    ['refused', (p) => p.resolve(false)],
+    ['unconfirmed', (p) => p.reject(new Error('closed'))],
+    ['never answered', () => {}],
+  ])('a stop while a steer is pending reports the message as possibly undelivered once (%s)', async (_label, finish) => {
+    const h = codexSetup();
+    const pending = heldSteer(h);
+    expect(h.context.trySteerEntry(h.session, userEntry())).toBe(true);
+    h.context.killSession(h.session, 'SIGTERM');
+    finish(pending);
+    await settle();
+    const undelivered = h.context.journalPublishNotice.mock.calls.filter(([, text]) => /may not have been delivered/.test(text));
+    expect(undelivered).toEqual([['convo', '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.']]);
+  });
+
+  it('a session that dies without killSession still reports a refused pending steer', async () => {
+    const h = codexSetup();
+    const pending = heldSteer(h);
+    expect(h.context.trySteerEntry(h.session, userEntry())).toBe(true);
+    h.session.alive = false;
+    pending.resolve(false);
+    await settle();
+    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.');
+  });
+
   it('a restart mid-steer keeps the message queued, with a card, for the replacement', () => {
     const h = codexSetup({ codex: { steer: vi.fn(() => new Promise(() => {})) } });
     expect(h.context.trySteerEntry(h.session, userEntry())).toBe(true);
@@ -1424,5 +1504,6 @@ describe('auto-steer into a running Codex app-server turn', () => {
     expect(h.session.queueNotifications).toHaveLength(1);
     expect(h.session.queueNotifications[0].id).toBeTruthy();
     expect(h.session._codexUncertainSteer).toBe(true);
+    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', 'Restart interrupted a message sent into the running turn before Codex confirmed it. It is retained but held; check the response before resending.');
   });
 });
