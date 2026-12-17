@@ -298,7 +298,7 @@ import { INTEGRATION_FEATURE, markerIntegrationSource } from './lib/integration-
 import { createItemAttachmentSaver } from './lib/item-attachments.js';
 import { createSecretRequests, isOwnSecretFileName, requestSecretForSession } from './lib/secret-requests.js';
 import { buildSecretLinks } from './lib/secret-links.js';
-import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, markBridgeOrigin, isBridgeOrigin, planQueueFlush } from './lib/queue-flush.js';
+import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, markBridgeOrigin, isBridgeOrigin, planQueueFlush, queuedCleanupOf } from './lib/queue-flush.js';
 import { queueFlushNotice } from './lib/queue-flush-notice.js';
 import {
   canSteerClaude, buildSteerLine, noteSteerWritten, applySteerLifecycle, decideSteerHold, noteSteerTurnOpened,
@@ -7224,6 +7224,7 @@ function requeueSteeredMessages(session, entries) {
   for (const entry of entries.flatMap(entry => entry.queuedEntries
     ? entry.queuedEntries.map(blocks => ({ blocks, causes: blocks.cause, at: entry.at,
       historyText: blocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n'),
+      cleanup: queuedCleanupOf(blocks),
       source: blocks.steerSource, bridgeOrigin: isBridgeOrigin(blocks) }))
     : [entry])) {
     if (!Array.isArray(entry.blocks) || !entry.blocks.length) continue;
@@ -7235,6 +7236,7 @@ function requeueSteeredMessages(session, entries) {
     const notifs = session.queueNotifications;
     const queued = tagCauses(markJournalOrigin([...entry.blocks]), entry.causes);
     if (entry.blocks.queuedMedia) Object.defineProperty(queued, 'queuedMedia', { value: true });
+    attachQueuedCleanup(queued, entry.cleanup);
     if (bridgeOrigin) markBridgeOrigin(queued);
     if (entry.source) queued.steerSource = entry.source;
     const at = Number.isFinite(entry.at) ? entry.at : 0;
@@ -7254,7 +7256,7 @@ function requeueSteeredMessages(session, entries) {
       bridgeOrigin,
       source: entry.source || null,
       editMode: bridgeOrigin ? null : entry.source?.item_id && entry.source?.comment_id ? 'resend'
-        : entry.blocks.every(b => b.type === 'text') && !isCompactCommand(text)
+        : entry.blocks.every(b => b.type === 'text') && !entry.blocks.queuedMedia && !isCompactCommand(text)
           && (!entry.causes || entry.causes.every(c => c.kind === 'user_message')) ? 'replace' : null,
       editHoldMs: QUEUE_EDIT_HOLD_MS,
       allowSendOne: session.agent !== AGENT_CODEX,
@@ -7781,15 +7783,16 @@ function restoreQueuedBatch(session, queued) {
   session.queuedMessages = [...queued, ...pending];
 }
 
-// The plain text of a batch made only of single text blocks, or null: media,
-// files and multi-block entries are never steered.
+// The plain text of a batch made only of single text blocks and the user's
+// media entries (judged by their caption), or null: anything else is never
+// steered.
 function steerableBatchText(queued) {
   if (!Array.isArray(queued) || !queued.length) return null;
   const parts = [];
   for (const entry of queued) {
     const text = steerableEntryText(entry);
     if (text === null) return null;
-    parts.push(text);
+    if (text || !entry.queuedMedia) parts.push(text);
   }
   return parts.join('\n\n');
 }
@@ -7811,7 +7814,7 @@ function claudeSteerEligible(session, queued, { logRefusal = false } = {}) {
   if (text === null) return refuse('not-steerable-text');
   const origin = steerOriginFromCauses(queued);
   const verdict = canSteerClaude(session, {
-    enabled: CLAUDE_STEER_ENABLED, origin, text,
+    enabled: CLAUDE_STEER_ENABLED, origin, text, media: queued.some((entry) => entry?.queuedMedia),
     inputHeld: effortFlowHoldsInput(session), batch: queued,
   });
   if (verdict.ok) return true;
@@ -10705,7 +10708,6 @@ const journalMediaRouter = createJournalMediaRouter({
 // like the text path. `cause` (one cause or a list: an item reply's, or a
 // media message's) rides on the entry for the flush (lib/turn-cause.js).
 async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, bridgeOrigin = false }) {
-  if (!session.queuedMessages) session.queuedMessages = [];
   const entry = tagCauses([...blocks], cause);
   // Saved file paths and voice transcripts can be represented by text blocks.
   Object.defineProperty(entry, 'queuedMedia', { value: true });
@@ -10713,8 +10715,17 @@ async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fu
   // Bridge-composed text queues silently: the card is for text a person wrote.
   if (bridgeOrigin) markBridgeOrigin(entry);
   attachQueuedCleanup(entry, cleanup);
-  session.queuedMessages.push(entry);
   const ctx = journalSessionCommandCtx(session);
+  // The user's own media goes into the running turn like typed text, under
+  // the same gates (trySteerEntry); a tracker reply or a bridge-made turn
+  // never does. A refused steer falls through to the queue unchanged. The
+  // saved file stays for the CLI to read, so cleanup runs only on a discard.
+  if (!bridgeOrigin && !source && trySteerEntry(session, entry)) {
+    try { await ctx.sendReply(STEER_NOTICE); } catch (e) { console.warn(`[journal-media] steer notice failed (media was sent): ${e.message}`); }
+    return;
+  }
+  if (!session.queuedMessages) session.queuedMessages = [];
+  session.queuedMessages.push(entry);
   // The queued tile is cosmetic: the entry above IS queued and will flush at
   // turn end regardless, so a notify failure must not propagate — the
   // router's catch would otherwise publish a false "wasn't delivered" notice

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as steer from '../lib/claude-steer.js';
 import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { sendPrintInterrupt, applyInterruptAck } from '../lib/print-interrupt.js';
-import { markJournalOrigin, planQueueFlush } from '../lib/queue-flush.js';
+import { markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, planQueueFlush } from '../lib/queue-flush.js';
 import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginOrJoinTurn } from '../lib/turn-cause.js';
 import { hasQueuedCompact, isCompactCommand } from '../lib/compact-priority.js';
 import { handleBusyQueueMagicWord } from '../lib/busy-queue.js';
@@ -26,7 +26,7 @@ const LIFTED = [
   'reportSessionSendFailure', 'notifyFinalUndeliveredQueue', 'retireSupersededQuestionCard', 'noteQuestionPromptEcho', 'journalHandleInboundEvent',
   'bumpTurnGeneration', 'printModeInterrupt', 'submitAnswer', 'approvePlanBuild', 'clearPendingInterrupt', 'sendToSession', 'dispatchMergedFlush', 'applyPendingAgentHandoff', 'sendAllQuestions', 'notifyUndeliveredQueue', 'steerableBatchText', 'claudeSteerEligible', 'trySteerEntry', 'flushQueue', 'restoreQueuedBatch', 'commitSteeredMessage',
   'requeueSteeredMessages', 'settleDroppedSteers', 'releaseSteersToCli', 'requeueCancelledSteer',
-  'requeueFailedSteer', 'supersedePromptsForSteerHold', 'beginHeldSteerTurn', 'releaseStaleSteerHold',
+  'requeueFailedSteer', 'journalQueueMedia', 'supersedePromptsForSteerHold', 'beginHeldSteerTurn', 'releaseStaleSteerHold',
   'steerQueuedIntoOpenTurn', 'handleClaudeEvent', 'journalRouteTextToSession', 'killSession', 'recreateSession',
 ];
 const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'new', 'await', 'async', 'super']);
@@ -59,7 +59,7 @@ function setup({ session: overrides = {}, steerEnabled = true } = {}) {
     randomUUID: (() => { let n = 0; return () => `steer-uuid-${++n}`; })(),
     sessions: new Map(),
     journalMediaRouter: { hasInflightMedia: () => false },
-    markJournalOrigin, hasQueuedCompact, isCompactCommand, planQueueFlush, queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginOrJoinTurn,
+    markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, hasQueuedCompact, isCompactCommand, planQueueFlush, queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginOrJoinTurn,
     pendingMediaMirror: () => [],
     contextFullToNative: () => null,
     AGENT_CLAUDE: 'claude',
@@ -1209,5 +1209,85 @@ describe('queued messages when the turn opens', () => {
     h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
     expect(h.context.handleBusyQueueMagicWord).not.toHaveBeenCalled();
     expect(h.session.queuedMessages).toHaveLength(1);
+  });
+});
+
+describe('media steering', () => {
+  const imageBlocks = (caption) => [
+    ...(caption ? [{ type: 'text', text: caption }] : []),
+    { type: 'text', text: 'Image saved to /tmp/pic.png' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+  ];
+  const media = (opts = {}) => ({ blocks: imageBlocks(opts.caption), mirrorToJournal: false, preview: 'pic.png', fullText: 'pic.png', cause: userCause, ...opts.rest });
+  const written = (h) => JSON.parse(h.stdinWrite.mock.calls[0][0]);
+
+  it('steers a bare image into the running turn, posts the notice, keeps the file', async () => {
+    const h = setup();
+    const cleanup = vi.fn();
+    await h.context.journalQueueMedia(h.session, { ...media(), cleanup });
+    expect(h.session.queuedMessages).toBeNull();
+    expect(written(h).message.content).toEqual(imageBlocks());
+    expect(h.replies).toEqual([steer.STEER_NOTICE]);
+    expect(h.context.notifyQueuedMessage).not.toHaveBeenCalled();
+    expect(cleanup).not.toHaveBeenCalled();
+  });
+
+  it('steers an image with a caption', async () => {
+    const h = setup();
+    await h.context.journalQueueMedia(h.session, media({ caption: 'what is this?' }));
+    expect(written(h).message.content[0]).toEqual({ type: 'text', text: 'what is this?' });
+    expect(h.replies).toEqual([steer.STEER_NOTICE]);
+  });
+
+  it('queues an image whose caption is a command or magic word', async () => {
+    for (const caption of ['/compact', '!esc', 'send']) {
+      const h = setup();
+      await h.context.journalQueueMedia(h.session, media({ caption }));
+      expect(h.stdinWrite).not.toHaveBeenCalled();
+      expect(h.session.queuedMessages).toHaveLength(1);
+      expect(h.session.queuedMessages[0].queuedMedia).toBe(true);
+    }
+  });
+
+  it('queues bridge-origin media and tracker-reply media', async () => {
+    const h = setup();
+    await h.context.journalQueueMedia(h.session, media({ rest: { bridgeOrigin: true } }));
+    await h.context.journalQueueMedia(h.session, media({ rest: { source: { item_id: 'i', comment_id: 'c' } } }));
+    expect(h.stdinWrite).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages).toHaveLength(2);
+  });
+
+  it('queues media unchanged, cleanup attached, when steering is refused', async () => {
+    const h = setup({ session: { pendingInterrupt: { id: 1 } } });
+    const cleanup = vi.fn();
+    await h.context.journalQueueMedia(h.session, { ...media(), cleanup });
+    expect(h.stdinWrite).not.toHaveBeenCalled();
+    expect(h.session.queuedMessages).toHaveLength(1);
+    expect(h.session.queuedMessages[0]).toEqual(imageBlocks());
+    expect(queuedCleanupOf(h.session.queuedMessages[0])).toBe(cleanup);
+    expect(h.replies).toEqual([]);
+  });
+
+  it('a queued user media entry no longer blocks later text from steering', () => {
+    const queuedImage = Object.assign(tagCauses(markJournalOrigin(imageBlocks()), userCause), {});
+    Object.defineProperty(queuedImage, 'queuedMedia', { value: true });
+    const h = setup({ session: { queuedMessages: [queuedImage] } });
+    const text = tagCauses(markJournalOrigin([{ type: 'text', text: 'also this' }]), userCause);
+    expect(h.context.trySteerEntry(h.session, text)).toBe(true);
+    expect(h.session.queuedMessages).toEqual([queuedImage]);
+  });
+
+  it('a requeued cancelled media steer keeps its media flag, cleanup and no edit mode', () => {
+    const h = setup();
+    const cleanup = vi.fn();
+    const entry = tagCauses(markJournalOrigin(imageBlocks('look')), userCause);
+    Object.defineProperty(entry, 'queuedMedia', { value: true });
+    attachQueuedCleanup(entry, cleanup);
+    expect(h.context.trySteerEntry(h.session, entry)).toBe(true);
+    h.context.applySteerLifecycle(h.session, lifecycle('cancelled'), { onCancelled: (e) => h.context.requeueCancelledSteer(h.session, e) });
+    const requeued = h.session.queuedMessages[0];
+    expect(requeued.queuedMedia).toBe(true);
+    expect(queuedCleanupOf(requeued)).toBe(cleanup);
+    expect(h.context.notifyQueuedMessage).toHaveBeenCalledWith(h.session, expect.stringContaining('look'), expect.objectContaining({ editMode: null }));
   });
 });
