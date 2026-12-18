@@ -1,6 +1,6 @@
 import { readFileSync } from 'fs';
 import { describe, it, expect, vi } from 'vitest';
-import { seedJournalTitle, applyFallbackTitle, parseTitlePassResponse, withSessionShort, sessionShortFromTitle, titleMarkerFor, hintIsEarnedTitle, recordTitleEarned } from '../lib/journal-title-seed.js';
+import { seedJournalTitle, applyFallbackTitle, parseTitlePassResponse, cutAutoTitle, withSessionShort, sessionShortFromTitle, titleMarkerFor, hintIsEarnedTitle, recordTitleEarned } from '../lib/journal-title-seed.js';
 
 describe('seedJournalTitle (workdir-sourced)', () => {
   it('titles the convo from the workdir basename, with no server-label prefix', async () => {
@@ -481,6 +481,29 @@ describe('parseTitlePassResponse (Gemini title-pass parsing)', () => {
       title: null, summary: null, added: null, roster: null,
     });
   });
+
+  it('reads a blank TITLE as no title instead of taking the next line', () => {
+    const parsed = parseTitlePassResponse('TITLE:   \nNEW: did x\nROSTER: Working.');
+    expect(parsed.title).toBeNull();
+    expect(parsed.added).toBe('did x');
+    expect(parsed.roster).toBe('Working.');
+  });
+});
+
+describe('cutAutoTitle', () => {
+  it('cuts a title with nothing visible in it to the empty string', () => {
+    expect(cutAutoTitle('   ')).toBe('');
+    expect(cutAutoTitle('\u3000\u00a0\t')).toBe('');
+    expect(cutAutoTitle('\u200b')).toBe('');
+    expect(cutAutoTitle(' \u200b\u2060 ')).toBe('');
+    expect(cutAutoTitle(null)).toBe('');
+  });
+
+  it('keeps a visible title, collapsing whitespace and capping the length', () => {
+    expect(cutAutoTitle('  voice   note  ')).toBe('voice note');
+    expect(cutAutoTitle('👍')).toBe('👍');
+    expect(cutAutoTitle('a'.repeat(30))).toBe(`${'a'.repeat(19)}…`);
+  });
 });
 
 describe('title-pass wiring in index.js and lib/title-summary.js (source inspection)', () => {
@@ -511,7 +534,8 @@ describe('title-pass wiring in index.js and lib/title-summary.js (source inspect
     // rename can never reach — and it is what made two boxes both read
     // "DEV" in the chat list. The 2-char session short is the part that
     // tells two sessions on the SAME box apart, so it stays.
-    expect(passSrc).toMatch(/const name = withSessionShort\(session\.claudeSessionId \|\| session\.roomId, cutAutoTitle\(parsed\.title\), titleMarkerFor\(session\)\);/);
+    expect(passSrc).toMatch(/const autoTitle = wantTitle \? cutAutoTitle\(parsed\.title\) : '';\n\s+if \(autoTitle\) \{/);
+    expect(passSrc).toMatch(/const name = withSessionShort\(session\.claudeSessionId \|\| session\.roomId, autoTitle, titleMarkerFor\(session\)\);/);
   });
 
   it('names a resumed session with the session short but no SERVER_LABEL prefix, inferring the 🐣 marker from the persisted title', () => {
