@@ -14118,7 +14118,8 @@ const permissionRegistry = createPermissionRegistry({
 // configured text, the way a timer firing does — resuming a reaped session.
 // Off unless both env vars are set; the request can choose neither.
 // POST /wake/<name> does the same for each named target in
-// MATRON_WAKE_TARGETS, each with its own coalescing.
+// MATRON_WAKE_TARGETS, each with its own coalescing. Templates with numeric
+// references use /wake-references or /wake-references/<name>.
 function makeWakeHandler(convoId, text) {
   return createWakeHandler({
     convoId,
@@ -14786,9 +14787,8 @@ const apiServer = createServer(async (req, res) => {
     return;
   }
 
-  // POST /wake and /wake/<name> — handled before the body is read: they take
-  // no input, so the body is drained unread (an empty one never reaches the
-  // JSON parse below).
+  // Wake routes use only their configured target and optional numeric query
+  // references. Drain the unused body before the generic JSON parser below.
   if (wakeName !== null) {
     req.resume();
     if (req.method !== 'POST') {
@@ -14811,7 +14811,7 @@ const apiServer = createServer(async (req, res) => {
     }
     let result;
     try {
-      result = await handleWake();
+      result = await handleWake(url.searchParams.getAll('ids'));
     } catch (e) {
       console.warn(`[wake] delivery failed: ${e.message}`);
       result = { status: 500, body: { error: 'wake delivery failed' } };
