@@ -97,4 +97,27 @@ describe('display mode wiring', () => {
     // Built once, before the publisher, from the env override.
     expect(index.indexOf('const silentNotices = createSilentNotices(')).toBeLessThan(start);
   });
+
+  it('every control failure call site and the spawn failure path pass the failed flag', () => {
+    const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    const failedSites = index.match(/postControlNotice\([^\n]*\{ error: [^\n]*controlNoticeKind\(params\.action\), \{ failed: true \}\);/g) || [];
+    // planSessionControl error, applyControlSteps !ok (immediate), and both drain-time failures.
+    expect(failedSites).toHaveLength(4);
+    // No control-error notice goes out without the flag.
+    const errorSites = index.match(/postControlNotice\([^\n]*\{ error: [^\n]*\n?/g) || [];
+    for (const site of errorSites) expect(site).toMatch(/\{ failed: true \}/);
+    // postControlNotice carries it to both of its publish paths.
+    const post = index.slice(index.indexOf('function postControlNotice('), index.indexOf('function persistControlState('));
+    expect(post).toMatch(/sendToRoom\(session\.roomId, text, \{ notice: meta, failed \}\)/);
+    expect(post).toMatch(/journalPublishNotice\(journalConvoIdFor\(session\), text, meta, \{ failed \}\)/);
+    // The Coordinator-control result path: failed results and a missing result are loud.
+    expect(index).toMatch(/notify: \(convoId, text, \{ failed = false \} = \{\}\) => journalPublishNotice\(convoId, text, noticeMeta\('control', text\), \{ failed \}\)/);
+    const client = readFileSync(new URL('../lib/session-control-client.js', import.meta.url), 'utf8');
+    expect(client).toMatch(/notify\(ctx\.convoId, text, \{ failed: frame\.ok !== true \}\)/);
+    expect(client).toMatch(/\{ action: ctx\.action \}\), \{ failed: true \}\)/);
+    // Spawn: every outcome but 'started' is loud.
+    expect(index).toMatch(/notifyParent: \(\{ session, convoId, text, requestId, outcome \}\) => \{[\s\S]*?\{ failed: outcome !== 'started' \}\)/);
+    const spawn = readFileSync(new URL('../lib/agent-spawn.js', import.meta.url), 'utf8');
+    expect(spawn.match(/outcome: frame\.outcome \}/g)).toHaveLength(2);
+  });
 });
