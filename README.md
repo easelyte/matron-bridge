@@ -336,6 +336,40 @@ viewer signs its calls to the bridge cannot leave secret forms and one-time
 links failing until the machine reboots. `MATRON_CODE_UPDATE_RESTART=0` in
 the viewer's environment turns it off.
 
+### When the bridge runs low on memory
+
+A bridge whose heap grows to Node's limit does not crash cleanly: V8 spends
+its time on garbage collection and the bridge stops logging and answering,
+sometimes for an hour, before it aborts. Two checks keep that short:
+
+- **Heap guard.** Every 30 s the bridge reads how much of its heap limit is
+  in use. Over 75% for five minutes, it restarts at the first moment no
+  session holds work (the same test as a restart onto new code). Over 90%
+  for a minute, it restarts at once; interrupted chats may get a "Carry
+  on" card. Either way it exits with 75 for the supervisor to relaunch it.
+- **Stall watchdog.** A worker thread kills the bridge with SIGKILL when the
+  main thread has run no JavaScript for two minutes, and the supervisor
+  starts it again. A machine that slept does not trip it.
+
+The bridge logs a `[heap]` line every hour, and whenever usage crosses
+another tenth of the limit. The line gives heap use, RSS and external memory,
+sessions, the size of the sessions file, the Codex thread-list cache and the
+journal send queue. To see what fills the heap, send the bridge `SIGUSR2`
+(`kill -USR2 <pid>`, not on Windows). It writes a heap snapshot into
+`~/.matron-bridge-heap/` (mode 0700, the newest two kept) and logs the path.
+It refuses when the heap is already over 60% of its limit, because the
+snapshot needs about as much memory again. A snapshot holds everything in
+memory, tokens and conversation text included, so keep it on the box and
+summarise it there:
+
+```
+node --max-old-space-size=4096 scripts/heap-snapshot-summary.mjs ~/.matron-bridge-heap/<file>.heapsnapshot
+```
+
+The summary lists total size and count by kind of object (constructor and
+function names, never contents). Compare two snapshots taken hours apart to
+see what grew.
+
 ### Asking for a bridge restart
 
 A bridge restart can also be requested without any code change, for example
@@ -385,6 +419,10 @@ that POST instead of restarting at once.
 | `MATRON_SILENT_NOTICE_KINDS` | Which bridge notice kinds are published as silent events (shown in the chat, no push, never counted unread). By default the user's display mode in the journal picks them: `quiet` silences `routine`, `queue`, `unseen`, `room`, `invite`, `control` and `spawn`; `standard` silences `routine` and `queue`; `developer` silences none. The mode is read from `hello_ok` on every connect and follows live settings changes. A journal that sends no `display_mode` (older journals) means no mode, so nothing is silent, as before, even though newer journals default a user to `quiet`. Set this variable to override the mode: a comma list of kinds (`consent`, `unseen`, `routine`, `alert`, `control`, `room`, `invite`, `spawn`, `reminder`, `handoff`, `queue`, `restart`, `slow_tool`), `all`, or `none` (nothing silent, whatever the mode). Unset or blank leaves it to the mode. `all` leaves out `unseen` and `alert`, which exist to interrupt; list them by name to quiet them too. An unknown name is logged and ignored (the variable still overrides the mode). Agent replies are never quieted. | the user's display mode; nothing before the first `hello_ok` |
 | `MATRON_FOREIGN_ACTION_TRUSTED` | Comma list of people (`name@host` for someone on another Matron journal, `name` for someone on this one; matched whole, the name exactly as the journal spells it, the host case-insensitively) whose agents' `foreign_action_request` asks run without an "Allow once" card: exactly the asked call, with exactly that input, once, as if the user had tapped Allow once. Each is recorded as a closed "Allowed automatically" item, reopened with the error if the call fails. Only a person the journal itself stamped on the message or comment matches. | nobody |
 | `MATRON_FOREIGN_NOTICE_TRUSTED` | Same list format: a `foreign_notice` from these people's agents files nothing (the exchange is already in the conversation). | nobody |
+| `MATRON_HEAP_GUARD` | `0`/`false`/`off` turns off the restart near the heap limit (see "When the bridge runs low on memory"). | on |
+| `MATRON_HEAP_RESTART_PCT` | Share of the V8 heap limit (1-99) that, held for five minutes, restarts the bridge once no session holds work | `75` |
+| `MATRON_HEAP_FORCE_PCT` | Share of the heap limit (1-99) that, held for a minute, restarts the bridge at once; never below `MATRON_HEAP_RESTART_PCT` | `90` |
+| `MATRON_STALL_EXIT_MS` | How long the main thread may run no JavaScript before the stall watchdog kills the bridge for its supervisor to restart. `0` turns it off; less than `60000` counts as `60000`. | `120000` (2 minutes) |
 | `BASH_DEFAULT_TIMEOUT_MS` | Default timeout for a bridge-spawned Claude session's Bash tool call when the model sets none. Raises Claude Code's 120000 (2 min) built-in so long Codex reviews / test suites aren't SIGTERM'd mid-run. Positive integer ms; out-of-range (>`3600000` = 1h) is clamped, malformed is ignored. Applies at session spawn — restart to take effect. | `1200000` (20 min) |
 | `BASH_MAX_TIMEOUT_MS` | Ceiling for an explicit per-call Bash timeout in a bridge-spawned Claude session. Same parsing/clamping/restart semantics as `BASH_DEFAULT_TIMEOUT_MS`; raised to the resolved default if set lower. | `1800000` (30 min) |
 | `USAGE_FETCH_TIMEOUT_MS` | How long the `claude -p /usage` one-shot behind the account meters (status frame, `/limits`) may run before it is killed. It scans the box's local session transcripts, so it slows on boxes with many sessions. Whole milliseconds, at least `1000`; anything else uses the default. | `180000` (3 minutes) |
@@ -428,6 +466,7 @@ that POST instead of restarting at once.
 | `MATRON_INTERACTIVE_MODE` | Set to `1` to spawn Claude Code as a real PTY (instead of `--print` stream mode) so interactive flows like `/login` work | `0` |
 | `MATRON_DUMP_PTY` | When `MATRON_INTERACTIVE_MODE=1`, set to `1` to dump raw PTY bytes for each session to a private per-session temp dir, e.g. `/tmp/iv-pty-XXXXXX/<roomId>.log` (exact path is printed to the bridge log at session start), for debugging stuck-prompt issues | `0` |
 | `MATRON_CLAUDE_QUEUE_IN_MATRON` | Messages typed during a running print-mode Claude turn wait in Matron's queue. Set to `0` (or `false`/`off`) to write plain messages straight into the running turn instead (see Mid-turn steering) | `1` (queue in Matron) |
+| `MATRON_CLAUDE_QUEUE_ITEM_REPLIES` | Replies and one-tap answers on tracker items go straight into a running print-mode Claude turn. Set to `1` (or `true`/`on`) to queue them in Matron like typed messages. Independent of `MATRON_CLAUDE_QUEUE_IN_MATRON` | `0` (into the running turn) |
 | `HMAC_SECRET` | Shared secret for signed file viewer URLs | — |
 | `MATRON_CHILD_ENV_PASS` | Comma-separated names of `.env` keys to pass on to agent sessions and other child processes anyway. Children get the environment the bridge was started in (your login or service environment) as before, but a key set in the bridge's `.env` reaches them only if it is on the bridge's allowlist: system variables (`PATH`, `HOME`, `LANG`, `LC_*`, proxies, CA bundles, ...), the agents' own settings (`ANTHROPIC_*`, `CLAUDE_*`, `CODEX_*`, `OPENAI_*`, `MCP_*`, `ENABLE_*`, `DISABLE_*`, `BASH_*`, `AWS_*`, `GH_*`, `GITHUB_TOKEN`, ...) and the few bridge settings the bridge's own MCP servers and hooks read. The bridge's secrets (`HMAC_SECRET`, `MATRON_WAKE_TOKEN`, the journal token, the summariser key) are never passed, whatever this says | _(empty)_ |
 | `VIEWER_BASE_URL` | Public URL for file viewer | — |
@@ -808,7 +847,12 @@ CLAUDE.md and AGENTS.md are read by every Claude Code or Codex run in a reposito
 
 ### Mid-turn steering (Claude, print mode)
 
-Off by default: messages queue in Matron. With `MATRON_CLAUDE_QUEUE_IN_MATRON=0`, a plain message typed while a print-mode Claude turn is running goes straight into the running `claude` process instead of the busy queue, through the same `flushQueue` seam that Codex steering uses. The chat shows `↪ Sent into the running turn` in place of the queued card. Steering is not an interrupt: no tool call is cut off. Claude sees the message once the current tool call finishes, in the same turn, or, if the turn ends first, as its own turn right after it; the session stays busy through that follow-up turn so queued work does not jump ahead of it. The message's cause (the user's message, or the item reply) is merged into the running turn, as for a Codex steer. A steered message Claude never ran goes back on the queue when the session carries on (a failed write, a cancellation by an interrupt, or a crash that respawns the session).
+Two switches decide which messages steer:
+
+- Messages typed in a conversation queue in Matron by default. With `MATRON_CLAUDE_QUEUE_IN_MATRON=0` they steer.
+- Replies and one-tap answers on tracker items steer by default. With `MATRON_CLAUDE_QUEUE_ITEM_REPLIES=1` they queue. People often answer an item away from its conversation, where there is no queued card to tap Send on, so the reply would otherwise wait for the whole turn.
+
+With steering on, a plain message (typed, or an item reply) that arrives while a print-mode Claude turn is running goes straight into the running `claude` process instead of the busy queue, through the same `flushQueue` seam that Codex steering uses. The chat shows `↪ Sent into the running turn` in place of the queued card. Steering is not an interrupt: no tool call is cut off. Claude sees the message once the current tool call finishes, in the same turn, or, if the turn ends first, as its own turn right after it; the session stays busy through that follow-up turn so queued work does not jump ahead of it. The message's cause (the user's message, or the item reply) is merged into the running turn, as for a Codex steer. A steered message Claude never ran goes back on the queue when the session carries on (a failed write, a cancellation by an interrupt, or a crash that respawns the session).
 
 Anything that cannot steer is queued exactly as before: slash and `!` commands, reminders, timers and carry-on taps, media, room messages, a turn another person started, a session with an open question or plan, a pending interrupt, a parked restart or command, a turn the CLI has not opened yet, and any message arriving while something is already queued (order is preserved). A message that queued only because the turn had not opened yet goes into the turn as soon as the CLI opens it, when everything queued could steer. `send` and `cancel` still apply to whatever is queued.
 

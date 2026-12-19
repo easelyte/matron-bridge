@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   STEER_HOLD_BACKSTOP_MS, applySteerLifecycle, beginSteerHold, buildSteerLine, canSteerClaude, canSteerCodex,
-  claudeSteerEnabled, endSteerHold, noteSteerWritten, takeUnstartedSteers, resetClaudeSteer, steerOriginFromCauses, steerPendingTurn,
+  claudeSteerEnabled, claudeItemSteerEnabled, steerCauseKinds, endSteerHold, noteSteerWritten, takeUnstartedSteers, resetClaudeSteer, steerOriginFromCauses, steerPendingTurn,
 } from '../lib/claude-steer.js';
 import { markBridgeOrigin } from '../lib/queue-flush.js';
 import { plainCause, tagCauses } from '../lib/turn-cause.js';
@@ -29,6 +29,23 @@ describe('claudeSteerEnabled', () => {
   });
 });
 
+describe('claudeItemSteerEnabled', () => {
+  it('steers item replies by default and queues them only when asked to', () => {
+    expect(claudeItemSteerEnabled({})).toBe(true);
+    expect(claudeItemSteerEnabled({ MATRON_CLAUDE_QUEUE_ITEM_REPLIES: '' })).toBe(true);
+    for (const v of ['0', 'false', 'off', 'no']) {
+      expect(claudeItemSteerEnabled({ MATRON_CLAUDE_QUEUE_ITEM_REPLIES: v })).toBe(true);
+    }
+    for (const v of ['1', 'true', 'on', 'ON', ' True ']) {
+      expect(claudeItemSteerEnabled({ MATRON_CLAUDE_QUEUE_ITEM_REPLIES: v })).toBe(false);
+    }
+  });
+  it('does not depend on the typed-message switch', () => {
+    expect(claudeItemSteerEnabled({ MATRON_CLAUDE_QUEUE_IN_MATRON: '1' })).toBe(true);
+    expect(claudeItemSteerEnabled({ MATRON_CLAUDE_QUEUE_IN_MATRON: '0', MATRON_CLAUDE_QUEUE_ITEM_REPLIES: '1' })).toBe(false);
+  });
+});
+
 describe('steerOriginFromCauses', () => {
   const entry = (...kinds) => Object.assign([{ type: 'text', text: 'x' }], { cause: kinds.map(kind => ({ kind })) });
   it('is user only when every entry carries only user message, item reply or item tap causes', () => {
@@ -36,6 +53,19 @@ describe('steerOriginFromCauses', () => {
     expect(steerOriginFromCauses([entry('user_message'), entry('item_reply')])).toBe('user');
     expect(steerOriginFromCauses([entry('item_tap')])).toBe('user');
     expect(steerOriginFromCauses([entry('item_reply', 'item_tap')])).toBe('user');
+  });
+  it('limits the kinds to the switches that are on', () => {
+    const items = steerCauseKinds({ items: true });
+    expect(steerOriginFromCauses([entry('item_reply')], items)).toBe('user');
+    expect(steerOriginFromCauses([entry('item_tap')], items)).toBe('user');
+    expect(steerOriginFromCauses([entry('user_message')], items)).toBeNull();
+    expect(steerOriginFromCauses([entry('item_reply'), entry('user_message')], items)).toBeNull();
+    const chat = steerCauseKinds({ chat: true });
+    expect(steerOriginFromCauses([entry('user_message')], chat)).toBe('user');
+    expect(steerOriginFromCauses([entry('item_tap')], chat)).toBeNull();
+    expect(steerOriginFromCauses([entry('item_tap')], steerCauseKinds())).toBeNull();
+    // An unknown kind never steers, whatever set is passed.
+    expect(steerOriginFromCauses([entry('reminder')], new Set(['reminder']))).toBeNull();
   });
   it('is null for reminders, carry-ons, mixed or cause-less entries', () => {
     expect(steerOriginFromCauses([entry('reminder')])).toBeNull();

@@ -66,6 +66,10 @@ import { prepareInlineImage, appendInlineImageBlocks } from './lib/inline-image.
 import { createSendAttachmentHandler, checkLocalUpload, resolveAndUploadLocalFile } from './lib/send-attachment.js';
 import { createPageLinkHandler } from './lib/page-link.js';
 import { pinSessionRoots } from './lib/session-roots.js';
+import v8 from 'node:v8';
+import { createHeapGuard, parsePct as parseHeapPct, DEFAULT_SOFT_PCT as HEAP_SOFT_DEFAULT_PCT, DEFAULT_HARD_PCT as HEAP_HARD_DEFAULT_PCT, DEFAULT_SAMPLE_MS as HEAP_SAMPLE_MS } from './lib/heap-guard.js';
+import { startStallWatchdog, parseStallMs } from './lib/stall-watchdog.js';
+import { writePrivateHeapSnapshot } from './lib/heap-snapshot.js';
 import { utf8ChunkDecoder } from './lib/utf8-chunks.js';
 import { createShortLinkWriter, shortenViewerUrl, shortLinksEnabled, shortLinksFile } from './lib/short-links.js';
 import { createItemsClient } from './lib/items-client.js';
@@ -304,7 +308,7 @@ import { queueFlushNotice } from './lib/queue-flush-notice.js';
 import {
   canSteerClaude, canSteerCodex, buildSteerLine, noteSteerWritten, applySteerLifecycle, decideSteerHold, noteSteerTurnOpened,
   beginSteerHold, endSteerHold, steerPendingTurn, takeUnstartedSteers, takeFailedSteer, resetClaudeSteer, claudeSteerEnabled,
-  steerableEntryText, steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
+  steerableEntryText, claudeItemSteerEnabled, steerCauseKinds, steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
 } from './lib/claude-steer.js';
 import { isCompactCommand, compactBatchSize, hasQueuedCompact, batchDeferralReason } from './lib/compact-priority.js';
 import { attachPendingMediaMirror, pendingMediaMirror } from './lib/media-mirror.js';
@@ -357,7 +361,7 @@ import { bridgeRestartResponse } from './lib/bridge-restart.js';
 import { createApiAuth, viewerApiKey, apiAuthRefusal, namedSessionRoom, operatorHeaderPath } from './lib/api-auth.js';
 import { createRunDir, headerRunRoot, healHeaderFile, writeHeaderFile } from './lib/header-files.js';
 import { launchWithClaudePromptFile } from './lib/claude-prompt-file.js';
-import { trimChatHistory } from './lib/chat-history-cap.js';
+import { trimChatHistory, compactIdleRecords } from './lib/chat-history-cap.js';
 import { codexMcpPlan } from './lib/codex-mcp.js';
 import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, validateMcpExtras } from './lib/mcp-secrets.js';
 import { toolRoleFor } from './lib/tool-roles.js';
@@ -558,6 +562,16 @@ const autoCarriedThisBoot = new Map();
 // env (before the first hello_ok, or an older journal): nothing silent.
 // Applied in one place, noticeSilent(). See lib/system-notice.js.
 const silentNotices = createSilentNotices({ envValue: process.env.MATRON_SILENT_NOTICE_KINDS, warn: (m) => console.warn(`[notice] ${m}`) });
+// Restart before the heap runs out (lib/heap-guard.js): over
+// MATRON_HEAP_RESTART_PCT of the V8 heap limit for five minutes, restart at
+// the first moment no session holds work; over MATRON_HEAP_FORCE_PCT for a
+// minute, restart at once. MATRON_HEAP_GUARD=0 switches it off.
+const HEAP_GUARD = !/^(0|false|off|no)$/i.test(String(process.env.MATRON_HEAP_GUARD ?? '').trim());
+const HEAP_SOFT_PCT = parseHeapPct(process.env.MATRON_HEAP_RESTART_PCT, HEAP_SOFT_DEFAULT_PCT);
+const HEAP_HARD_PCT = parseHeapPct(process.env.MATRON_HEAP_FORCE_PCT, HEAP_HARD_DEFAULT_PCT);
+// Kill a bridge whose main thread has run no JavaScript for this long
+// (lib/stall-watchdog.js); 0 switches it off.
+const STALL_EXIT_MS = parseStallMs(process.env.MATRON_STALL_EXIT_MS);
 // Notes a session left itself with reminder_create restart_note (lib/restart-notes.js).
 const restartNotes = createRestartNotes({ file: path.join(os.homedir(), '.matron-bridge-restart-notes.json') });
 
@@ -574,16 +588,28 @@ const RESUME_READY_HARDCAP_MS = parseInt(process.env.RESUME_READY_HARDCAP_MS || 
 const MAX_MSG_LENGTH = 32768;  // practical size limit for one chat message
 const DEBUG = process.env.DEBUG === '1';
 const INTERACTIVE_MODE = process.env.MATRON_INTERACTIVE_MODE === '1';
-// Mid-turn steering (lib/claude-steer.js): a message typed while a turn runs
-// goes into the running turn through flushQueue instead of waiting in the busy
-// queue. Covers print-mode Claude (written to stdin) and Codex sessions on the
-// app-server transport (native turn/steer, the same path a Send tap takes);
-// codex exec sessions keep queueing. Off by default: messages queue in Matron
-// unless MATRON_CLAUDE_QUEUE_IN_MATRON=0|false|off. The name is historical.
-const CLAUDE_STEER_ENABLED = claudeSteerEnabled(process.env);
+// Mid-turn steering (lib/claude-steer.js): a message that arrives while a turn
+// runs is written into the running turn through flushQueue instead of
+// waiting in the busy queue. Covers print-mode Claude (written to stdin) and,
+// for typed messages, Codex sessions on the app-server transport (native
+// turn/steer, the same path a Send tap takes); codex exec sessions keep
+// queueing. Two switches, one per kind of message:
+//   - typed in a conversation: off by default, messages queue in Matron unless
+//     MATRON_CLAUDE_QUEUE_IN_MATRON=0|false|off;
+//   - a reply or tap on a tracker item: on by default, unless
+//     MATRON_CLAUDE_QUEUE_ITEM_REPLIES=1|true|on.
+// CLAUDE_STEER_ENABLED is true when either is on: it turns on the stdin
+// bookkeeping every steered write needs (lifecycle uuids, steer holds).
+const CLAUDE_CHAT_STEER_ENABLED = claudeSteerEnabled(process.env);
+const CLAUDE_ITEM_STEER_ENABLED = claudeItemSteerEnabled(process.env);
+const CLAUDE_STEER_ENABLED = CLAUDE_CHAT_STEER_ENABLED || CLAUDE_ITEM_STEER_ENABLED;
+const CLAUDE_STEER_CAUSE_KINDS = steerCauseKinds({ chat: CLAUDE_CHAT_STEER_ENABLED, items: CLAUDE_ITEM_STEER_ENABLED });
 // The ~/.claude-matrix-* state file names below are historical; renaming them
 // would need a migration.
 const SESSIONS_FILE = path.join(os.homedir(), '.claude-matrix-sessions.json');
+// Size of the sessions file at its last read or write, for the [heap] log
+// lines. Declared up here: the file is first read during module load.
+let sessionsFileStats = null;
 // One-time "Bridge online" marker — see lib/announce-once.js.
 const ANNOUNCE_MARKER_FILE = path.join(os.homedir(), '.claude-matrix-announced.json');
 // Durable folder history for the picker (`recent_folders` RPC) — outlives
@@ -1882,7 +1908,10 @@ function debug(...args) {
 function loadPersistedSessions() {
   try {
     if (fs.existsSync(SESSIONS_FILE)) {
-      return JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf-8'));
+      const text = fs.readFileSync(SESSIONS_FILE, 'utf-8');
+      const data = JSON.parse(text);
+      sessionsFileStats = { bytes: Buffer.byteLength(text, 'utf8'), records: Object.keys(data || {}).length };
+      return data;
     }
   } catch (e) {
     console.error('Failed to load sessions file:', e.message);
@@ -1896,7 +1925,17 @@ function savePersistedSessions(data) {
     // message, and loadPersistedSessions treats a corrupt file as {} — so a
     // truncating in-place write that dies mid-rewrite silently drops every
     // persisted session, and the next persist overwrites the evidence.
-    atomicWriteFileSync(SESSIONS_FILE, JSON.stringify(data, null, 2));
+    // Idle conversations keep only the history anything still reads
+    // (lib/chat-history-cap.js compactIdleRecords): the file is parsed and
+    // rewritten whole on every message, so it must not grow without end.
+    // Any session still in the map counts as live, stopped ones too: a later
+    // save merges its in-memory cursors back into the record, and those must
+    // keep matching the history. `sessions` is declared further down; a save
+    // before it exists treats every record as live, i.e. cuts nothing.
+    compactIdleRecords(data, { isLive: (roomId) => { try { return sessions.has(roomId); } catch { return true; } } });
+    const text = JSON.stringify(data, null, 2);
+    atomicWriteFileSync(SESSIONS_FILE, text);
+    sessionsFileStats = { bytes: Buffer.byteLength(text, 'utf8'), records: Object.keys(data).length };
   } catch (e) {
     console.error('Failed to save sessions file:', e.message);
   }
@@ -7225,8 +7264,21 @@ function sendTextToSession(session, text, opts) {
 // The CLI started a steered message: record it in chat history now, so the
 // history order matches what the model saw (after the previous turn's reply
 // when it runs as its own turn).
-function commitSteeredMessage(session, entry) {
+function commitSteeredMessage(session, entry, { started = true } = {}) {
   commitDispatchedUserTurn(session, entry?.historyText || '', null);
+  // Claude now has any item replies in this message: tell the journal, so
+  // the item stops saying the reply waits behind the turn. Only on a real
+  // start: a message settled without one (a backstop, an interrupt wedge)
+  // goes into history but is not acknowledged.
+  if (!started) return;
+  const convoId = journalConvoIdFor(session);
+  if (!convoId) return;
+  for (const queued of entry?.queuedEntries || []) {
+    const src = queued?.steerSource;
+    if (typeof src?.item_id === 'string' && typeof src?.comment_id === 'string') {
+      journalPublisher.itemTaken?.(convoId, src.item_id, src.comment_id);
+    }
+  }
 }
 
 // Requeued steers, by queue entry, with the time they were first written —
@@ -7248,7 +7300,7 @@ function requeueSteeredMessages(session, entries) {
     ? entry.queuedEntries.map(blocks => ({ blocks, causes: blocks.cause, at: entry.at,
       historyText: blocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n'),
       cleanup: queuedCleanupOf(blocks),
-      source: blocks.steerSource, bridgeOrigin: isBridgeOrigin(blocks) }))
+      source: blocks.steerSource, noSteer: blocks.noSteer === true, bridgeOrigin: isBridgeOrigin(blocks) }))
     : [entry])) {
     if (!Array.isArray(entry.blocks) || !entry.blocks.length) continue;
     // Raw steer entries can carry origin on their blocks instead of the entry.
@@ -7262,6 +7314,9 @@ function requeueSteeredMessages(session, entries) {
     attachQueuedCleanup(queued, entry.cleanup);
     if (bridgeOrigin) markBridgeOrigin(queued);
     if (entry.source) queued.steerSource = entry.source;
+    // A reply that must never steer (attachments, a handover) keeps that
+    // mark when it goes back on the queue.
+    if (entry.noSteer || entry.blocks?.noSteer) queued.noSteer = true;
     const at = Number.isFinite(entry.at) ? entry.at : 0;
     requeuedSteerAt.set(queued, at);
     const lockstep = notifs.length === queue.length;
@@ -7299,7 +7354,7 @@ function requeueSteeredMessages(session, entries) {
 // again would deliver them twice. Record them in chat history (as a start
 // would) and let them go.
 function settleDroppedSteers(session, entries) {
-  for (const entry of entries) commitSteeredMessage(session, entry);
+  for (const entry of entries) commitSteeredMessage(session, entry, { started: false });
 }
 
 // Busy force-cleared while the process lives (interrupt wedge): settle what
@@ -7813,6 +7868,7 @@ function steerableBatchText(queued) {
   if (!Array.isArray(queued) || !queued.length) return null;
   const parts = [];
   for (const entry of queued) {
+    if (Array.isArray(entry) && entry.noSteer) return null;
     const text = steerableEntryText(entry);
     if (text === null) return null;
     if (text || !entry.queuedMedia) parts.push(text);
@@ -7821,8 +7877,9 @@ function steerableBatchText(queued) {
 }
 
 // True when `queued` can be written into the session's running print-mode
-// Claude turn right now. Check the incoming entries' authorship by cause
-// and the running turn's foreign status through canSteerClaude.
+// Claude turn right now: every entry is the user's own text of a kind whose
+// switch is on (judged by the causes it carries, lib/claude-steer.js), and
+// canSteerClaude agrees about the session's state.
 function claudeSteerEligible(session, queued, { logRefusal = false } = {}) {
   // One line per refused attempt (callers pass logRefusal only for a user
   // message arriving mid-turn). Never the message text.
@@ -7835,9 +7892,10 @@ function claudeSteerEligible(session, queued, { logRefusal = false } = {}) {
   if (!session.busy) return refuse('not-busy');
   const text = steerableBatchText(queued);
   if (text === null) return refuse('not-steerable-text');
-  const origin = steerOriginFromCauses(queued);
+  const origin = steerOriginFromCauses(queued, CLAUDE_STEER_CAUSE_KINDS);
   const verdict = canSteerClaude(session, {
     enabled: CLAUDE_STEER_ENABLED, origin, text, media: queued.some((entry) => entry?.queuedMedia),
+    passQueuedText: CLAUDE_CHAT_STEER_ENABLED,
     inputHeld: effortFlowHoldsInput(session), batch: queued,
   });
   if (verdict.ok) return true;
@@ -7943,12 +8001,12 @@ function codexSteerEligible(session, queued, { logRefusal = false } = {}) {
     if (logRefusal) console.log(`[steer] not steered, room ${session?.roomId}: ${reason}`);
     return false;
   };
-  if (!CLAUDE_STEER_ENABLED) return refuse('steer-disabled');
+  if (!CLAUDE_CHAT_STEER_ENABLED) return refuse('steer-disabled');
   if (hasQueuedCompact(queued)) return refuse('compact');
   const text = steerableBatchText(queued);
   if (text === null) return refuse('not-steerable-text');
   const verdict = canSteerCodex(session, {
-    enabled: CLAUDE_STEER_ENABLED, origin: steerOriginFromCauses(queued), text,
+    enabled: CLAUDE_CHAT_STEER_ENABLED, origin: steerOriginFromCauses(queued), text,
     media: queued.some((entry) => entry?.queuedMedia), batch: queued,
   });
   if (verdict.ok) return true;
@@ -10885,7 +10943,7 @@ const journalMediaRouter = createJournalMediaRouter({
 // it never re-mirrors. Async: notifyQueuedMessage awaits the tile send, exactly
 // like the text path. `cause` (one cause or a list: an item reply's, or a
 // media message's) rides on the entry for the flush (lib/turn-cause.js).
-async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, bridgeOrigin = false }) {
+async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, bridgeOrigin = false, noSteer = false }) {
   const entry = tagCauses([...blocks], cause);
   // Saved file paths and voice transcripts can be represented by text blocks.
   Object.defineProperty(entry, 'queuedMedia', { value: true });
@@ -10893,6 +10951,12 @@ async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fu
   // Bridge-composed text queues silently: the card is for text a person wrote.
   if (bridgeOrigin) markBridgeOrigin(entry);
   attachQueuedCleanup(entry, cleanup);
+  // An item reply keeps its item and comment, so a later steer of the queue
+  // can tell the journal which reply went into the turn.
+  if (!bridgeOrigin && source?.item_id && source?.comment_id) entry.steerSource = source;
+  // An item turn the router would not steer (one with attachments, a
+  // handover) must not steer later either, when the queue goes into a turn.
+  if (noSteer) entry.noSteer = true;
   const ctx = journalSessionCommandCtx(session);
   // The user's own media goes into the running turn like typed text, under
   // the same gates (trySteerEntry); a tracker reply or a bridge-made turn
@@ -10983,7 +11047,7 @@ const itemTurnRouter = createItemTurnRouter({
       editMode: source?.item_id && source?.comment_id ? 'resend' : null,
     });
   },
-  queueText: (session, { text, preview, source, cause = null, bridgeOrigin = false }) => journalQueueMedia(session, {
+  queueText: (session, { text, preview, source, cause = null, bridgeOrigin = false, noSteer = false }) => journalQueueMedia(session, {
     blocks: [{ type: 'text', text }],
     mirrorToJournal: false,
     preview,
@@ -10991,6 +11055,7 @@ const itemTurnRouter = createItemTurnRouter({
     source,
     cause,
     bridgeOrigin,
+    noSteer,
   }),
   publishNotice: journalPublishNotice,
   // The journal strips any client-supplied transcript, so a voice note on an
@@ -12200,6 +12265,55 @@ function startCodeUpdateWatcher() {
   const timer = setInterval(() => {
     watcher.tick().catch(e => { try { console.warn(`[code-update] tick failed: ${e?.message ?? e}`); } catch { /* logging must never throw */ } });
   }, CODE_UPDATE_POLL_MS);
+  if (typeof timer.unref === 'function') timer.unref();
+  return timer;
+}
+
+// Counts of what the bridge holds in memory, for the [heap] log lines: when
+// the heap grows, these show which part grew.
+function heapCensus() {
+  let alive = 0;
+  for (const s of sessions.values()) if (s.alive) alive++;
+  const mem = process.memoryUsage();
+  const toMb = (b) => Math.round(b / (1024 * 1024));
+  const parts = [`rss ${toMb(mem.rss)} MB, external ${toMb(mem.external)} MB (buffers ${toMb(mem.arrayBuffers)} MB)`, `sessions ${sessions.size} (${alive} live)`];
+  if (sessionsFileStats) parts.push(`sessions file ${Math.round(sessionsFileStats.bytes / (1024 * 1024))} MB, ${sessionsFileStats.records} records`);
+  let threadItems = 0;
+  for (const items of codexThreadLists.values()) threadItems += Array.isArray(items) ? items.length : 0;
+  if (codexThreadLists.size) parts.push(`codex thread lists ${codexThreadLists.size} (${threadItems} items)`);
+  try {
+    const q = journalPublisher.queueStats();
+    parts.push(`journal queue ${q.queued}${q.repairs ? ` + ${q.repairs} repairs` : ''}`);
+  } catch { /* the census must never break the check */ }
+  return parts.join(', ');
+}
+
+// Restart before the heap runs out — lib/heap-guard.js has the policy and
+// the why. The restart is the same graceful exit as a restart onto new code,
+// with the same exit code, so every supervisor starts the bridge again.
+function startHeapGuard() {
+  if (!HEAP_GUARD) {
+    console.log('[heap] restart near the heap limit: OFF (MATRON_HEAP_GUARD)');
+    return null;
+  }
+  const guard = createHeapGuard({
+    heapStats: () => v8.getHeapStatistics(),
+    busySessions: () => sessionsHoldingRestart().holders.length,
+    census: heapCensus,
+    softPct: HEAP_SOFT_PCT,
+    hardPct: HEAP_HARD_PCT,
+    log: (m) => console.log(m),
+    warn: (m) => console.warn(m),
+    restart: (info) => {
+      if (shuttingDown) return;
+      try { journalPublishNotice(JOURNAL_CONTROL_CONVO_ID, `⚠️ The bridge is restarting because it is using ${info.pct}% of its memory limit (${info.usedMb} of ${info.limitMb} MB)${info.forced && info.busy ? `; ${info.busy} session(s) with work in flight were cut off` : ''}.`); } catch { /* a notice must never block the restart */ }
+      void gracefulShutdown('heap', { exitCode: CODE_UPDATE_EXIT_CODE });
+    },
+  });
+  console.log(`[heap] restart near the heap limit: ON (when idle over ${HEAP_SOFT_PCT}%, at once over ${Math.max(HEAP_SOFT_PCT, HEAP_HARD_PCT)}%)`);
+  const timer = setInterval(() => {
+    try { guard.tick(); } catch (e) { try { console.warn(`[heap] check failed: ${e?.message ?? e}`); } catch { /* logging must never throw */ } }
+  }, HEAP_SAMPLE_MS);
   if (typeof timer.unref === 'function') timer.unref();
   return timer;
 }
@@ -14002,6 +14116,49 @@ const secretRequests = createSecretRequests({
       return [];
     }
   },
+  // link_file requests: the form link as `<uuid>.link`, 0600 in the 0700
+  // SECRETS_DIR, for a tool the agent hands its own form to. Agent reads hide
+  // viewer links, so this file is the agent's only copy.
+  linkFiles: {
+    write: (secretId, link) => {
+      const filePath = path.join(SECRETS_DIR, `${secretId}.link`);
+      // Exclusive create; a write that fails after the create removes the
+      // partial file it made, never one that was already there.
+      const writeOwned = () => {
+        const fd = fs.openSync(filePath, 'wx', 0o600);
+        try {
+          fs.writeFileSync(fd, `${link}\n`);
+        } catch (e) {
+          try { fs.unlinkSync(filePath); } catch { /* the request is refused either way */ }
+          throw e;
+        } finally {
+          fs.closeSync(fd);
+        }
+      };
+      try {
+        writeOwned();
+      } catch (e) {
+        if (e?.code !== 'EEXIST') throw e;
+        fs.unlinkSync(filePath);
+        writeOwned();
+      }
+      return filePath;
+    },
+    // Synchronous, so a failure reaches the store's warning instead of
+    // vanishing in a callback. Already gone is fine.
+    remove: (secretId) => {
+      try { fs.unlinkSync(path.join(SECRETS_DIR, `${secretId}.link`)); } catch (e) { if (e?.code !== 'ENOENT') throw e; }
+    },
+    list: () => {
+      try {
+        return fs.readdirSync(SECRETS_DIR)
+          .map((name) => /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.link$/i.exec(name)?.[1])
+          .filter(Boolean);
+      } catch {
+        return [];
+      }
+    },
+  },
   items: itemsClient,
   generateLink: (secretId, { label, context, convoId, roomId, multiline, ttlMs }) =>
     generateSecretLink(secretId, label, roomId, { ttlMs, multiline, context, convoId }),
@@ -15058,9 +15215,11 @@ const apiServer = createServer(async (req, res) => {
           return;
         }
 
-        const { secretId, itemNum, itemError } = created;
+        // linkFile is a path, never the link: the requesting agent passes it
+        // to the tool that fills its form (a credential-delivery script).
+        const { secretId, itemNum, itemError, linkFile } = created;
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ secretId, itemNum, itemError }));
+        res.end(JSON.stringify({ secretId, itemNum, itemError, ...(linkFile ? { linkFile } : {}) }));
         return;
       } else if (url.pathname === '/permission-check') {
         // The gated-session PreToolUse hook (hooks/permission-gate.mjs) asks
@@ -17156,6 +17315,33 @@ function publishRestartCarryOnCards() {
 }
 
 async function main() {
+  // First, so a bridge that wedges during boot is restarted too.
+  const stallWatchdog = startStallWatchdog({
+    stallMs: STALL_EXIT_MS,
+    onError: (e) => { try { console.warn(`[stall-watchdog] could not start: ${e?.message ?? e}`); } catch { /* logging must never throw */ } },
+  });
+  console.log(stallWatchdog
+    ? `[stall-watchdog] kill the bridge after ${STALL_EXIT_MS}ms without JavaScript running: ON`
+    : `[stall-watchdog] OFF (${STALL_EXIT_MS > 0 ? 'could not start' : 'MATRON_STALL_EXIT_MS=0'})`);
+  // `kill -USR2 <pid>`: a private heap snapshot for finding what grows the
+  // heap (lib/heap-snapshot.js). Windows has no SIGUSR2.
+  if (process.platform !== 'win32') {
+    process.on('SIGUSR2', () => {
+      try {
+        const r = writePrivateHeapSnapshot({
+          dir: path.join(os.homedir(), '.matron-bridge-heap'),
+          pauseWatchdog: (ms) => stallWatchdog?.pause(ms),
+          resumeWatchdog: () => stallWatchdog?.resume(),
+        });
+        console.log(r.ok
+          ? `[heap] wrote a heap snapshot to ${r.file}; summarise it on this box with scripts/heap-snapshot-summary.mjs`
+          : `[heap] no heap snapshot: ${r.reason}`);
+      } catch (e) {
+        console.warn(`[heap] heap snapshot failed: ${e?.message ?? e}`);
+      }
+    });
+  }
+
   // Ensure secrets directory exists with restricted permissions, an
   // existing one included.
   try {
@@ -17247,6 +17433,7 @@ async function main() {
   // After the carry-on cards: a self-restart for new code must never land
   // before the previous process's interruptions have been surfaced.
   startCodeUpdateWatcher();
+  startHeapGuard();
 }
 
 main().catch(err => {

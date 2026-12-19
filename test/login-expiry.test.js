@@ -33,6 +33,9 @@ describe('isLoginExpiredText', () => {
     'Not logged in · Please run /login',
     'Invalid API key · Please run /login',
     `  ${RAW}\n`,
+    // Newer Claude Code: a login past its maximum age, which only a fresh sign-in fixes.
+    'Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs',
+    'Login reached its time limit · Please run /login',
   ])('matches %j', (text) => {
     expect(isLoginExpiredText(text)).toBe(true);
   });
@@ -43,6 +46,7 @@ describe('isLoginExpiredText', () => {
     // A reply that quotes the error is not the error.
     `The session posted "${RAW}" earlier.`,
     `${RAW}\n\nHere is what I found in the logs.`,
+    'Your login reached its time limit yesterday, so I signed in again.',
     '',
     null,
     undefined,

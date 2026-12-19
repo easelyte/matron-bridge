@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
-import { trimChatHistory, rebaseHistoryIndex, historyDropCount, CHAT_HISTORY_MAX, CHAT_HISTORY_KEEP } from '../lib/chat-history-cap.js';
+import { trimChatHistory, rebaseHistoryIndex, historyDropCount, compactIdleRecords, CHAT_HISTORY_MAX, CHAT_HISTORY_KEEP, IDLE_RECORD_MS, IDLE_RECORD_KEEP } from '../lib/chat-history-cap.js';
 
 const entries = (n, from = 0) => Array.from({ length: n }, (_, i) => ({
   role: (from + i) % 2 ? 'assistant' : 'user',
@@ -134,5 +134,56 @@ describe('wiring', () => {
     expect(titleSummary).toMatch(/droppedBefore = historyDropCount\(windowHistory\)/);
     expect(titleSummary).toMatch(/session\.chatHistory === windowHistory/);
     expect(titleSummary).toMatch(/lastSummaryMsgCount = rebaseHistoryIndex\(windowHistory, nextCount, droppedBefore\)/);
+  });
+});
+
+describe('compactIdleRecords', () => {
+  const NOW = 1_800_000_000_000;
+  const history = (n) => [
+    { role: 'user', text: 'first ask' },
+    ...Array.from({ length: n - 1 }, (_, i) => ({ role: i % 2 ? 'user' : 'assistant', text: `m${i}` })),
+  ];
+  const record = (n, lastUsed, extra = {}) => ({ lastUsed, chatHistory: history(n), ...extra });
+
+  it('cuts a week-idle record to the opening ask plus the newest entries, moving its cursors', () => {
+    const records = {
+      old: record(1500, NOW - IDLE_RECORD_MS - 1, {
+        lastSummaryMsgCount: 1400,
+        agentSessions: { claude: { sessionId: 's', historyCursor: 1500 }, codex: { sessionId: 'c', historyCursor: 100 } },
+      }),
+    };
+    expect(compactIdleRecords(records, { now: NOW })).toBe(1);
+    const r = records.old;
+    expect(r.chatHistory.length).toBe(IDLE_RECORD_KEEP + 1);
+    expect(r.chatHistory[0].text).toBe('first ask');
+    expect(r.chatHistory.at(-1).text).toBe('m1498');
+    const dropped = 1500 - r.chatHistory.length; // the opening ask stays
+    expect(r.lastSummaryMsgCount).toBe(1400 - dropped);
+    expect(r.agentSessions.claude.historyCursor).toBe(1500 - dropped);
+    expect(r.agentSessions.codex.historyCursor).toBe(0);
+  });
+
+  it('leaves recent, live, short and malformed records alone, and is idempotent', () => {
+    const records = {
+      recent: record(1500, NOW - 60_000),
+      live: record(1500, NOW - IDLE_RECORD_MS * 2),
+      short: record(IDLE_RECORD_KEEP, NOW - IDLE_RECORD_MS * 2),
+      none: { lastUsed: 0 },
+      broken: null,
+    };
+    expect(compactIdleRecords(records, { now: NOW, isLive: (k) => k === 'live' })).toBe(0);
+    expect(records.recent.chatHistory.length).toBe(1500);
+    expect(records.live.chatHistory.length).toBe(1500);
+    const old = { a: record(900, 0) };
+    expect(compactIdleRecords(old, { now: NOW })).toBe(1);
+    expect(compactIdleRecords(old, { now: NOW })).toBe(0);
+    expect(old.a.lastSummaryMsgCount).toBeUndefined();
+  });
+
+  it('runs on every save of the sessions file, with every mapped session exempt', () => {
+    const src = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    const save = src.slice(src.indexOf('function savePersistedSessions('), src.indexOf('function savePersistedSessions(') + 1500);
+    expect(save).toMatch(/compactIdleRecords\(data, \{ isLive:[^\n]*sessions\.has\(roomId\)/);
+    expect(save.indexOf('compactIdleRecords(')).toBeLessThan(save.indexOf('JSON.stringify(data'));
   });
 });
