@@ -131,3 +131,30 @@ describe('journal publisher repo', () => {
     pub.close();
   });
 });
+
+describe('journal publisher background flag', () => {
+  it('carries background:true on a waiting frame only, and omits the key otherwise', async () => {
+    FakeWebSocket.instances.length = 0;
+    const pub = createJournalPublisher({
+      url: 'ws://journal.test/ws',
+      token: 'test-token',
+      log: { warn() {} },
+      keepaliveIntervalMs: 0,
+      WebSocketImpl: FakeWebSocket,
+    });
+
+    await nextTurn();
+    pub.upsertConvo('c-bg', { sessionState: 'waiting', background: true });
+    pub.upsertConvo('c-plain', { sessionState: 'waiting' });
+    // Only 'waiting' can carry it: a running or done frame never does.
+    pub.upsertConvo('c-run', { sessionState: 'running', background: true });
+    await nextTurn();
+
+    const [bg, plain, run] = FakeWebSocket.instances[0].frames;
+    expect(bg).toEqual({ op: 'convo_upsert', convo_id: 'c-bg', session_state: 'waiting', background: true });
+    expect('background' in plain).toBe(false);
+    expect('background' in run).toBe(false);
+
+    pub.close();
+  });
+});

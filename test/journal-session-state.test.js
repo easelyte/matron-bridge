@@ -9,8 +9,8 @@ function harness({ sessions = new Map() } = {}) {
   const offers = [];
   const direct = [];
   const latch = createSessionStateLatch({
-    publish: (session, state, options) => {
-      offers.push({ session, state, options });
+    publish: (session, state, options, background) => {
+      offers.push({ session, state, options, background: !!background });
     },
     upsertConvoDirect: (convoId, state, options) => {
       direct.push({ convoId, state, options });
@@ -20,6 +20,7 @@ function harness({ sessions = new Map() } = {}) {
   });
   const evict = (offer, convoId) => offer.options.onEvicted({
     op: 'convo_upsert', convo_id: convoId, session_state: offer.state,
+    ...(offer.background ? { background: true } : {}),
   });
   return { latch, offers, direct, evict, sessions };
 }
@@ -174,5 +175,68 @@ describe('index.js session-state latch wiring', () => {
     expect(src).toMatch(/journalPublisher\[method\]\(convoId, payload, options\)/);
     expect(src).toMatch(/function journalBufferPush\(session, method, payload, options\)/);
     expect(src).toMatch(/for \(const \{ method, payload, options \} of buffered\)/);
+  });
+
+  describe('background work after the turn', () => {
+    it('qualifies a waiting session with background, and goes back to plain waiting', () => {
+      const { latch, offers } = harness();
+      const session = {};
+      latch.offer(session, 'running');
+      latch.offer(session, 'waiting');
+      expect(latch.setBackground(session, true)).toBe(true);
+      expect(latch.setBackground(session, true)).toBe(false); // deduped
+      expect(latch.latched(session)).toEqual({ state: 'waiting', background: true });
+      expect(latch.setBackground(session, false)).toBe(true);
+      expect(offers.map(o => [o.state, o.background])).toEqual([
+        ['running', false], ['waiting', false], ['waiting', true], ['waiting', false],
+      ]);
+    });
+
+    it('never qualifies a running, done or unpublished session', () => {
+      const { latch, offers } = harness();
+      const fresh = {};
+      expect(latch.setBackground(fresh, true)).toBe(false);
+      const running = {};
+      latch.offer(running, 'running');
+      expect(latch.setBackground(running, true)).toBe(false);
+      const done = {};
+      latch.offer(done, 'done');
+      expect(latch.setBackground(done, true)).toBe(false);
+      expect(latch.offer(done, 'done', { background: true })).toBe(false); // only waiting carries it
+      expect(offers.map(o => o.background)).toEqual([false, false]);
+    });
+
+    it('a new turn after background work publishes running, and its end plain waiting', () => {
+      const { latch, offers } = harness();
+      const session = {};
+      latch.offer(session, 'waiting');
+      latch.setBackground(session, true);
+      latch.offer(session, 'running');
+      expect(latch.offer(session, 'waiting')).toBe(true);
+      expect(offers.map(o => [o.state, o.background])).toEqual([
+        ['waiting', false], ['waiting', true], ['running', false], ['waiting', false],
+      ]);
+    });
+
+    it('re-offers an evicted background frame with its flag', () => {
+      const { latch, offers, evict, sessions } = harness();
+      const session = {};
+      sessions.set('c1', session);
+      latch.offer(session, 'waiting');
+      latch.setBackground(session, true);
+      evict(offers[1], 'c1');
+      expect(latch.onCapacity()).toBe(true);
+      expect(offers[2]).toMatchObject({ session, state: 'waiting', background: true });
+    });
+
+    it('an evicted plain frame does not release a background latch', () => {
+      const { latch, offers, evict, sessions } = harness();
+      const session = {};
+      sessions.set('c1', session);
+      latch.offer(session, 'waiting');
+      latch.setBackground(session, true);
+      evict(offers[0], 'c1'); // the older plain 'waiting'
+      expect(latch.latched(session)).toEqual({ state: 'waiting', background: true });
+    });
   });
 });

@@ -268,7 +268,8 @@ describe('background work markers in the bridge', () => {
     marker.noteTurnStart('bob', 'room-b');
     const tables = { alice: Object.assign([], { unreadable: false }), bob: [{ pid: 11, ppid: 10, args: 'sleep 3600' }] };
     const fns = hasWorkFns({ inflightMarker: marker, shuttingDown: false, journalConvoIdFor: (s) => s.id, readProcessTableAsync: async () => tables.current });
-    const drop = load(['dropBackgroundMarkerWhenNoWork'], { ...fns, inflightMarker: marker, shuttingDown: false, journalConvoIdFor: (s) => s.id, readProcessTableAsync: async () => tables.current }).dropBackgroundMarkerWhenNoWork;
+    const checkJournalBackgroundSoon = vi.fn();
+    const drop = load(['dropBackgroundMarkerWhenNoWork'], { ...fns, inflightMarker: marker, shuttingDown: false, journalConvoIdFor: (s) => s.id, readProcessTableAsync: async () => tables.current, checkJournalBackgroundSoon }).dropBackgroundMarkerWhenNoWork;
     const end = (session) => { marker.noteTurnEnd(session.id, { hasWork: true }); drop(session); };
     tables.current = tables.alice;
     end({ id: 'alice', pid: 10 });
@@ -279,6 +280,8 @@ describe('background work markers in the bridge', () => {
     end({ id: 'bob', pid: 10 });
     await flush();
     expect(data.bob.kind).toBe('background');
+    // Each turn end also schedules the journal's background check.
+    expect(checkJournalBackgroundSoon.mock.calls.map(c => c[0].id)).toEqual(['alice', 'bob']);
   });
 
   it('a turn end does not read the process table synchronously', () => {
@@ -290,12 +293,15 @@ describe('background work markers in the bridge', () => {
     expect(src.slice(src.indexOf('function sessionHasBackgroundWork'), src.indexOf('function dropBackgroundMarkerWhenNoWork'))).not.toMatch(/execFileSync|readProcessTable\(/);
   });
 
-  function sweepHarness({ ids, sessions, hasWork = () => true, shuttingDown = false }) {
+  function sweepHarness({ ids, sessions, hasWork = () => true, shuttingDown = false, flagged = () => false }) {
     let tick;
     const refreshBackground = vi.fn();
     const clearBackground = vi.fn();
+    const journalBackgroundState = vi.fn();
     const readProcessTableAsync = vi.fn(async () => []);
     const { startBackgroundMarkerMaintenance } = load(['startBackgroundMarkerMaintenance'], {
+      sessionStateLatch: { latched: (s) => (flagged(s) ? { state: 'waiting', background: true } : null) },
+      journalBackgroundState,
       setInterval: (fn) => { tick = fn; return { unref() {} }; },
       sessions: new Map(sessions.map((s, i) => [`r${i}`, s])), SESSION_IDLE_CHECK_MS: 1000, readProcessTableAsync,
       journalConvoIdFor: (s) => s.id, handoffIdleSince: () => 0, shuttingDown,
@@ -303,8 +309,20 @@ describe('background work markers in the bridge', () => {
       inflightMarker: { backgroundIds: () => ids, refreshBackground, clearBackground },
     });
     startBackgroundMarkerMaintenance();
-    return { tick: async () => { await tick(); }, refreshBackground, clearBackground, readProcessTableAsync };
+    return { tick: async () => { await tick(); }, refreshBackground, clearBackground, journalBackgroundState, readProcessTableAsync };
   }
+
+  it('re-checks a session showing background work in the journal, marker or not', async () => {
+    const h = sweepHarness({
+      ids: [],
+      sessions: [{ alive: true, id: 'flag-done' }, { alive: true, id: 'flag-work' }, { alive: true, busy: true, id: 'flag-busy' }, { alive: true, id: 'plain' }],
+      flagged: (s) => s.id.startsWith('flag'),
+      hasWork: (s) => s.id === 'flag-work',
+    });
+    await h.tick();
+    expect(h.readProcessTableAsync).toHaveBeenCalledTimes(1);
+    expect(h.journalBackgroundState.mock.calls.map(([s, work]) => [s.id, work])).toEqual([['flag-done', false], ['flag-work', true]]);
+  });
 
   it('sweeps background markers: refresh while work runs, drop when it is gone', async () => {
     const h = sweepHarness({
