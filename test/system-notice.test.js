@@ -236,11 +236,11 @@ describe('MATRON_SILENT_NOTICE_KINDS', () => {
   it('index.js decides in one place, for both paths a tagged notice is published through', () => {
     const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
     expect(index).toMatch(/const silentNotices = createSilentNotices\(\{ envValue: process\.env\.MATRON_SILENT_NOTICE_KINDS/);
-    expect(index).toMatch(/function noticeSilent\(notice\) \{\n\s*return silentNotices\.isSilent\(notice\);/);
+    expect(index).toMatch(/function noticeSilent\(notice, \{ failed = false \} = \{\}\) \{\n\s*return silentNotices\.isSilent\(notice, \{ failed \}\);/);
     const publish = index.slice(index.indexOf('function journalPublishNotice('), index.indexOf('function noticeSilent('));
-    expect(publish).toMatch(/\.\.\.\(silent \|\| noticeSilent\(notice\) \? \{ silent: true \} : \{\}\)/);
+    expect(publish).toMatch(/\.\.\.\(silent \|\| noticeSilent\(notice, \{ failed \}\) \? \{ silent: true \} : \{\}\)/);
     const toRoom = index.slice(index.indexOf('async function sendToRoom('), index.indexOf('async function sendLiveOutputEvent('));
-    expect(toRoom).toMatch(/\.\.\.\(noticeSilent\(notice\) \? \{ silent: true \} : \{\}\)/);
+    expect(toRoom).toMatch(/\.\.\.\(noticeSilent\(notice, \{ failed \}\) \? \{ silent: true \} : \{\}\)/);
     expect(index).not.toMatch(/isSilentNotice\(|parseSilentNoticeKinds\(/);
     expect(index.match(/silentNotices\.isSilent\(/g)).toHaveLength(1);
   });
@@ -335,5 +335,33 @@ describe('display mode picks the silent notice kinds', () => {
 
     // Before any hello the env alone decides.
     expect(silentKinds(createSilentNotices({ envValue: 'queue' }))).toEqual(['queue']);
+  });
+
+  it('a failed notice is never silenced by the mode, whatever the kind', () => {
+    for (const mode of DISPLAY_MODES) {
+      const silent = createSilentNotices({});
+      silent.onSettings({ display_mode: mode }, { hello: true });
+      for (const kind of NOTICE_KINDS) {
+        expect(silent.isSilent({ kind }, { failed: true })).toBe(false);
+        expect(silent.isSilent({ kind }, { failed: false })).toBe(silent.isSilent({ kind }));
+      }
+    }
+  });
+
+  it('an explicit MATRON_SILENT_NOTICE_KINDS still silences a failure, as the operator chose', () => {
+    const named = createSilentNotices({ envValue: 'control' });
+    expect(named.isSilent({ kind: 'control' }, { failed: true })).toBe(true);
+    expect(named.isSilent({ kind: 'spawn' }, { failed: true })).toBe(false);
+    expect(createSilentNotices({ envValue: 'all' }).isSilent({ kind: 'spawn' }, { failed: true })).toBe(true);
+    const none = createSilentNotices({ envValue: 'none' });
+    none.onSettings({ display_mode: 'quiet' }, { hello: true });
+    expect(none.isSilent({ kind: 'control' }, { failed: true })).toBe(false);
+  });
+
+  it('failed on an untagged notice, or with no mode, changes nothing', () => {
+    const quiet = createSilentNotices({});
+    quiet.onSettings({ display_mode: 'quiet' }, { hello: true });
+    expect(quiet.isSilent(null, { failed: true })).toBe(false);
+    expect(createSilentNotices({}).isSilent({ kind: 'control' }, { failed: true })).toBe(false);
   });
 });
