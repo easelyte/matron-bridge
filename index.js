@@ -266,6 +266,7 @@ import { processShowFile } from './lib/show-file-handler.js';
 import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
 import { createSessionStateLatch } from './lib/journal-session-state.js';
+import { createBackgroundScanner, backgroundScanEligible, BACKGROUND_SETTLE_MS } from './lib/background-scan.js';
 import { createRpcRequestHandler } from './lib/journal-rpc.js';
 import { loadBridgePlugins } from './lib/bridge-plugins.js';
 import { createLocalMemories } from './lib/local-memories.js';
@@ -2493,14 +2494,61 @@ function journalPublishUserItem(session, method, payload) {
 // forever) and the convo's current state is re-offered once the publisher
 // has headroom again — `done` when the session is gone by then.
 const sessionStateLatch = createSessionStateLatch({
-  publish: (session, state, options) => journalUpsertConvo(session, { sessionState: state }, options),
+  publish: (session, state, options, { backgroundUntil = null, silent = false } = {}) => journalUpsertConvo(session, {
+    sessionState: state,
+    ...(backgroundUntil ? { backgroundUntil } : {}),
+    ...(silent ? { silent: true } : {}),
+  }, options),
   upsertConvoDirect: (convoId, state, options) => journalPublisher.upsertConvo(convoId, { sessionState: state }, options),
   resolveSession: (convoId) => findSessionByClaudeSessionId(convoId),
   warn: (m) => console.warn(m),
 });
-function journalSessionState(session, state) {
-  sessionStateLatch.offer(session, state);
+// A turn the harness started by itself (harnessTurnOutput) is not news when
+// it ends: the user did not ask for it. Its closing state (whatever ends it)
+// goes out silent, so it never sends a "turn finished" push or desktop alert.
+// Input of the user's own joining that turn makes it theirs again.
+function journalSessionState(session, state, { harness = false } = {}) {
+  let silent = false;
+  if (state === 'running') session._harnessTurnRunning = harness;
+  else if (session._harnessTurnRunning) {
+    silent = true;
+    session._harnessTurnRunning = false;
+  }
+  sessionStateLatch.offer(session, state, { silent });
 }
+
+// A replacement session (a crash restart, a swap) takes over the journal row
+// with the state it last published. A turn the harness started by itself has
+// no user turn behind it, so no recovery turn follows and no result will end
+// it: its `running` would stick. The replacement says `waiting` instead,
+// silently (journalSessionState's harness rule).
+function settleHarnessTurnOnReplace(from, to) {
+  if (!from?._harnessTurnRunning) return;
+  from._harnessTurnRunning = false;
+  to._harnessTurnRunning = true;
+  journalSessionState(to, 'waiting');
+}
+
+// Output of a turn the harness started by itself (after a background task's
+// notification, a scheduled wakeup): a turn on the session, but not busy,
+// since no input of the bridge's began it. Print mode only: iv-mode prompt
+// seams clear busy mid-turn too, so interactive sessions are left out.
+function harnessTurnOutput(session, event) {
+  return !session.iv && session.agent !== AGENT_CODEX && !session.busy && !!session.currentTurn
+    && (event.type === 'assistant' || event.type === 'stream_event');
+}
+
+// Background work (a background subagent or Bash command, by the same rule
+// sessionHasBackgroundWork applies) outliving the turn: the session's
+// 'waiting' gets a lease, renewed while the work lasts (lib/background-scan.js).
+// Scans run only while idle and apply only to the idle period they began in.
+const backgroundScanner = createBackgroundScanner({
+  enabled: () => JOURNAL_ENABLED,
+  shuttingDown: () => shuttingDown,
+  readTable: () => readProcessTableAsync(),
+  hasWork: (session, table) => sessionHasBackgroundWork(session, table, handoffIdleSince(session)),
+  setBackground: (session, until) => sessionStateLatch.setBackground(session, until),
+});
 
 // Mirror the bridge's current activity into an ephemeral typing/activity
 // indicator ('thinking' | 'tool' | 'idle') for viewing Matron clients. Wired
@@ -3809,6 +3857,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
         restarted._journalState = session._journalState;
         restarted._journalConvoEstablished = session._journalConvoEstablished;
         sessions.set(roomId, restarted);
+        settleHarnessTurnOnReplace(session, restarted);
         onCrashRestart(session, restarted, exitCode, proc.signalCode);
         if (restarted.sendCallback) {
           restarted.sendCallback(
@@ -4835,6 +4884,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
         restarted._journalState = session._journalState;
         restarted._journalConvoEstablished = session._journalConvoEstablished;
         sessions.set(roomId, restarted);
+        settleHarnessTurnOnReplace(session, restarted);
         // An /effort-from-print flow whose command was already typed (no
         // parked slash left) has nothing on the replacement to bring it back
         // to print or to hold input: re-arm the return on it, which also
@@ -5877,6 +5927,16 @@ function handleClaudeEvent(session, event) {
     || (event.type === 'system' && event.subtype === 'init'))) {
     beginTurn(session, [plainCause('other')]);
   }
+  // The journal hears about such a turn once it produces output: without this
+  // the row stayed 'waiting' while the agent worked (a 10-minute Bash after a
+  // background task finished showed no working state at all). Print mode
+  // only, where the turn's `result` event is certain to publish 'waiting'
+  // again; busy is left alone, so input routing is unchanged. Once per turn:
+  // the latch already reads 'running' after the first output.
+  if (harnessTurnOutput(session, event) && sessionStateLatch.latched(session)?.state !== 'running') {
+    journalSessionState(session, 'running', { harness: true });
+    journalActivity(session, 'thinking');
+  }
 
   // Capture the current model from any event that carries message.model.
   // This is the reliable source in iv-mode, where the system/init event (and
@@ -6621,6 +6681,10 @@ function handleClaudeEvent(session, event) {
         if (event.task_id) {
           session.subagentConvos?.noteTaskCompleted(event.task_id, event.tool_use_id);
         }
+        // The finished task may have been the last background work: re-check
+        // now rather than at the next maintenance tick (only for a session
+        // holding a lease, and only while idle).
+        if (sessionStateLatch.latched(session)?.background) backgroundScanner.schedule(session);
         // Deliberately NOT surfaced in chat: the background task's tool_use
         // (Bash / Agent / Workflow) already renders as a tool-call panel in
         // every client, so a "✅ Task: <summary>" message is pure
@@ -6698,8 +6762,10 @@ function handleClaudeEvent(session, event) {
             // compact boundary (the iv branch above delegates to onTurnEnd,
             // which clears the marker there).
             inflightMarker.noteTurnEnd(journalConvoIdFor(session), { hasWork: true });
-            dropBackgroundMarkerWhenNoWork(session);
+            // endTurn first: the background scan dropBackgroundMarkerWhenNoWork
+            // schedules runs only for a session with no turn on it.
             endTurn(session);
+            dropBackgroundMarkerWhenNoWork(session);
             clearPendingInterrupt(session);
           }
         } else if (trigger === 'manual') {
@@ -16117,6 +16183,7 @@ async function switchAgentSession(roomId, targetAgent, { sendReply }) {
   next._journalState = existing._journalState;
   next._journalActivityState = existing._journalActivityState;
   next._journalConvoEstablished = existing._journalConvoEstablished;
+  settleHarnessTurnOnReplace(existing, next);
   next._agentSessions = agentSessions;
   hydrateAgentState(next, { ...persisted, agentSessions }, existing.agent);
   if (targetState.sessionId) enterResumeHold(next);
@@ -16630,6 +16697,7 @@ function recreateSession(roomId, overrides, { sendReply }) {
   next._journalState = existing._journalState;
   next._journalActivityState = existing._journalActivityState;
   next._journalConvoEstablished = existing._journalConvoEstablished;
+  settleHarnessTurnOnReplace(existing, next);
   // Effort tracking is deliberately NOT copied across the swap: createSession
   // seeded the replacement from the --effort it actually passed (the live
   // level, above), and a pending write or an armed confirmation belongs to
@@ -16907,6 +16975,7 @@ function dropBackgroundMarkerWhenNoWork(session) {
     if (shuttingDown) return;
     if (!sessionHasBackgroundWork(session, table)) inflightMarker.clearBackground(convoId);
   });
+  backgroundScanner.schedule(session, BACKGROUND_SETTLE_MS);
 }
 
 // Keeps background markers honest while no turn runs. A marker is refreshed
@@ -16918,15 +16987,28 @@ function dropBackgroundMarkerWhenNoWork(session) {
 // is read (asynchronously) once per tick, and only when a background marker
 // exists. Not while shutting down: the sessions the SIGTERM path kills are
 // exactly the ones whose cards the restart must keep.
+//
+// The same tick renews the journal's background-work lease
+// (lib/background-scan.js) on the same table: for each idle session holding
+// a lease or a marker, the lease is renewed while work remains and dropped
+// once it is gone or the eight-hour cap has passed. Tickets (generation and
+// scan sequence) are taken before the read, so a turn that starts or ends
+// meanwhile wins, and so does a scan that starts later and lands first.
 function startBackgroundMarkerMaintenance() {
   setInterval(async () => {
     if (shuttingDown) return;
     const ids = inflightMarker.backgroundIds();
-    if (!ids.length) return;
+    const marked = new Set(ids);
     const live = new Map();
+    const leases = [];
     for (const session of sessions.values()) {
       if (session.alive && !session._autoStopped) live.set(journalConvoIdFor(session), session);
+      if (JOURNAL_ENABLED && backgroundScanEligible(session)
+        && (sessionStateLatch.latched(session)?.background || marked.has(journalConvoIdFor(session)))) {
+        leases.push([session, backgroundScanner.begin(session)]);
+      }
     }
+    if (!ids.length && !leases.length) return;
     const table = await readProcessTableAsync();
     if (shuttingDown) return;
     for (const convoId of ids) {
@@ -16936,6 +17018,7 @@ function startBackgroundMarkerMaintenance() {
       if (sessionHasBackgroundWork(session, table, handoffIdleSince(session))) inflightMarker.refreshBackground(convoId);
       else inflightMarker.clearBackground(convoId);
     }
+    for (const [session, ticket] of leases) backgroundScanner.apply(session, ticket, table);
   }, SESSION_IDLE_CHECK_MS).unref();
 }
 
@@ -17477,6 +17560,12 @@ async function gracefulShutdown(signal, { exitCode = 0 } = {}) {
     // will see for this box until it wakes again — so they are re-read first
     // when stale (bounded wait). Sent before the sessions are killed so
     // `activity` still describes what was running.
+    // Best effort: a background-work lease this process can no longer renew
+    // is dropped now (silently) rather than left to run out; the flush below
+    // sends it.
+    for (const [, session] of sessions) {
+      if (sessionStateLatch.latched(session)?.background) sessionStateLatch.setBackground(session, null);
+    }
     await refreshLimitsBeforeShutdown(signal);
     publishBoxStatus('shutdown');
     stopCpuSampler();
