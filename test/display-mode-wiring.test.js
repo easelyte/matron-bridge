@@ -67,7 +67,7 @@ describe('display mode wiring', () => {
 
     ws.emit('message', JSON.stringify({ op: 'hello_ok', settings: { notices: true, display_mode: 'quiet' } }));
     expect(silent.mode()).toBe('quiet');
-    expect(silentKinds(silent)).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn', 'unseen']);
+    expect(silentKinds(silent)).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn']);
 
     ws.emit('message', JSON.stringify({ kind: 'control', op: 'settings', settings: { notices: true, display_mode: 'standard' } }));
     expect(silentKinds(silent)).toEqual(['queue', 'routine']);

@@ -251,7 +251,7 @@ const silentKinds = (silent) => NOTICE_KINDS.filter((kind) => silent.isSilent({ 
 describe('display mode picks the silent notice kinds', () => {
   it('maps each mode to its kinds', () => {
     expect(DISPLAY_MODES).toEqual(['quiet', 'standard', 'developer']);
-    expect([...DISPLAY_MODE_SILENT_KINDS.quiet].sort()).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn', 'unseen']);
+    expect([...DISPLAY_MODE_SILENT_KINDS.quiet].sort()).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn']);
     expect([...DISPLAY_MODE_SILENT_KINDS.standard].sort()).toEqual(['queue', 'routine']);
     expect(DISPLAY_MODE_SILENT_KINDS.developer).toEqual([]);
     for (const mode of DISPLAY_MODES) {
@@ -279,7 +279,7 @@ describe('display mode picks the silent notice kinds', () => {
   it('follows the mode from hello_ok and from live settings frames', () => {
     const silent = createSilentNotices({ envValue: undefined });
     expect(silent.onSettings({ notices: true, display_mode: 'quiet' }, { hello: true })).toBe(true);
-    expect(silentKinds(silent).sort()).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn', 'unseen']);
+    expect(silentKinds(silent).sort()).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn']);
     expect(silent.onSettings({ display_mode: 'standard' }, { hello: false })).toBe(true);
     expect(silentKinds(silent).sort()).toEqual(['queue', 'routine']);
     expect(silent.onSettings({ display_mode: 'developer' }, { hello: false })).toBe(true);
