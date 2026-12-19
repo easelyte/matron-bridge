@@ -501,6 +501,11 @@ describe('cutAutoTitle', () => {
     expect(cutAutoTitle(' \u200b\u2060 ')).toBe('');
     expect(cutAutoTitle('\u034f')).toBe('');
     expect(cutAutoTitle('\ufe0f')).toBe('');
+    expect(cutAutoTitle('\u2800')).toBe('');
+    // Nothing visible survives the cut: the letters fall past the limit, or
+    // no whole grapheme fits.
+    expect(cutAutoTitle(`${'\u200b'.repeat(19)}AB`)).toBe('');
+    expect(cutAutoTitle(`a${'\u0301'.repeat(25)}`)).toBe('');
     expect(cutAutoTitle(null)).toBe('');
   });
 
