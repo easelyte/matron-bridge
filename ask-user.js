@@ -78,13 +78,14 @@ server.tool(
     context: z.string().trim().min(1).max(SECRET_CONTEXT_MAX_LENGTH).describe('Required non-secret explanation: identify and link the related task, explain why this credential is needed, and give the exact permissions and resource scope (or say when scope is not applicable). Displayed with the request and on the secure form. Use plain text; URLs are shown literally. The bridge adds the originating conversation automatically and labels your explanation as unverified. Never include a secret value.'),
     store_as: z.string().optional().describe('Only for a secret an MCP extra needs (the session notice names it, e.g. "circleci-token"): keep the value in the bridge for that extra instead of returning it to you. The session needs a restart after it is saved.'),
     multiline: z.boolean().optional().describe('Render a multi-line box instead of a masked one-line field. Use for PEM keys, certificates and JSON service-account files, whose newlines a one-line field would destroy.'),
+    link_file: z.boolean().optional().describe('Only when a tool, not the user, will fill the form (such as a script that delivers a credential into it): also write the form\'s link to a private file and return its path. Pass the path to that tool; never print the file or paste the link anywhere. The file is removed when the request ends.'),
   },
-  async ({ label, context, multiline, store_as }) => {
+  async ({ label, context, multiline, store_as, link_file }) => {
     try {
       const postRes = await bridgeFetch(`${BRIDGE_API}/secret`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label, context, roomId: ROOM_ID, multiline: multiline === true, ...(store_as !== undefined ? { storeAs: store_as } : {}) }),
+        body: JSON.stringify({ label, context, roomId: ROOM_ID, multiline: multiline === true, ...(store_as !== undefined ? { storeAs: store_as } : {}), ...(link_file === true ? { linkFile: true } : {}) }),
       });
 
       if (!postRes.ok) {
@@ -99,13 +100,14 @@ server.tool(
       // No polling: the bridge holds the request for 24 h and delivers the
       // answer as a turn. The request id is the fallback identifier when the
       // tracker item could not be filed (no journal on this box).
-      const { secretId, itemNum, itemError } = await postRes.json();
+      const { secretId, itemNum, itemError, linkFile } = await postRes.json();
       const ref = Number.isInteger(itemNum) ? `#${itemNum}` : secretId;
       const filed = itemError ? ` The tracker item could not be filed (${itemError}) — the chat link still works.` : '';
+      const fileNote = linkFile ? ` The form's link is in ${linkFile}: pass that path to the tool that fills the form. Never print the file or paste the link anywhere.` : '';
       return {
         content: [{
           type: 'text',
-          text: `Secret requested (${ref}) — the user has 24 hours; you will receive a turn "🔐 Secret "${label}" submitted — read it from <path>" when it lands. Carry on with other work; do not poll.${filed}`,
+          text: `Secret requested (${ref}) — the user has 24 hours; you will receive a turn "🔐 Secret "${label}" submitted — read it from <path>" when it lands. Carry on with other work; do not poll.${filed}${fileNote}`,
         }],
       };
     } catch (err) {

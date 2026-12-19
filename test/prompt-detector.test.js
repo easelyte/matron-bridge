@@ -1,6 +1,7 @@
 import { describe, it, test, expect } from 'vitest';
 import fs from 'node:fs';
 import { formatTuiCueMessage } from '../lib/tui-cue-message.js';
+import { promptButtons, promptResponseForButton } from '../lib/prompt-buttons.js';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { classifyScreen, stripAnsi, stripInputBox, isIdleReadyScreen, PromptDetector, looksLikeUnclassifiedMenu, extractPreamble, preambleMatchesText, stripQueuedWidget, loginSuccessNearAutoEnterCue, extractUrls, unwrapScreenUrls, newUrlsAgainst, dropCutUrls, isCutOf } from '../lib/prompt-detector.js';
@@ -486,7 +487,7 @@ describe('classifyScreen — /login select under an effort-badge border', () => 
 
   it('collapses cursor-forward gaps in labels so buttons read cleanly', () => {
     const r = classifyScreen(screen.replace('Anthropic Console', 'Anthropic     Console'));
-    expect(r.options[1].label).toBe('Anthropic Console account · API usage billing');
+    expect(r.options[1].label).toBe('Anthropic Console account');
   });
 
   it('stops the question at the badge border, leaving the slash picker out', () => {
@@ -1548,6 +1549,8 @@ describe('isIdleReadyScreen', () => {
     // the 120s hardcap while the user's retries bounced off "still resuming".
     expect(isIdleReadyScreen('❯ \n──────\nNot logged in · Please run /login')).toBe(true);
     expect(isIdleReadyScreen('❯ \n──────\nNot logged in · Run /login')).toBe(true);
+    // A login past its maximum age shows its own footer.
+    expect(isIdleReadyScreen('❯ \n──────\nLogin reached its time limit · Please run /login')).toBe(true);
     // Letter-spaced render of the same state must also match.
     expect(isIdleReadyScreen('N o t   l o g g e d   i n  ·  Run /login')).toBe(true);
   });
@@ -1690,5 +1693,77 @@ describe('loginSuccessNearAutoEnterCue (wrapped cue)', () => {
       'to dismiss',
     ].join('\n');
     expect(loginSuccessNearAutoEnterCue(screen)).toBe(false);
+  });
+});
+
+describe('classifyScreen — /login method select is a complete, answerable prompt', () => {
+  // The login select is a fixed Claude Code screen: a "Login" heading, one
+  // sentence, "Select login method:" and three methods. Everything above it
+  // (the slash-command picker that launched /login, the input-box border and
+  // a resumed conversation) is a different screen region. Marking the select
+  // incomplete because of that left /login from chat stuck behind "Claude is
+  // waiting for a prompt that the bridge cannot show in full".
+  const raw = fs.readFileSync(path.join(__dir, 'fixtures', 'login-select-raw.txt'), 'utf-8');
+  const bordered = fs.readFileSync(path.join(__dir, 'fixtures', 'login-select-effort-border.txt'), 'utf-8');
+  const history = Array.from({ length: 300 }, (_, i) => `● Earlier reply line ${i} from the resumed conversation`).join('\r\n') + '\r\n';
+
+  it('marks the captured /login select complete and keeps only the login panel as its question', () => {
+    for (const screen of [stripAnsi(raw), bordered]) {
+      const r = classifyScreen(screen);
+      expect(r.kind).toBe('numbered');
+      expect(r.questionComplete).toBe(true);
+      expect(r.question).toMatch(/^Login Claude Code can be used with your Claude subscription/);
+      expect(r.question).toMatch(/Select login method:$/);
+      expect(r.question).not.toMatch(/design-login|\/effort|Sign in with your Anthropic account/);
+      expect(r.options.map(o => o.key)).toEqual(['1', '2', '3']);
+    }
+  });
+
+  it('stays complete below a long resumed conversation and a truncated buffer', () => {
+    const r = classifyScreen(stripAnsi(history + raw), { bufferTruncated: true });
+    expect(r.questionComplete).toBe(true);
+    expect(r.question).toMatch(/^Login .*Select login method:$/);
+  });
+
+  it('PromptDetector emits it as answerable after a long resume repaint', async () => {
+    const det = new PromptDetector({ idleMs: 30, bufferLimit: 4000 });
+    const prompts = [];
+    det.on('prompt', p => prompts.push(p));
+    det.feed(history);
+    det.feed(raw);
+    await new Promise(r => setTimeout(r, 120));
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].questionComplete).toBe(true);
+    expect(prompts[0].options[0].label).toMatch(/^Claude account with subscription/);
+    // Matron gets one button per sign-in method, and a tap on the first types "1".
+    expect(promptButtons(prompts[0]).buttons).toHaveLength(3);
+    expect(promptResponseForButton(prompts[0], 0)).toEqual({ kind: 'numbered', key: '1' });
+  });
+
+  it('keeps a look-alike with an unknown option blocked', () => {
+    const r = classifyScreen(stripAnsi(raw).replace('3rd-party platform', 'Run the deploy script'));
+    expect(r.questionComplete).toBe(false);
+  });
+
+  it('names each method exactly on its button, even when a redraw skipped letters', () => {
+    // Claude Code repaints only the cells that changed, so a letter already on
+    // screen at that spot never reaches the byte stream and reads as a space.
+    const screen = stripAnsi(raw)
+      .replace('Claude account with subscription · Individual, Team, or Enterprise', 'Claude acc unt with subscription · Individual, Team, or E terprise')
+      .replace('Select login method:', 'Select l gin method:');
+    const r = classifyScreen(screen);
+    expect(r.questionComplete).toBe(true);
+    expect(r.options.map(o => o.label)).toEqual(['Claude account with subscription', 'Anthropic Console account', '3rd-party platform']);
+    expect(r.options.map(o => o.key)).toEqual(['1', '2', '3']);
+  });
+
+  it('keeps an option blocked when more than a couple of letters are missing', () => {
+    const r = classifyScreen(stripAnsi(raw).replace('Anthropic Console account', 'An       ole account'));
+    expect(r.questionComplete).toBe(false);
+  });
+
+  it('keeps the known options blocked under a different question', () => {
+    const r = classifyScreen(stripAnsi(raw).replace('Select login method:', 'Approve this command:'));
+    expect(r.questionComplete).toBe(false);
   });
 });

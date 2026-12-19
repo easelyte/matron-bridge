@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { decideForeignCall, foreignRouteAllowed, foreignTurnBanner, allowanceTurnText, actionRequestItem } from '../lib/foreign-turn.js';
 import { createForeignSessions } from '../lib/foreign-session.js';
 import { createJournalInputConsumer } from '../lib/journal-input-router.js';
+import { isTurnWorthy, formatItemTurn } from '../lib/items-turn.js';
 
 // Sharing phase 3 across the person boundary: a mission shared with
 // contribute access widens the guest side's tracker tools in a foreign turn,
@@ -271,6 +272,20 @@ describe('the journal input router', () => {
     const d = deps();
     createJournalInputConsumer(d)(frame({ sender: 'person:bob' }));
     expect(d.routeItemToSession).toHaveBeenCalledWith({ claudeSessionId: 'convo-1' }, { payload, seq: 3 }, { username: 'bob', person: 'bob' });
+  });
+
+  it('takes no turn for a marker the journal marked throttled, online or not', () => {
+    const d = deps();
+    createJournalInputConsumer(d)(frame({ sender: 'person:bob', payload: { ...payload, throttled: true } }));
+    const reaped = deps({ findSessionByConvoId: vi.fn(() => null) });
+    createJournalInputConsumer(reaped)(frame({ sender: 'person:bob', payload: { ...payload, throttled: true } }));
+    expect(d.routeItemToSession).not.toHaveBeenCalled();
+    expect(reaped.routeItemToSession).not.toHaveBeenCalled();
+    expect(reaped.noticeUnknownConvo).not.toHaveBeenCalled();
+    expect(isTurnWorthy({ ...payload, throttled: true })).toBe(false);
+    expect(formatItemTurn({ ...payload, throttled: true })).toBeNull();
+    // Only `true` counts; an unthrottled marker carries no field at all.
+    expect(isTurnWorthy({ ...payload, throttled: 'yes' })).toBe(true);
   });
 
   it('drops a bare person: sender, a person: handover stage and a person: text outside a room', () => {

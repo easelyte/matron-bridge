@@ -12,9 +12,10 @@ beforeAll(async () => {
     let raw = '';
     req.on('data', (chunk) => { raw += chunk; });
     req.on('end', () => {
-      requests.push({ path: req.url, body: JSON.parse(raw) });
+      const body = JSON.parse(raw);
+      requests.push({ path: req.url, body });
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ secretId: 'fixture-secret-request', itemNum: 120 }));
+      res.end(JSON.stringify({ secretId: 'fixture-secret-request', itemNum: 120, ...(body.linkFile ? { linkFile: '/tmp/secrets/fixture.link' } : {}) }));
     });
   });
   await new Promise((resolve) => bridge.listen(0, '127.0.0.1', resolve));
@@ -60,5 +61,17 @@ describe('request_secret MCP contract', () => {
     const result = await client.callTool({ name: 'request_secret', arguments: { label: 'Deployment token', ...(context === undefined ? {} : { context }) } });
     expect(result.isError).toBe(true);
     expect(requests.length).toBe(count);
+  });
+
+  it('asks for a link file only when link_file is true, and names the file it got back', async () => {
+    const context = 'For a delivery script: a DNS token for certbot renewals.';
+    const result = await client.callTool({ name: 'request_secret', arguments: { label: 'DNS token', context, link_file: true } });
+    expect(requests.at(-1).body).toEqual({ label: 'DNS token', context, roomId: 'room-fixture', multiline: false, linkFile: true });
+    const text = result.content[0].text;
+    expect(text).toContain('/tmp/secrets/fixture.link');
+    expect(text).toMatch(/pass that path/);
+    expect(text).toMatch(/never print/i);
+    await client.callTool({ name: 'request_secret', arguments: { label: 'DNS token', context, link_file: false } });
+    expect(requests.at(-1).body).not.toHaveProperty('linkFile');
   });
 });

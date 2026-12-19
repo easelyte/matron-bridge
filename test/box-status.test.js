@@ -344,9 +344,10 @@ describe('Claude limits heartbeat schedule', () => {
   });
 
   it('never waits on a restart, and a stop waits well inside restart.ps1 and launchd windows', () => {
-    // restart.ps1's POST /shutdown ('http') and a self-restart onto new code:
+    // restart.ps1's POST /shutdown ('http'), a self-restart onto new code and a
+    // restart before the heap runs out ('heap'):
     // no wait at all, whatever the env asks for.
-    for (const signal of ['http', 'code-update']) {
+    for (const signal of ['http', 'code-update', 'heap']) {
       expect(shutdownLimitsWaitMs({}, signal)).toBe(0);
       expect(shutdownLimitsWaitMs({ SHUTDOWN_LIMITS_WAIT_MS: '60000' }, signal)).toBe(0);
     }
