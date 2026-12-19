@@ -108,11 +108,29 @@ describe('background scans', () => {
   it('apply honours the generation taken before a shared read', () => {
     const { scanner, leases } = harness();
     const s = idle();
-    const gen = s.statusGeneration || 0;
-    expect(scanner.apply(s, gen, { work: true })).toBe(true);
+    const ticket = scanner.begin(s);
     noteTurnBoundary(s);
-    expect(scanner.apply(s, gen, { work: true })).toBe(false);
+    expect(scanner.apply(s, ticket, { work: true })).toBe(false);
+    expect(scanner.apply(s, scanner.begin(s), { work: true })).toBe(true);
     expect(leases).toEqual([['s', 1_000 + BACKGROUND_LEASE_MS]]);
+  });
+
+  it('latest start wins: an older read landing late cannot re-lease', async () => {
+    const { scanner, reads, leases } = harness();
+    const s = idle();
+    // The maintenance tick starts its shared read; the last task then
+    // finishes and its own scan starts, lands first and finds no work.
+    const tick = scanner.begin(s);
+    scanner.schedule(s);
+    reads.shift()({ work: false });
+    await flush();
+    expect(leases).toEqual([['s', null]]);
+    // The tick's older read lands, still showing the work: ignored.
+    expect(scanner.apply(s, tick, { work: true })).toBe(false);
+    expect(leases).toEqual([['s', null]]);
+    // A later scan applies as usual.
+    expect(scanner.apply(s, scanner.begin(s), { work: true })).toBe(true);
+    expect(leases.at(-1)).toEqual(['s', 1_000 + BACKGROUND_LEASE_MS]);
   });
 
   it('a dead or reaped session is never eligible', () => {

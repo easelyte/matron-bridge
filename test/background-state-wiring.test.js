@@ -72,11 +72,11 @@ describe('background work reaches the journal', () => {
 
   it('the maintenance tick renews leases on its one table, with generations taken before the read', () => {
     const body = fnBody('startBackgroundMarkerMaintenance');
-    expect(body).toContain('leases.push([session, session.statusGeneration || 0]);');
+    expect(body).toContain('leases.push([session, backgroundScanner.begin(session)]);');
     expect(body).toMatch(/JOURNAL_ENABLED && backgroundScanEligible\(session\)/);
     expect(body).toContain('if (!ids.length && !leases.length) return;');
     expect(body.indexOf('leases.push(')).toBeLessThan(body.indexOf('await readProcessTableAsync()'));
-    expect(body).toContain('for (const [session, gen] of leases) backgroundScanner.apply(session, gen, table);');
+    expect(body).toContain('for (const [session, ticket] of leases) backgroundScanner.apply(session, ticket, table);');
   });
 
   it('a finished background task re-checks a leased session at once', () => {
@@ -85,6 +85,29 @@ describe('background work reaches the journal', () => {
     expect(notif).toBeGreaterThan(-1);
     const next = body.indexOf("} else if (event.subtype ===", notif + 1);
     expect(body.slice(notif, next)).toContain('if (sessionStateLatch.latched(session)?.background) backgroundScanner.schedule(session);');
+  });
+
+  it('a replacement session settles a turn the harness started, silently', async () => {
+    const { runInNewContext } = await import('node:vm');
+    const names = ['journalSessionState', 'settleHarnessTurnOnReplace'];
+    const body = names.map((n) => fnBody(n)).join('\n');
+    const offers = [];
+    const ctx = { sessionStateLatch: { offer: (session, state, opts) => offers.push([session.id, state, opts.silent]) } };
+    const fns = runInNewContext(`${body}\n({ journalSessionState, settleHarnessTurnOnReplace });`, ctx);
+    // A turn the harness started is running when the process dies.
+    const dead = { id: 'old' };
+    fns.journalSessionState(dead, 'running', { harness: true });
+    const replacement = { id: 'new' };
+    fns.settleHarnessTurnOnReplace(dead, replacement);
+    expect(offers).toEqual([['old', 'running', false], ['new', 'waiting', true]]);
+    expect(replacement._harnessTurnRunning).toBe(false);
+    // A user's turn is left to the crash recovery: nothing published.
+    const user = { id: 'user' };
+    fns.journalSessionState(user, 'running');
+    fns.settleHarnessTurnOnReplace(user, { id: 'user-new' });
+    expect(offers).toHaveLength(3);
+    // Every replacement site settles it.
+    expect(index.match(/settleHarnessTurnOnReplace\((session, restarted|existing, next)\);/g)).toHaveLength(4);
   });
 
   it('shutdown drops every lease before the sessions are killed and the queue flushed', () => {

@@ -2517,6 +2517,18 @@ function journalSessionState(session, state, { harness = false } = {}) {
   sessionStateLatch.offer(session, state, { silent });
 }
 
+// A replacement session (a crash restart, a swap) takes over the journal row
+// with the state it last published. A turn the harness started by itself has
+// no user turn behind it, so no recovery turn follows and no result will end
+// it: its `running` would stick. The replacement says `waiting` instead,
+// silently (journalSessionState's harness rule).
+function settleHarnessTurnOnReplace(from, to) {
+  if (!from?._harnessTurnRunning) return;
+  from._harnessTurnRunning = false;
+  to._harnessTurnRunning = true;
+  journalSessionState(to, 'waiting');
+}
+
 // Output of a turn the harness started by itself (after a background task's
 // notification, a scheduled wakeup): a turn on the session, but not busy,
 // since no input of the bridge's began it. Print mode only: iv-mode prompt
@@ -3845,6 +3857,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
         restarted._journalState = session._journalState;
         restarted._journalConvoEstablished = session._journalConvoEstablished;
         sessions.set(roomId, restarted);
+        settleHarnessTurnOnReplace(session, restarted);
         onCrashRestart(session, restarted, exitCode, proc.signalCode);
         if (restarted.sendCallback) {
           restarted.sendCallback(
@@ -4871,6 +4884,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
         restarted._journalState = session._journalState;
         restarted._journalConvoEstablished = session._journalConvoEstablished;
         sessions.set(roomId, restarted);
+        settleHarnessTurnOnReplace(session, restarted);
         // An /effort-from-print flow whose command was already typed (no
         // parked slash left) has nothing on the replacement to bring it back
         // to print or to hold input: re-arm the return on it, which also
@@ -16169,6 +16183,7 @@ async function switchAgentSession(roomId, targetAgent, { sendReply }) {
   next._journalState = existing._journalState;
   next._journalActivityState = existing._journalActivityState;
   next._journalConvoEstablished = existing._journalConvoEstablished;
+  settleHarnessTurnOnReplace(existing, next);
   next._agentSessions = agentSessions;
   hydrateAgentState(next, { ...persisted, agentSessions }, existing.agent);
   if (targetState.sessionId) enterResumeHold(next);
@@ -16682,6 +16697,7 @@ function recreateSession(roomId, overrides, { sendReply }) {
   next._journalState = existing._journalState;
   next._journalActivityState = existing._journalActivityState;
   next._journalConvoEstablished = existing._journalConvoEstablished;
+  settleHarnessTurnOnReplace(existing, next);
   // Effort tracking is deliberately NOT copied across the swap: createSession
   // seeded the replacement from the --effort it actually passed (the live
   // level, above), and a pending write or an armed confirmation belongs to
@@ -16975,8 +16991,9 @@ function dropBackgroundMarkerWhenNoWork(session) {
 // The same tick renews the journal's background-work lease
 // (lib/background-scan.js) on the same table: for each idle session holding
 // a lease or a marker, the lease is renewed while work remains and dropped
-// once it is gone or the eight-hour cap has passed. Generations are taken
-// before the read, so a turn that starts or ends meanwhile wins.
+// once it is gone or the eight-hour cap has passed. Tickets (generation and
+// scan sequence) are taken before the read, so a turn that starts or ends
+// meanwhile wins, and so does a scan that starts later and lands first.
 function startBackgroundMarkerMaintenance() {
   setInterval(async () => {
     if (shuttingDown) return;
@@ -16988,7 +17005,7 @@ function startBackgroundMarkerMaintenance() {
       if (session.alive && !session._autoStopped) live.set(journalConvoIdFor(session), session);
       if (JOURNAL_ENABLED && backgroundScanEligible(session)
         && (sessionStateLatch.latched(session)?.background || marked.has(journalConvoIdFor(session)))) {
-        leases.push([session, session.statusGeneration || 0]);
+        leases.push([session, backgroundScanner.begin(session)]);
       }
     }
     if (!ids.length && !leases.length) return;
@@ -17001,7 +17018,7 @@ function startBackgroundMarkerMaintenance() {
       if (sessionHasBackgroundWork(session, table, handoffIdleSince(session))) inflightMarker.refreshBackground(convoId);
       else inflightMarker.clearBackground(convoId);
     }
-    for (const [session, gen] of leases) backgroundScanner.apply(session, gen, table);
+    for (const [session, ticket] of leases) backgroundScanner.apply(session, ticket, table);
   }, SESSION_IDLE_CHECK_MS).unref();
 }
 

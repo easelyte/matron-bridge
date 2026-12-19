@@ -297,7 +297,7 @@ describe('background work markers in the bridge', () => {
     let tick;
     const refreshBackground = vi.fn();
     const clearBackground = vi.fn();
-    const backgroundScanner = { apply: vi.fn() };
+    const backgroundScanner = { apply: vi.fn(), begin: (s) => ({ gen: s.statusGeneration || 0, seq: 1 }) };
     const readProcessTableAsync = vi.fn(async () => []);
     const { startBackgroundMarkerMaintenance } = load(['startBackgroundMarkerMaintenance'], {
       sessionStateLatch: { latched: (s) => (flagged(s) ? { state: 'waiting', backgroundUntil: 1, background: true } : null) },
@@ -328,7 +328,7 @@ describe('background work markers in the bridge', () => {
     });
     await h.tick();
     expect(h.readProcessTableAsync).toHaveBeenCalledTimes(1);
-    expect(h.backgroundScanner.apply.mock.calls.map(([s, gen]) => [s.id, gen])).toEqual([['leased', 3], ['marked', 1]]);
+    expect(h.backgroundScanner.apply.mock.calls.map(([s, ticket]) => [s.id, ticket.gen])).toEqual([['leased', 3], ['marked', 1]]);
   });
 
   it('renews nothing when journal publishing is off', async () => {
