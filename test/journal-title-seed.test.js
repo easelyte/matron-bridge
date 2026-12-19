@@ -487,6 +487,9 @@ describe('parseTitlePassResponse (Gemini title-pass parsing)', () => {
     expect(parsed.title).toBeNull();
     expect(parsed.added).toBe('did x');
     expect(parsed.roster).toBe('Working.');
+    for (const sep of ['\r', '\r\n', '\u2028', '\u2029']) {
+      expect(parseTitlePassResponse(`TITLE: ${sep}NEW: did x`).title).toBeNull();
+    }
   });
 });
 
@@ -496,12 +499,15 @@ describe('cutAutoTitle', () => {
     expect(cutAutoTitle('\u3000\u00a0\t')).toBe('');
     expect(cutAutoTitle('\u200b')).toBe('');
     expect(cutAutoTitle(' \u200b\u2060 ')).toBe('');
+    expect(cutAutoTitle('\u034f')).toBe('');
+    expect(cutAutoTitle('\ufe0f')).toBe('');
     expect(cutAutoTitle(null)).toBe('');
   });
 
   it('keeps a visible title, collapsing whitespace and capping the length', () => {
     expect(cutAutoTitle('  voice   note  ')).toBe('voice note');
     expect(cutAutoTitle('👍')).toBe('👍');
+    expect(cutAutoTitle('❤\ufe0f')).toBe('❤\ufe0f');
     expect(cutAutoTitle('a'.repeat(30))).toBe(`${'a'.repeat(19)}…`);
   });
 });
