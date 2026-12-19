@@ -132,8 +132,8 @@ describe('journal publisher repo', () => {
   });
 });
 
-describe('journal publisher background flag', () => {
-  it('carries background:true on a waiting frame only, and omits the key otherwise', async () => {
+describe('journal publisher background lease', () => {
+  it('carries background_until on a waiting frame only, silent with a state only', async () => {
     FakeWebSocket.instances.length = 0;
     const pub = createJournalPublisher({
       url: 'ws://journal.test/ws',
@@ -144,16 +144,21 @@ describe('journal publisher background flag', () => {
     });
 
     await nextTurn();
-    pub.upsertConvo('c-bg', { sessionState: 'waiting', background: true });
+    pub.upsertConvo('c-bg', { sessionState: 'waiting', backgroundUntil: 1_800_000_000_000, silent: true });
     pub.upsertConvo('c-plain', { sessionState: 'waiting' });
-    // Only 'waiting' can carry it: a running or done frame never does.
-    pub.upsertConvo('c-run', { sessionState: 'running', background: true });
+    // Only 'waiting' carries a lease, and only a positive integer is one.
+    pub.upsertConvo('c-run', { sessionState: 'running', backgroundUntil: 1_800_000_000_000 });
+    pub.upsertConvo('c-bad', { sessionState: 'waiting', backgroundUntil: '1800000000000' });
+    // Silence needs a state to ride on.
+    pub.upsertConvo('c-title', { title: 'x', silent: true });
     await nextTurn();
 
-    const [bg, plain, run] = FakeWebSocket.instances[0].frames;
-    expect(bg).toEqual({ op: 'convo_upsert', convo_id: 'c-bg', session_state: 'waiting', background: true });
-    expect('background' in plain).toBe(false);
-    expect('background' in run).toBe(false);
+    const [bg, plain, run, bad, title] = FakeWebSocket.instances[0].frames;
+    expect(bg).toEqual({ op: 'convo_upsert', convo_id: 'c-bg', session_state: 'waiting', background_until: 1_800_000_000_000, silent: true });
+    expect(plain).toEqual({ op: 'convo_upsert', convo_id: 'c-plain', session_state: 'waiting' });
+    expect('background_until' in run).toBe(false);
+    expect('background_until' in bad).toBe(false);
+    expect('silent' in title).toBe(false);
 
     pub.close();
   });
