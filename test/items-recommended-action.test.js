@@ -6,6 +6,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createItemsHandlers } from '../lib/items-tools.js';
 import { itemIdemKey } from '../lib/missions-idem.js';
+import { withRecommendationNote } from '../lib/items-format.js';
 
 const BUTTONS = ['Approve', 'Hold', 'Rework'];
 
@@ -104,5 +105,34 @@ describe('tool schema', () => {
       expect(block, tool).toContain('recommended_action: z.string()');
       expect(block, tool).toContain('recommended_reason: z.string()');
     }
+  });
+});
+
+describe('a journal that does not store the recommendation', () => {
+  it('create and comment say the buttons went without it', async () => {
+    const { h, client } = fixture();
+    client.create.mockImplementation(async (body) => ({ status: 201, data: { item: { id: 'it_1', num: 1, actions: body.actions } } }));
+    client.comment.mockImplementation(async (_id, body) => ({ status: 201, data: { item: {}, comment: { id: 'ic_1', actions: body.actions } } }));
+    const made = await h.create({ roomId: '!r:s', kind: 'question', title: 'Ready?', actions: BUTTONS, recommended_action: 'Hold' });
+    expect(made.body.recommended_error).toMatch(/did not store the recommendation/);
+    expect(withRecommendationNote('Filed #1', made.body)).toBe(`Filed #1\n⚠ ${made.body.recommended_error}`);
+    const said = await h.comment({ roomId: '!r:s', id: 'it_1', body: 'Which?', actions: ['Red', 'Blue'], recommended_action: 'Blue' });
+    expect(said.body.recommended_error).toMatch(/did not store the recommendation/);
+  });
+
+  it('a journal that stores it gets no note, nor does a write without one', async () => {
+    const { h } = fixture();
+    expect((await h.create({ roomId: '!r:s', kind: 'question', title: 'Ready?', actions: BUTTONS, recommended_action: 'Hold' })).body.recommended_error).toBeUndefined();
+    expect((await h.create({ roomId: '!r:s', kind: 'question', title: 'Ready?', actions: BUTTONS })).body.recommended_error).toBeUndefined();
+    expect(withRecommendationNote('Filed #1', {})).toBe('Filed #1');
+  });
+});
+
+describe('the idempotency key hashes the reason as sent', () => {
+  it('a reason that differs only by surrounding spaces is the same write', () => {
+    const base = { kind: 'question', title: 'Ready?', actions: BUTTONS, recommended_action: 'Hold' };
+    const k = (args) => itemIdemKey({ op: 'create', roomId: '!r:s', args, now: 0 });
+    expect(k({ ...base, recommended_reason: '  Wait  ' })).toBe(k({ ...base, recommended_reason: 'Wait' }));
+    expect(k({ ...base, recommended_reason: '   ' })).toBe(k(base));
   });
 });

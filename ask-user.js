@@ -9,7 +9,7 @@ import { SECRET_CONTEXT_MAX_LENGTH } from './lib/secret-context.js';
 import { resolvePermissionTimeoutMs, classifyPermissionPostResponse, permissionInputRefusal } from './lib/permission-prompt.js';
 import { formatBox } from './lib/agent-boxes-format.js';
 import { formatUsageHistory } from './lib/usage-history-tool.js';
-import { itemLine, formatItemList, formatItemDetail, formatCommentAck, formatHandoverAck, withImageWarnings, withStepUpNote, withMultiSelectNote } from './lib/items-format.js';
+import { itemLine, formatItemList, formatItemDetail, formatCommentAck, formatHandoverAck, withImageWarnings, withStepUpNote, withMultiSelectNote, withRecommendationNote } from './lib/items-format.js';
 import { formatStartAck, formatCreateAck, formatMilestoneAck, formatMissionDetail, missionLine, formatBlocked, formatJournalError, formatStatusAck, formatMissionList, formatJoinAck, formatLeaveAck, formatUpdateAck } from './lib/missions-format.js';
 import { formatSearchAll } from './lib/search-format.js';
 import { missionIdemKey, itemIdemKey } from './lib/missions-idem.js';
@@ -1370,7 +1370,7 @@ server.tool(
   },
   async (args) => (args.shared_by
     ? callSharing('shared_item_create', 'item_create', args, formatContribAck('Filed'))
-    : callItems('create', args, (d) => withStepUpNote(withImageWarnings(withMultiSelectNote(itemLine(d.item), d), d), d))),
+    : callItems('create', args, (d) => withStepUpNote(withImageWarnings(withRecommendationNote(withMultiSelectNote(itemLine(d.item), d), d), d), d))),
 );
 
 server.tool(
@@ -1414,7 +1414,7 @@ server.tool(
   },
   async (args) => (args.shared_by
     ? callSharing('shared_item_comment', 'item_comment', args, formatContribAck('Commented'))
-    : callItems('comment', args, (d) => withStepUpNote(withImageWarnings(formatCommentAck(d, args.awaiting), d), d))),
+    : callItems('comment', args, (d) => withStepUpNote(withImageWarnings(withRecommendationNote(formatCommentAck(d, args.awaiting), d), d), d))),
 );
 
 server.tool(
