@@ -9,8 +9,8 @@ function harness({ sessions = new Map() } = {}) {
   const offers = [];
   const direct = [];
   const latch = createSessionStateLatch({
-    publish: (session, state, options) => {
-      offers.push({ session, state, options });
+    publish: (session, state, options, extra = {}) => {
+      offers.push({ session, state, options, until: extra.backgroundUntil ?? null, silent: !!extra.silent });
     },
     upsertConvoDirect: (convoId, state, options) => {
       direct.push({ convoId, state, options });
@@ -20,6 +20,8 @@ function harness({ sessions = new Map() } = {}) {
   });
   const evict = (offer, convoId) => offer.options.onEvicted({
     op: 'convo_upsert', convo_id: convoId, session_state: offer.state,
+    ...(offer.until ? { background_until: offer.until } : {}),
+    ...(offer.silent ? { silent: true } : {}),
   });
   return { latch, offers, direct, evict, sessions };
 }
@@ -154,10 +156,10 @@ describe('index.js session-state latch wiring', () => {
   const src = readFileSync(new URL('../index.js', import.meta.url), 'utf-8');
 
   it('journalSessionState delegates to the latch instead of latching on session._journalState itself', () => {
-    const start = src.indexOf('function journalSessionState(session, state) {');
+    const start = src.indexOf('function journalSessionState(session, state, { harness = false } = {}) {');
     expect(start).toBeGreaterThan(-1);
     const body = src.slice(start, src.indexOf('\n}\n', start));
-    expect(body).toMatch(/sessionStateLatch\.offer\(session, state\)/);
+    expect(body).toMatch(/sessionStateLatch\.offer\(session, state, \{ silent \}\)/);
     expect(body).not.toMatch(/session\._journalState = state/);
   });
 
@@ -174,5 +176,84 @@ describe('index.js session-state latch wiring', () => {
     expect(src).toMatch(/journalPublisher\[method\]\(convoId, payload, options\)/);
     expect(src).toMatch(/function journalBufferPush\(session, method, payload, options\)/);
     expect(src).toMatch(/for \(const \{ method, payload, options \} of buffered\)/);
+  });
+
+  describe('background work after the turn', () => {
+    const states = (offers) => offers.map(o => [o.state, o.until, o.silent]);
+
+    it('leases a waiting session, renews the lease, and drops it, all silently', () => {
+      const { latch, offers } = harness();
+      const session = {};
+      latch.offer(session, 'running');
+      latch.offer(session, 'waiting');
+      expect(latch.setBackground(session, 1000)).toBe(true);
+      expect(latch.setBackground(session, 1000)).toBe(false); // same lease: deduped
+      expect(latch.latched(session)).toEqual({ state: 'waiting', backgroundUntil: 1000, background: true });
+      expect(latch.setBackground(session, 2000)).toBe(true); // renewal goes out
+      expect(latch.setBackground(session, null)).toBe(true);
+      expect(latch.setBackground(session, null)).toBe(false);
+      expect(states(offers)).toEqual([
+        ['running', null, false], ['waiting', null, false],
+        ['waiting', 1000, true], ['waiting', 2000, true], ['waiting', null, true],
+      ]);
+    });
+
+    it('never leases a running, done or unpublished session, nor a bad lease', () => {
+      const { latch, offers } = harness();
+      expect(latch.setBackground({}, 1000)).toBe(false);
+      const running = {};
+      latch.offer(running, 'running');
+      expect(latch.setBackground(running, 1000)).toBe(false);
+      const done = {};
+      latch.offer(done, 'done');
+      expect(latch.setBackground(done, 1000)).toBe(false);
+      expect(latch.offer(done, 'done', { backgroundUntil: 1000 })).toBe(false); // only waiting carries it
+      const waiting = {};
+      latch.offer(waiting, 'waiting');
+      expect(latch.setBackground(waiting, NaN)).toBe(false); // read as no lease: already plain
+      expect(states(offers)).toEqual([['running', null, false], ['done', null, false], ['waiting', null, false]]);
+    });
+
+    it('a new turn after background work publishes running, and its end plain waiting', () => {
+      const { latch, offers } = harness();
+      const session = {};
+      latch.offer(session, 'waiting');
+      latch.setBackground(session, 1000);
+      latch.offer(session, 'running');
+      expect(latch.offer(session, 'waiting')).toBe(true);
+      expect(states(offers)).toEqual([
+        ['waiting', null, false], ['waiting', 1000, true], ['running', null, false], ['waiting', null, false],
+      ]);
+    });
+
+    it('carries silent on an ordinary offer when asked', () => {
+      const { latch, offers } = harness();
+      const session = {};
+      latch.offer(session, 'running');
+      latch.offer(session, 'waiting', { silent: true });
+      expect(states(offers)).toEqual([['running', null, false], ['waiting', null, true]]);
+    });
+
+    it('re-offers an evicted lease frame with its lease and silence', () => {
+      const { latch, offers, evict, sessions } = harness();
+      const session = {};
+      sessions.set('c1', session);
+      latch.offer(session, 'waiting');
+      latch.setBackground(session, 1000);
+      evict(offers[1], 'c1');
+      expect(latch.onCapacity()).toBe(true);
+      expect(offers[2]).toMatchObject({ session, state: 'waiting', until: 1000, silent: true });
+    });
+
+    it('an evicted older frame does not release a newer lease', () => {
+      const { latch, offers, evict, sessions } = harness();
+      const session = {};
+      sessions.set('c1', session);
+      latch.offer(session, 'waiting');
+      latch.setBackground(session, 1000);
+      latch.setBackground(session, 2000);
+      evict(offers[1], 'c1'); // the 1000 lease
+      expect(latch.latched(session)).toEqual({ state: 'waiting', backgroundUntil: 2000, background: true });
+    });
   });
 });
