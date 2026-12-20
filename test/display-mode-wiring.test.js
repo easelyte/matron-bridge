@@ -120,15 +120,16 @@ describe('display mode wiring', () => {
     for (const site of errorSites) expect(site).toMatch(/\{ failed: true \}/);
     // postControlNotice carries it to both of its publish paths.
     const post = index.slice(index.indexOf('function postControlNotice('), index.indexOf('function persistControlState('));
-    expect(post).toMatch(/sendToRoom\(session\.roomId, text, \{ notice: meta, failed \}\)/);
-    expect(post).toMatch(/journalPublishNotice\(journalConvoIdFor\(session\), text, meta, \{ failed \}\)/);
+    expect(post).toMatch(/noticeMeta\(kind, claudePublish\.text\(text\), \{ failed, resumeEvent \}\)/);
+    expect(post).toMatch(/sendToRoom\(session\.roomId, text, \{ notice: meta, failed, silenceKind \}\)/);
+    expect(post).toMatch(/journalPublishNotice\(journalConvoIdFor\(session\), text, meta, \{ failed, silenceKind \}\)/);
     // The Coordinator-control result path: failed results and a missing result are loud.
-    expect(index).toMatch(/notify: \(convoId, text, \{ failed = false \} = \{\}\) => journalPublishNotice\(convoId, text, noticeMeta\('control', text\), \{ failed \}\)/);
+    expect(index).toMatch(/notify: \(convoId, text, \{ failed = false \} = \{\}\) => journalPublishNotice\(convoId, text, noticeMeta\('control', claudePublish\.text\(text\), \{ failed \}\), \{ failed \}\)/);
     const client = readFileSync(new URL('../lib/session-control-client.js', import.meta.url), 'utf8');
     expect(client).toMatch(/notify\(ctx\.convoId, text, \{ failed: frame\.ok !== true \}\)/);
     expect(client).toMatch(/\{ action: ctx\.action \}\), \{ failed: true \}\)/);
     // Spawn: every outcome but 'started' is loud.
-    expect(index).toMatch(/notifyParent: \(\{ session, convoId, text, requestId, outcome \}\) => \{[\s\S]*?\{ failed: outcome !== 'started' \}\)/);
+    expect(index).toMatch(/notifyParent: \(\{ session, convoId, text, requestId, outcome \}\) => \{[\s\S]*?const failed = outcome !== 'started';[\s\S]*?noticeMeta\('spawn', claudePublish\.text\(text\), \{ failed \}\), \{ failed \}\)/);
     const spawn = readFileSync(new URL('../lib/agent-spawn.js', import.meta.url), 'utf8');
     expect(spawn.match(/outcome: frame\.outcome \}/g)).toHaveLength(2);
   });
