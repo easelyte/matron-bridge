@@ -15,6 +15,21 @@ describe('reminders wiring', () => {
   const codexMd = readFileSync(new URL('../BRIDGE_CODEX.md', import.meta.url), 'utf8');
   const coordinatorMd = readFileSync(new URL('../BRIDGE_COORDINATOR.md', import.meta.url), 'utf8');
 
+  it('tags reminder notices with the ids and what happened, so a client can retire the card', () => {
+    const fire = index.slice(index.indexOf('async function fireTimer'), index.indexOf('// Keep KEEPAWAKE_FILE in step'));
+    // A one-shot that comes due but cannot be delivered.
+    expect(fire).toMatch(/journalPublishNotice\(record\.convoId, failedLine,\s*noticeMeta\('reminder', failedLine, \{ reminderIds: \[record\.id\], reminderEvent: 'failed' \}\)\)/);
+    // Both delivered paths say fired.
+    expect(fire.match(/reminderIds: \[record\.id\], reminderEvent: 'fired'/g)).toHaveLength(2);
+    // The typed /timer cancel and the Cancel button both confirm through the tagged helper.
+    expect(index).toMatch(/await sendReminderCancelled\(roomId, sendReply, cancelled, cancelled\.length === 1/);
+    expect(index).toMatch(/sendReminderCancelled\(session\?\.roomId, sendReply,\s*cancelled,/);
+    const helper = index.slice(index.indexOf('function sendReminderCancelled'), index.indexOf('function sendReminderCancelled') + 600);
+    expect(helper).toContain("noticeMeta('reminder', text, { reminderIds: cancelled.map((r) => r.id), reminderEvent: 'cancelled' })");
+    expect(helper).toContain('sendToRoom(roomId, text, { notice: meta })');
+    expect(helper).toContain('return sendReply(text);');
+  });
+
   it('mounts the three /reminders routes through the shared handler map', () => {
     const m = index.match(/url\.pathname\.match\(\/\^\\\/reminders\\\/\(([a-z|]+)\)\$\/\)/);
     expect(m, 'the /reminders route matcher is missing from index.js').toBeTruthy();
