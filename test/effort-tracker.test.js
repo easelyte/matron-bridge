@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, it, expect } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'url';
@@ -13,8 +13,8 @@ import {
   trackedEffort,
   writtenEffort,
   prepareClaudeSpawnEffort,
-  noteSpawnEffortModel,
 } from '../lib/effort-tracker.js';
+import { createEffortDefaultGuard } from '../lib/claude-effort-default.js';
 import { buildSessionStatus } from '../lib/session-status.js';
 
 // The "Change effort level?" menu exactly as the PromptDetector classifies it
@@ -42,10 +42,10 @@ describe('Claude spawn effort', () => {
 
   afterEach(() => rmSync(configDir, { recursive: true, force: true }));
 
-  function spawnEffort(model, flag) {
+  function spawnEffort(model, flag, options) {
     const args = ['--resume', 'session-id'];
     const session = {
-      _effort: prepareClaudeSpawnEffort(args, flag, model, { env: { CLAUDE_CONFIG_DIR: configDir } }),
+      _effort: prepareClaudeSpawnEffort(args, flag, model, { env: { CLAUDE_CONFIG_DIR: configDir }, ...options }),
     };
     return { args, session };
   }
@@ -54,14 +54,24 @@ describe('Claude spawn effort', () => {
     return buildSessionStatus({ effort: trackedEffort(session) }).effort;
   }
 
-  it.each(['claude-opus-5-5', 'claude-opus-5-5-20261101[1m]', 'opus[1m]', 'best'])(
-    'prefers the canonical model entry for %s without passing --effort',
-    model => {
-      const settings = { effortLevel: 'low', modelSettings: { 'claude-opus-5-5': { effortLevel: 'high' } } };
+  it.each([
+    ['claude-opus-5-5', 'high'],
+    ['claude-opus-5-5-20261101', 'max'],
+    ['claude-opus-5-5-20261101[1m]', 'low'],
+    ['claude-opus-5', 'low'],
+    ['opus', 'low'],
+    ['best', 'low'],
+  ])(
+    'uses the exact model key or top-level effort for %s',
+    (model, expected) => {
+      const settings = { effortLevel: 'low', modelSettings: {
+        'claude-opus-5-5': { effortLevel: 'high' },
+        'claude-opus-5-5-20261101': { effortLevel: 'max' },
+      } };
       const original = JSON.stringify(settings);
       writeFileSync(settingsFile, original);
       const { args, session } = spawnEffort(model);
-      expect(statusEffort(session)).toBe('high');
+      expect(statusEffort(session)).toBe(expected);
       expect(writtenEffort(session)).toBeNull();
       expect(args).toEqual(['--resume', 'session-id']);
       expect(readFileSync(settingsFile, 'utf8')).toBe(original);
@@ -97,29 +107,54 @@ describe('Claude spawn effort', () => {
     expect(args).toEqual(['--resume', 'session-id', '--effort', 'low']);
     expect(statusEffort(session)).toBe('low');
     expect(writtenEffort(session)).toBe('low');
-    noteSpawnEffortModel(session, 'claude-opus-5-5');
-    expect(statusEffort(session)).toBe('low');
   });
 
-  it('resolves a reported model against the settings read for that spawn', () => {
-    writeFileSync(settingsFile, JSON.stringify({
-      effortLevel: 'low',
-      modelSettings: {
-        'claude-opus-5-5': { effortLevel: 'high' },
-        'claude-opus-4-8': { effortLevel: 'medium' },
-      },
-    }));
-    const { session } = spawnEffort('opus');
-    expect(statusEffort(session)).toBe('low');
+  it('uses the top-level effort when the bridge passes no model or only a model alias', () => {
+    writeFileSync(settingsFile, '{"effortLevel":"low","model":"claude-opus-5-5","modelSettings":{"claude-opus-5-5":{"effortLevel":"high"}}}');
+    const env = { CLAUDE_CONFIG_DIR: configDir, ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-5-5' };
+    expect(statusEffort(spawnEffort(undefined, undefined, { env }).session)).toBe('low');
+    expect(statusEffort(spawnEffort('opus', undefined, { env }).session)).toBe('low');
+  });
+
+  it.each([
+    ['auto', 'auto'],
+    ['ultracode', 'ultracode'],
+    ['stale-level', null],
+  ])('skips the settings read when the room knows %s', (knownLevel, expected) => {
+    const read = vi.spyOn(fs, 'readFileSync');
+    try {
+      const { args, session } = spawnEffort('opus', undefined, { knownLevel });
+      expect(args).toEqual(['--resume', 'session-id']);
+      expect(statusEffort(session)).toBe(expected);
+      expect(writtenEffort(session)).toBe(expected);
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('skips the settings read while the restore guard holds and reads once on the next spawn', () => {
+    writeFileSync(settingsFile, '{"effortLevel":"low"}');
+    const guard = createEffortDefaultGuard({ file: settingsFile, log: () => {} });
+    const token = guard.acquire(() => false);
     writeFileSync(settingsFile, '{"effortLevel":"max"}');
-    noteSpawnEffortModel(session, 'claude-opus-4-8');
-    expect(statusEffort(session)).toBe('medium');
-    expect(statusEffort(spawnEffort('opus').session)).toBe('max');
-  });
+    const read = vi.spyOn(fs, 'readFileSync');
+    try {
+      const { session } = spawnEffort('opus', undefined, { guard });
+      expect(statusEffort(session)).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+      noteEffortWrite(session, 'medium');
+      expect(noteEffortIdle(session)).toBe(true);
+      expect(statusEffort(session)).toBe('medium');
 
-  it('uses the configured default model when there is no model argument', () => {
-    writeFileSync(settingsFile, '{"model":"opus","modelSettings":{"claude-opus-5-5":{"effortLevel":"high"}}}');
-    expect(statusEffort(spawnEffort().session)).toBe('high');
+      guard.release(token);
+      read.mockClear();
+      expect(statusEffort(spawnEffort('opus', undefined, { guard }).session)).toBe('low');
+      expect(read).toHaveBeenCalledExactlyOnceWith(settingsFile, 'utf8');
+    } finally {
+      read.mockRestore();
+      guard.release(token);
+    }
   });
 
   it('preserves the default on decline and gives a committed live change precedence', () => {
@@ -133,7 +168,6 @@ describe('Claude spawn effort', () => {
     expect(writtenEffort(session)).toBeNull();
     noteEffortWrite(session, 'max');
     expect(noteEffortIdle(session)).toBe(true);
-    noteSpawnEffortModel(session, 'claude-opus-5-5');
     expect(statusEffort(session)).toBe('max');
     expect(writtenEffort(session)).toBe('max');
   });
@@ -324,10 +358,10 @@ describe('index.js effort-tracking wiring', () => {
   });
 
   it('prepares the effort argument and tracker for both Claude spawns', () => {
-    expect(src).toContain('prepareClaudeSpawnEffort(args, printEffort, printModel, { cwd });');
-    expect(src).toContain('prepareClaudeSpawnEffort(claudeArgs, ivEffort, model, { cwd });');
+    expect(src).toContain('spawnEffortFor(args, printModel, {');
+    expect(src).toContain('spawnEffortFor(claudeArgs, model, {');
+    expect(src).toContain('prepareClaudeSpawnEffort(args, flag, model, { knownLevel, guard: effortDefaultGuard, cwd });');
     expect(src.match(/_effort: effortTracking,/g)).toHaveLength(2);
-    expect(src).toContain('noteSpawnEffortModel(session, capturedModel);');
   });
 
   it('persists the level with the room and every commit saves it', () => {

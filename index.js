@@ -182,7 +182,6 @@ import {
 import { switchEffortInSession, planPrintEffortSwitch, effortButtons, effortOptions, effortLabel, VALID_EFFORT_HINT, isSpawnEffortArg, normalizeEffortArg, VALID_SPAWN_EFFORT_HINT } from './lib/effort-command.js';
 import {
   prepareClaudeSpawnEffort,
-  noteSpawnEffortModel,
   noteEffortWrite,
   noteEffortConfirmationPrompt,
   noteEffortConfirmationAnswer,
@@ -460,14 +459,14 @@ const DEFAULT_EFFORT = (() => {
   }
   return normalizeEffortArg(raw);
 })();
-// The `--effort` for a Claude spawn: the explicit option (a spawn's or the
-// Coordinator's pick, or the live level a recreate carries), else the
-// room's persisted level, else the user's default effort, else
-// DEFAULT_EFFORT on a fresh start (defaultEffortNow). null as the option
-// means "no flag" outright, like options.model === null.
-function spawnEffortFor({ option, persisted, resumed }) {
-  if (option === null) return undefined;
-  return resolveEffort({ option, persisted: persisted?.claudeEffort, fallback: defaultEffortNow(), resumed, isSpawnLevel: isSpawnEffortArg });
+const effortDefaultGuard = createEffortDefaultGuard();
+
+// Keep the room's known effort for tracking when it cannot become a CLI flag.
+function spawnEffortFor(args, model, { option, persisted, resumed, cwd }) {
+  const flag = option === null ? undefined
+    : resolveEffort({ option, persisted, fallback: defaultEffortNow(), resumed, isSpawnLevel: isSpawnEffortArg });
+  const knownLevel = option === 'default' ? persisted : (option ?? persisted);
+  return prepareClaudeSpawnEffort(args, flag, model, { knownLevel, guard: effortDefaultGuard, cwd });
 }
 const CODEX_SANDBOX_MODE = normalizeCodexSandbox(process.env.CODEX_SANDBOX_MODE || 'danger-full-access');
 const CODEX_NETWORK_ACCESS = normalizeCodexNetworkAccess(process.env.CODEX_NETWORK_ACCESS);
@@ -3522,8 +3521,9 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   if (printModel) {
     args.push('--model', printModel);
   }
-  const printEffort = spawnEffortFor({ option: options.effort, persisted: persistedMode, resumed: identity.resumed });
-  const effortTracking = prepareClaudeSpawnEffort(args, printEffort, printModel, { cwd });
+  const effortTracking = spawnEffortFor(args, printModel, {
+    option: options.effort, persisted: persistedMode?.claudeEffort, resumed: identity.resumed, cwd,
+  });
   // Auto mode needs Opus 4.6+/Sonnet 4.6+/Fable-class models; Haiku-class
   // sessions fall back to `default` permission mode and prompt for far more.
   if (!bypassMode && printModel && /haiku/i.test(printModel)) {
@@ -4597,8 +4597,9 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   if (model) {
     claudeArgs.push('--model', model);
   }
-  const ivEffort = spawnEffortFor({ option: options.effort, persisted: persistedForRoom, resumed: identity.resumed });
-  const effortTracking = prepareClaudeSpawnEffort(claudeArgs, ivEffort, model, { cwd });
+  const effortTracking = spawnEffortFor(claudeArgs, model, {
+    option: options.effort, persisted: persistedForRoom?.claudeEffort, resumed: identity.resumed, cwd,
+  });
 
   // Child env (lib/spawn-env.js): same shape as the print spawn.
   // Shared by the session object below and MATRON_CONVO_ID in the child env.
@@ -5950,7 +5951,6 @@ function handleClaudeEvent(session, event) {
   const capturedModel = modelFromEvent(event);
   if (capturedModel) {
     session.currentModel = capturedModel;
-    noteSpawnEffortModel(session, capturedModel);
   }
 
   // Capture session ID from any event that carries it. Claude sessions
@@ -9455,7 +9455,7 @@ async function handleCommand(roomId, text, sendReply) {
         journalConvoId: resumePersisted?.journalConvoId,
         agentSessions: inheritedAgentSessions,
         ...(selectedAgent === AGENT_CLAUDE
-          ? { interactive: resumeState.interactiveMode }
+          ? { interactive: resumeState.interactiveMode, effort: resumePersisted?.claudeEffort }
           : {}),
         // Same undefined-not-false rule as the /restart site above. Read
         // back from the sessions file, so it may only lower permissions
@@ -16336,7 +16336,7 @@ async function saveDefaultFromButton(session, choice, sendReply) {
 // planModeSwitch doesn't refuse), or after EFFORT_FLOW_RETURN_TIMEOUT_MS when
 // the write never settles (a declined or unanswered confirmation) — then the
 // effort is unchanged, and the notice says so. The return recreate carries
-// the committed level as --effort (recreateSession reads trackedEffort).
+// the committed level via writtenEffort in recreateSession.
 // Unlike the one-shot /login return, a refused switch (a turn running, the
 // TUI still resuming, a prompt open) retries quietly every
 // EFFORT_FLOW_RETRY_MS, and only after EFFORT_FLOW_RETRY_LIMIT tries does
@@ -16427,7 +16427,6 @@ function switchEffortAndTrack(session, arg, send) {
 // its level as --effort on every restart), so the saved default is put back
 // once this write settles — committed, declined, or the session replaced or
 // gone. See lib/claude-effort-default.js.
-const effortDefaultGuard = createEffortDefaultGuard();
 function guardEffortDefault(session) {
   if (session.agent === AGENT_CODEX) return;
   const roomId = session.roomId;
