@@ -396,7 +396,14 @@ describe('noticeMeta reminder ids and event', () => {
     expect(m.reminder_ids).toEqual([5]);
     expect(m.reminder_event).toBe('cancelled');
     expect(noticeMeta('reminder', 'x', { reminderIds: [3, 4], reminderEvent: 'failed' })).toMatchObject({ reminder_ids: [3, 4], reminder_event: 'failed' });
-    expect(noticeMeta('reminder', 'x', { reminderIds: [7], reminderEvent: 'fired' }).reminder_event).toBe('fired');
+    expect(noticeMeta('reminder', 'x', { reminderIds: [7], reminderEvent: 'sending' }).reminder_event).toBe('sending');
+    expect(noticeMeta('reminder', 'x', { reminderEvent: 'fired' })).not.toHaveProperty('reminder_event');
+  });
+
+  it('marks a repeating reminder, which one occurrence does not end', () => {
+    expect(noticeMeta('reminder', 'x', { reminderIds: [7], reminderEvent: 'failed', reminderRepeats: true }).reminder_repeats).toBe(true);
+    expect(noticeMeta('reminder', 'x', { reminderIds: [7], reminderEvent: 'failed' })).not.toHaveProperty('reminder_repeats');
+    expect(noticeMeta('control', 'x', { reminderRepeats: true })).not.toHaveProperty('reminder_repeats');
   });
 
   it('drops bad ids and unknown events, and never tags another kind', () => {
@@ -404,7 +411,7 @@ describe('noticeMeta reminder ids and event', () => {
     expect(m.reminder_ids).toEqual([9]);
     expect(m).not.toHaveProperty('reminder_event');
     expect(noticeMeta('reminder', 'x', { reminderIds: [], reminderEvent: null })).not.toHaveProperty('reminder_ids');
-    const other = noticeMeta('control', 'x', { reminderIds: [1], reminderEvent: 'fired' });
+    const other = noticeMeta('control', 'x', { reminderIds: [1], reminderEvent: 'sending' });
     expect(other).not.toHaveProperty('reminder_ids');
     expect(other).not.toHaveProperty('reminder_event');
   });

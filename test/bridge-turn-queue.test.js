@@ -71,6 +71,7 @@ function setup({ busy = true } = {}) {
     sendTextToSession: vi.fn((s) => { s.busy = true; return true; }),
     formatTimerDuration: () => '1m',
     frameSafeBody: (t) => t,
+    claudePublish: { text: (t) => t, fields: (v) => v },
     noticeMeta: () => null,
     controlOccupied: () => false,
     shouldCompactBefore: () => false,

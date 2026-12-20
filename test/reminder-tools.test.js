@@ -6,7 +6,7 @@ import { createTimerStore, MIN_TIMER_MS, MAX_TIMER_MS } from '../lib/timer-comma
 const HOUR = 3_600_000;
 const NOW = new Date(2026, 8, 17, 10, 0, 0, 0).getTime(); // local 10:00
 
-function fixture({ announce, restartNotes } = {}) {
+function fixture({ announce, announceCancel, restartNotes } = {}) {
   const saves = [];
   const store = createTimerStore({
     load: () => null,
@@ -19,10 +19,11 @@ function fixture({ announce, restartNotes } = {}) {
   const session = { journalConvoId: 'c1' };
   const sessions = new Map([['!r:s', session]]);
   const announceFn = announce || vi.fn(async () => {});
+  const announceCancelFn = announceCancel || vi.fn(async () => {});
   const h = createReminderHandlers({
-    sessions, journalConvoIdFor: (s) => s?.journalConvoId ?? null, timerStore: store, now: () => NOW, announce: announceFn, restartNotes,
+    sessions, journalConvoIdFor: (s) => s?.journalConvoId ?? null, timerStore: store, now: () => NOW, announce: announceFn, announceCancel: announceCancelFn, restartNotes,
   });
-  return { h, store, saves, session, announce: announceFn };
+  return { h, store, saves, session, announce: announceFn, announceCancel: announceCancelFn };
 }
 
 describe('reminder handlers', () => {
@@ -145,6 +146,21 @@ describe('reminder handlers', () => {
     expect((await h.cancel({ roomId: '!r:s', id: 'all' })).body.cancelled.map(x => x.text)).toEqual(['b']);
     expect((await h.cancel({ roomId: '!r:s', id: 'all' })).status).toBe(404);
     expect(store.listForConvo('other')).toHaveLength(1);
+  });
+
+  it('cancel announces what it cancelled into the chat, and only then', async () => {
+    const { h, session, announceCancel } = fixture();
+    const a = await h.create({ roomId: '!r:s', text: 'a', in: '1h' });
+    await h.cancel({ roomId: '!r:s', id: 999 });
+    expect(announceCancel).not.toHaveBeenCalled();
+    await h.cancel({ roomId: '!r:s', id: a.body.reminder.id });
+    expect(announceCancel).toHaveBeenCalledWith(session, [expect.objectContaining({ id: a.body.reminder.id, text: 'a' })]);
+  });
+
+  it('a failed cancel announcement never fails the cancel', async () => {
+    const { h } = fixture({ announceCancel: async () => { throw new Error('chat down'); } });
+    const a = await h.create({ roomId: '!r:s', text: 'a', in: '1h' });
+    expect((await h.cancel({ roomId: '!r:s', id: a.body.reminder.id })).status).toBe(200);
   });
 
   it('cancel takes the number as a string too, as some MCP clients send it ("261", "#261")', async () => {
