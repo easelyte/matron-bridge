@@ -480,6 +480,8 @@ describe('wiring (source inspection)', () => {
     const start = src.indexOf('resolveQueueReleaseTap(answer.choice, session, {');
     const args = src.slice(start, src.indexOf('});', start));
     expect(args).toMatch(/text: answer\?\.text/);
+    // Edit and save warnings come through notify without a count: they stay untagged.
+    expect(args).toMatch(/notify: \(message, queueCount\) => \(queueCount\s*\? journalPublishQueueSending\(convoId, message, queueCount\)\s*: journalPublishNotice\(convoId, message\)\)/);
     expect(args).toMatch(/onHoldExpired: queueEditHoldExpired/);
     expect(args).toMatch(/onHoldReleased: queueEditHoldReleased/);
     expect(args).toMatch(/postEditedCard: postEditedQueueCard/);

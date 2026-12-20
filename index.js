@@ -11481,7 +11481,10 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId }) {
       // the turn-end "📬 Sending …" flush — and a compact split says the
       // other cards are still waiting rather than leaving them silently
       // un-actioned.
-      notify: (message, queueCount) => journalPublishQueueSending(convoId, message, queueCount),
+      // Only a sending batch passes a count; edit and save warnings stay untagged.
+      notify: (message, queueCount) => (queueCount
+        ? journalPublishQueueSending(convoId, message, queueCount)
+        : journalPublishNotice(convoId, message)),
       formatQueueSummary,
       // Edit on a queued card (lib/queue-edit-hold.js): the saved text
       // arrives as the reply's own text.
