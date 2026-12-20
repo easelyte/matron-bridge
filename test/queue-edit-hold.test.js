@@ -322,6 +322,20 @@ describe('resolveQueueReleaseTap — edit', () => {
     expect(deps.onHoldReleased).toHaveBeenCalledWith(session);
   });
 
+  it('edit warnings reach notify without a count, so they are not tagged as a sending batch', async () => {
+    const session = cardSession();
+    const registry = fakeRegistry();
+    await queueAll(session, ['a'], registry);
+    const deps = tapDeps(session, registry);
+    const entry = entryFor(session, 0);
+    resolveQueueReleaseTap('edit', session, { ...deps, entry });
+    resolveQueueReleaseTap('edit_save', session, { ...deps, entry, text: '   ' });
+    expect(session.queuedMessages[0][0].text).toBe('a');
+    expect(deps.notify).toHaveBeenCalled();
+    for (const call of deps.notify.mock.calls) expect(call[1]).toBeUndefined();
+    releaseEntry(session.queuedMessages[0]);
+  });
+
   it('edit_save that cannot write its release changes nothing', async () => {
     const session = cardSession();
     const registry = fakeRegistry();
