@@ -1,9 +1,54 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import childProcess, { execFileSync, spawnSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import { probeConfinement, startBridge, supervise } from './helpers/bridge-process.js';
+import { encodeProjectDir } from '../lib/transcript-dir.js';
+
+it.each([
+  { route: 'same-room resume', newRoom: false, level: 'auto' },
+  { route: '!resume into a new room', newRoom: true, level: 'auto' },
+  { route: '!resume into a new room', newRoom: true, level: 'medium' },
+])('preserves persisted $level on $route', async ({ newRoom, level }) => {
+  const bridge = await startBridge({ interactive: false });
+  try {
+    const sessionId = randomUUID();
+    const sourceRoom = 'effort-source-room';
+    const workdir = path.join(bridge.home, 'work');
+    const config = path.join(bridge.home, '.claude');
+    const project = path.join(config, 'projects', encodeProjectDir(workdir));
+    fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(path.join(config, 'settings.json'), '{"effortLevel":"high"}');
+    fs.writeFileSync(path.join(project, `${sessionId}.jsonl`), JSON.stringify({
+      type: 'user', sessionId, cwd: workdir, message: { role: 'user', content: 'Previous turn' },
+    }) + '\n');
+    const persistedFile = path.join(bridge.home, '.claude-matrix-sessions.json');
+    fs.writeFileSync(persistedFile, JSON.stringify({
+      [sourceRoom]: { sessionId, journalConvoId: sourceRoom, workdir, agent: 'claude', claudeEffort: level },
+    }));
+
+    if (newRoom) bridge.sendText('harness-control', `/resume --claude ${sessionId}`);
+    else bridge.sendText(sourceRoom, 'Continue the previous turn');
+
+    await expect.poll(async () => (await bridge.post('/sessions'))
+      .find(session => session.alive && session.claudeSessionId === sessionId)?.roomId,
+    { timeout: 8000, message: 'Claude resumed the persisted session' }).toEqual(expect.any(String));
+    const roomId = (await bridge.post('/sessions')).find(session => session.claudeSessionId === sessionId).roomId;
+    expect(roomId === sourceRoom).toBe(!newRoom);
+    await expect.poll(() => bridge.frames.find(frame => frame.op === 'status' && frame.convo_id === sourceRoom)?.status?.effort)
+      .toBe(level);
+    await expect.poll(() => bridge.stubLaunches().find(launch => launch.args.includes(sessionId))?.args)
+      .toEqual(expect.arrayContaining(['--resume', sessionId]));
+    const { args } = bridge.stubLaunches().find(launch => launch.args.includes(sessionId));
+    if (level === 'auto') expect(args).not.toContain('--effort');
+    else expect(args.slice(args.indexOf('--effort'), args.indexOf('--effort') + 2)).toEqual(['--effort', level]);
+    await expect.poll(() => JSON.parse(fs.readFileSync(persistedFile, 'utf8'))[roomId]?.claudeEffort).toBe(level);
+  } finally {
+    await bridge.close();
+  }
+}, 20000);
 
 it('requires a successful namespace launch even when bwrap version succeeds', () => {
   let status = 1;
