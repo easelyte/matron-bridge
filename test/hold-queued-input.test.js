@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { WORK_HOLD_MAX_MS, workHold } from '../lib/work-hold.js';
+import { hasInflightInput } from '../lib/inflight-input.js';
 
 const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 const T0 = 1_700_000_000_000;
@@ -19,10 +20,10 @@ function restartHolds(session, unreadable) {
   // the signal all the way to workHold.
   const sessionWorkHold = new Function('workHold', 'liveWorkChildren', 'sessionChildPid', 'MCP_SERVER_SIGNATURES',
     `${source('sessionWorkHold')}; return sessionWorkHold;`)(workHold, () => [], () => 200, []);
-  return new Function('sessions', 'readProcessTable', 'handoffIdleSince', 'sessionWorkHold', 'workHold', 'debug', 'Date',
+  return new Function('sessions', 'readProcessTable', 'handoffIdleSince', 'sessionWorkHold', 'workHold', 'debug', 'Date', 'hasInflightInput',
     `${source('sessionsHoldingRestart')}; return sessionsHoldingRestart();`)(
     new Map([[session.roomId, session]]), () => table, s => s.lastActivity,
-    sessionWorkHold, workHold, () => {}, { now: () => T0 },
+    sessionWorkHold, workHold, () => {}, { now: () => T0 }, hasInflightInput,
   );
 }
 

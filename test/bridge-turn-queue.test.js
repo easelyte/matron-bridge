@@ -16,6 +16,7 @@ import { isBridgeOrigin, markBridgeOrigin, markJournalOrigin } from '../lib/queu
 import { tagCauses, mergeCauses, plainCause } from '../lib/turn-cause.js';
 import { hasQueuedCompact, isCompactCommand } from '../lib/compact-priority.js';
 import { createWakeHandler } from '../lib/wake-route.js';
+import { beginInflightInput } from '../lib/inflight-input.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 function sourceOf(name) {
@@ -48,7 +49,7 @@ function setup({ busy = true } = {}) {
     AGENT_CODEX: 'codex',
     randomUUID: undefined,
     sessions: new Map([['room', session]]),
-    notifyQueuedMessage, createWakeHandler,
+    notifyQueuedMessage, createWakeHandler, beginInflightInput,
     attachQueuedCleanup: vi.fn(),
     sessionOccupiedForRoomDelivery: (s) => !!s.busy,
     markJournalOrigin, markBridgeOrigin, isBridgeOrigin, tagCauses, mergeCauses, plainCause, hasQueuedCompact, isCompactCommand,

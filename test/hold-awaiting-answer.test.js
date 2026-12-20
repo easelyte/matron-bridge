@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { WORK_HOLD_MAX_MS, liveWorkChildren, workHold } from '../lib/work-hold.js';
 import { handoffIdleSince } from '../lib/pre-reap-handoff.js';
+import { hasInflightInput } from '../lib/inflight-input.js';
 
 // Execute the restart holder decision without booting the bridge.
 const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
@@ -20,11 +21,11 @@ const sessionWorkHold = new Function('workHold', 'liveWorkChildren', 'sessionChi
 
 function holders(session, unreadable) {
   const table = unreadable ? Object.assign([], { unreadable: true }) : [];
-  const make = new Function('sessions', 'readProcessTable', 'handoffIdleSince', 'sessionWorkHold', 'workHold', 'debug', 'Date', `
+  const make = new Function('sessions', 'readProcessTable', 'handoffIdleSince', 'sessionWorkHold', 'workHold', 'debug', 'Date', 'hasInflightInput', `
     ${functionSource('sessionsHoldingRestart')}
     return sessionsHoldingRestart();
   `);
-  return make(new Map([['room', session]]), () => table, handoffIdleSince, sessionWorkHold, workHold, () => {}, { now: () => now }).holders;
+  return make(new Map([['room', session]]), () => table, handoffIdleSince, sessionWorkHold, workHold, () => {}, { now: () => now }, hasInflightInput).holders;
 }
 
 describe('a pending answer holds a bridge update or requested restart', () => {

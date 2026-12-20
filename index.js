@@ -301,6 +301,7 @@ import { quotedField, peerField, frameSafeBody, PEER_NAME_MAX } from './lib/peer
 import { createRoomReplyWaiters } from './lib/room-reply-waiters.js';
 import { createAgentChatHandlers, probeJoinedRoom, roomAgentLabel } from './lib/agent-chat.js';
 import { createJournalMediaRouter, chooseNarration } from './lib/journal-media.js';
+import { beginInflightInput, hasInflightInput } from './lib/inflight-input.js';
 import { createItemTurnRouter } from './lib/items-turn.js';
 import { INTEGRATION_FEATURE, markerIntegrationSource } from './lib/integration-text.js';
 import { createItemAttachmentSaver } from './lib/item-attachments.js';
@@ -10911,10 +10912,13 @@ function journalOnText(session, body, { seq, convoId }) {
   // thrown/rejected dispatch can never crash the consumer.
   // The message itself is what starts the turn (lib/turn-cause.js).
   const causes = seq != null && convoId ? [userMessageCause(convoId, seq)] : null;
+  // In flight until delivered, queued or failed: a restart must not drop the
+  // message before `busy` is set (lib/inflight-input.js).
+  const finishInput = beginInflightInput(session);
   journalRouteTextToSession(session, body, { causes }).catch((e) => {
     console.warn(`[journal-input] routing text to session failed: ${e.message}`);
     journalPublishNotice(journalConvoIdFor(session), plain('messageNotSent', { error: e.message }) ?? `⚠️ Could not deliver your message: ${e.message}`);
-  });
+  }).finally(finishInput);
 }
 
 // media (file/image/voice-note) -> session. Thin wiring around the injectable
@@ -10934,6 +10938,7 @@ function journalOnText(session, body, { seq, convoId }) {
 // installs it.
 const hasLocalWhisper = () => localWhisperAvailable({ modelPath: WHISPER_MODEL_PATH });
 const journalMediaRouter = createJournalMediaRouter({
+  beginInput: beginInflightInput,
   fetchMedia: (blobRef) => journalPublisher.fetchMedia(blobRef),
   transcribe: async (buffer, mime) => transcribeAudio(buffer, mime, { modelPath: WHISPER_MODEL_PATH, language: WHISPER_LANGUAGE, prompt: await whisperPrompt() }),
   // The journal is the transcriber: it has the words already (transcribed at
@@ -11218,9 +11223,10 @@ function journalOnItem(session, item, ctx) {
   }
   // Fire-and-forget, matching routeMediaToSession's contract — the route
   // swallows its own failures, so this catch is belt-and-braces.
+  const finishItemInput = beginInflightInput(session);
   itemTurnRouter(session, item, ctx).catch((e) => {
     try { console.warn(`[items-turn] ${e?.message ?? e}`); } catch { /* logging must never throw */ }
-  });
+  }).finally(finishItemInput);
 }
 
 // A journal `coordinator` event (spec 2026-09-23 §2a/§2e; router seam
@@ -12292,7 +12298,8 @@ async function restartGateHoldReason() {
 
 // The live sessions that hold a restart back right now: mid-turn, a live
 // background work child, a running subagent, a pending answer, or input queued
-// for delivery. Background work, subagents, pending answers and queued input
+// for delivery (including a message or media frame still being delivered, before
+// busy is set). Background work, subagents, pending answers and queued input
 // use the idle reaper's age cap; a running turn never does. One process-table
 // read per call, shared by every live session. `unreadable` reports a failed
 // `ps`: the verdict then rests on in-memory signals alone.
@@ -12305,7 +12312,8 @@ function sessionsHoldingRestart() {
   for (const s of live) {
     const last = handoffIdleSince(s);
     const awaitingAnswer = !!(s.pendingInteractivePrompt || s.pendingUnclassifiedPrompt || s.waitingForAnswer);
-    const queuedInput = (s.queuedMessages?.length > 0) || (s._resumeOutbox?.length > 0) || !!s._awaitingInputReady;
+    const queuedInput = (s.queuedMessages?.length > 0) || (s._resumeOutbox?.length > 0) || !!s._awaitingInputReady
+      || hasInflightInput(s);
     // A quiet tool call can outlast the age cap without ending its turn.
     // Subagent tracking and queued input survive a failed ps read.
     const hold = s.busy
@@ -14413,7 +14421,10 @@ function makeWakeHandler(convoId, text) {
     text,
     findSession: (id) => findSessionByClaudeSessionId(id),
     resumeConvo: (id) => journalResumeConvo(id),
-    routeText: (session, t) => journalRouteTextToSession(session, t, { bridgeOrigin: true }),
+    routeText: (session, t) => {
+      const finishInput = beginInflightInput(session);
+      return journalRouteTextToSession(session, t, { bridgeOrigin: true }).finally(finishInput);
+    },
     publishNotice: (message, session) => journalPublishNotice(
       session ? journalConvoIdFor(session) : convoId, message),
     isPending: (session) => !!(session.busy || session.queuedMessages?.length || session._resumeOutbox?.length),
