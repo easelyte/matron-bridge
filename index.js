@@ -181,11 +181,14 @@ import {
 } from './lib/session-mode.js';
 import { switchEffortInSession, planPrintEffortSwitch, effortButtons, effortOptions, effortLabel, VALID_EFFORT_HINT, isSpawnEffortArg, normalizeEffortArg, VALID_SPAWN_EFFORT_HINT } from './lib/effort-command.js';
 import {
+  prepareClaudeSpawnEffort,
+  noteSpawnEffortModel,
   noteEffortWrite,
   noteEffortConfirmationPrompt,
   noteEffortConfirmationAnswer,
   noteEffortIdle,
   trackedEffort,
+  writtenEffort,
   armEffortAutoConfirm,
   effortAutoConfirmResponse,
 } from './lib/effort-tracker.js';
@@ -2022,7 +2025,7 @@ function persistSession(roomId, sessionId, workdir, originRoomId, extra) {
   // so a resume passes it back as --effort (spawnEffortFor). Only a live
   // Claude session speaks for it: a Codex session keeps its own effort in
   // agentSessions.codex and leaves this one alone.
-  if (live && live.agent === AGENT_CLAUDE) derived.claudeEffort = trackedEffort(live);
+  if (live && live.agent === AGENT_CLAUDE) derived.claudeEffort = writtenEffort(live);
   // The last gauge, so a resumed session knows whether to compact before it
   // carries on (lib/auto-resume.js shouldCompactBefore).
   if (live && Number.isFinite(live._lastContextTokens)) derived._lastContextTokens = live._lastContextTokens;
@@ -3520,7 +3523,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     args.push('--model', printModel);
   }
   const printEffort = spawnEffortFor({ option: options.effort, persisted: persistedMode, resumed: identity.resumed });
-  if (printEffort) args.push('--effort', printEffort);
+  const effortTracking = prepareClaudeSpawnEffort(args, printEffort, printModel, { cwd });
   // Auto mode needs Opus 4.6+/Sonnet 4.6+/Fable-class models; Haiku-class
   // sessions fall back to `default` permission mode and prompt for far more.
   if (!bypassMode && printModel && /haiku/i.test(printModel)) {
@@ -3577,8 +3580,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     proc,
     roomId,
     coordinator: !!options.coordinator,
-    // Known from the first turn when the spawn passed --effort (lib/effort-tracker.js).
-    _effort: { level: printEffort || null, pending: null, awaitingConfirm: false },
+    _effort: effortTracking,
     workdir: cwd,
     // The MATRON.md files this spawn read (lib/matron-md.js), for the
     // start, resume and restart messages and /status.
@@ -4596,7 +4598,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     claudeArgs.push('--model', model);
   }
   const ivEffort = spawnEffortFor({ option: options.effort, persisted: persistedForRoom, resumed: identity.resumed });
-  if (ivEffort) claudeArgs.push('--effort', ivEffort);
+  const effortTracking = prepareClaudeSpawnEffort(claudeArgs, ivEffort, model, { cwd });
 
   // Child env (lib/spawn-env.js): same shape as the print spawn.
   // Shared by the session object below and MATRON_CONVO_ID in the child env.
@@ -4646,7 +4648,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     iv,
     roomId,
     coordinator: !!options.coordinator,
-    _effort: { level: ivEffort || null, pending: null, awaitingConfirm: false },
+    _effort: effortTracking,
     workdir: cwd,
     // The MATRON.md files this spawn read (lib/matron-md.js), for the
     // start, resume and restart messages and /status.
@@ -5946,7 +5948,10 @@ function handleClaudeEvent(session, event) {
   // This is the reliable source in iv-mode, where the system/init event (and
   // thus session.initData.model) never arrives.
   const capturedModel = modelFromEvent(event);
-  if (capturedModel) session.currentModel = capturedModel;
+  if (capturedModel) {
+    session.currentModel = capturedModel;
+    noteSpawnEffortModel(session, capturedModel);
+  }
 
   // Capture session ID from any event that carries it. Claude sessions
   // pre-assign their id at spawn (planSessionIdentity), so for them this is
@@ -16365,7 +16370,7 @@ function scheduleEffortFlowReturn(session, delayMs, attempt = 0) {
       return;
     }
     const sendReply = current.sendCallback || (() => {});
-    const applied = trackedEffort(current) === level;
+    const applied = writtenEffort(current) === level;
     const switched = applyModeSwitch(roomId, current, false, {
       sendReply,
       announcement: applied
@@ -16713,7 +16718,7 @@ function recreateSession(roomId, overrides, { sendReply }) {
     // The live Claude effort rides the swap as the replacement's --effort
     // (a committed /effort is not on disk until the next persist). Unknown
     // leaves it to the persisted level.
-    ...(existing.agent === AGENT_CLAUDE && trackedEffort(existing) ? { effort: trackedEffort(existing) } : {}),
+    ...(existing.agent === AGENT_CLAUDE && writtenEffort(existing) ? { effort: writtenEffort(existing) } : {}),
     ...overrides,
   });
   next.sendCallback = sendReply;
@@ -16755,10 +16760,8 @@ function recreateSession(roomId, overrides, { sendReply }) {
   next._journalActivityState = existing._journalActivityState;
   next._journalConvoEstablished = existing._journalConvoEstablished;
   settleHarnessTurnOnReplace(existing, next);
-  // Effort tracking is deliberately NOT copied across the swap: createSession
-  // seeded the replacement from the --effort it actually passed (the live
-  // level, above), and a pending write or an armed confirmation belongs to
-  // the old process.
+  // The replacement seeds its own effort tracker at spawn. Pending writes
+  // and armed confirmations belong to the old process.
   if (sessionId) {
     persistSession(roomId, sessionId, workdir, originRoomId, {
       agentSessions: existing._agentSessions,

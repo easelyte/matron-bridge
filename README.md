@@ -862,6 +862,8 @@ CLAUDE.md and AGENTS.md are read by every Claude Code or Codex run in a reposito
 9. Crashed sessions auto-restart up to 3 times
 10. Messages sent while an agent is busy are queued and sent when the turn completes
 
+For a Claude session started without `--effort`, `status.effort` reports the valid default from the user's `settings.json`, preferring the session model's `modelSettings` effort over the top-level `effortLevel`.
+
 ### Mid-turn steering (Claude, print mode)
 
 Two switches decide which messages steer:
