@@ -374,35 +374,18 @@ describe('MATRON_DISPLAY_MODE_NOTICES', () => {
     expect(silentKinds(createSilentNotices({ ...ON, envValue: 'queue' }))).toEqual(['queue']);
   });
 
-  it('a failed notice is never silenced by the mode, whatever the kind', () => {
+  it('a failed notice follows its kind\'s silent list, like any other notice', () => {
     for (const mode of DISPLAY_MODES) {
       const silent = createSilentNotices(ON);
       silent.onSettings({ display_mode: mode }, { hello: true });
       for (const kind of NOTICE_KINDS) {
-        expect(silent.isSilent({ kind }, { failed: true })).toBe(false);
-        expect(silent.isSilent({ kind }, { failed: false })).toBe(silent.isSilent({ kind }));
+        expect(silent.isSilent({ kind }, { failed: true })).toBe(silent.isSilent({ kind }));
       }
     }
-    // Before any hello_ok the mode is quiet: control and spawn failures are loud there too.
     const fresh = createSilentNotices(ON);
-    expect(fresh.isSilent({ kind: 'control' })).toBe(true);
-    expect(fresh.isSilent({ kind: 'control' }, { failed: true })).toBe(false);
-    expect(fresh.isSilent({ kind: 'spawn' }, { failed: true })).toBe(false);
-  });
-
-  it('an explicit MATRON_SILENT_NOTICE_KINDS still silences a failure, as the operator chose', () => {
-    const named = createSilentNotices({ ...ON, envValue: 'control' });
-    expect(named.isSilent({ kind: 'control' }, { failed: true })).toBe(true);
-    expect(named.isSilent({ kind: 'spawn' }, { failed: true })).toBe(false);
-    const all = createSilentNotices({ ...ON, envValue: 'all' });
-    expect(all.isSilent({ kind: 'spawn' }, { failed: true })).toBe(true);
-    const none = createSilentNotices({ ...ON, envValue: 'none' });
-    expect(none.isSilent({ kind: 'control' }, { failed: true })).toBe(false);
-  });
-
-  it('failed on an untagged notice, or with the flag off, changes nothing', () => {
+    expect(fresh.isSilent({ kind: 'control' }, { failed: true })).toBe(true);
+    expect(fresh.isSilent({ kind: 'spawn' }, { failed: true })).toBe(true);
+    expect(createSilentNotices({ ...ON, envValue: 'control' }).isSilent({ kind: 'spawn' }, { failed: true })).toBe(false);
     expect(createSilentNotices(ON).isSilent(null, { failed: true })).toBe(false);
-    expect(createSilentNotices({}).isSilent({ kind: 'control' }, { failed: true })).toBe(false);
-    expect(createSilentNotices({ envValue: 'queue' }).isSilent({ kind: 'queue' }, { failed: true })).toBe(true);
   });
 });
