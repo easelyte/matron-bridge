@@ -57,7 +57,7 @@ describe('wake route', () => {
     expect(res.status).toBe(503);
     expect(res.body.error).toEqual(expect.any(String));
     expect(deps.routeText).not.toHaveBeenCalled();
-    expect(deps.publishNotice).toHaveBeenCalledWith(expect.stringContaining('was not delivered'), null, { failed: true, resumeEvent: 'failed' });
+    expect(deps.publishNotice).toHaveBeenCalledWith(expect.stringContaining('was not delivered'), null);
   });
 
   it('coalesces a second wake within the window while the first is still pending', async () => {
@@ -112,7 +112,7 @@ describe('wake route', () => {
     const routeText = vi.fn().mockRejectedValueOnce(new Error('pipe closed')).mockResolvedValue(undefined);
     const { handle, deps } = setup({ session, routeText });
     expect(await handle()).toEqual({ status: 500, body: { error: 'wake delivery failed' } });
-    expect(deps.publishNotice).toHaveBeenLastCalledWith(expect.stringContaining('could not be delivered'), session, { failed: true });
+    expect(deps.publishNotice).toHaveBeenLastCalledWith(expect.stringContaining('could not be delivered'), session);
     expect(await handle()).toEqual({ status: 200, body: { ok: true, resumed: false } });
     expect(routeText).toHaveBeenCalledTimes(2);
   });
@@ -122,7 +122,7 @@ describe('wake route', () => {
     const { handle, deps } = setup({ session, routeText: vi.fn(async () => false) });
     const res = await handle();
     expect(res.status).toBe(503);
-    expect(deps.publishNotice).toHaveBeenLastCalledWith(expect.stringContaining('did not accept'), session, { failed: true });
+    expect(deps.publishNotice).toHaveBeenLastCalledWith(expect.stringContaining('did not accept'), session);
   });
 
   it('refuses arbitrary text or destination input', async () => {

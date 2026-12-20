@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 // Source-text assertions on index.js (the idiom of the other *-wiring tests:
 // index.js has no unit harness). Routine events get a payload.notice kind
-// at their emit sites.
+// at their emit sites; warnings stay untagged so the web app keeps them prominent.
 describe('extra notice kinds are set where the events already happen', () => {
   const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 
@@ -18,9 +18,13 @@ describe('extra notice kinds are set where the events already happen', () => {
     expect(body).toMatch(/return false;/);
   });
 
-  it('marks both crash-restart notices as failures', () => {
-    const sites = index.match(/const text = `\[Session crashed[^\n]*\n\s*restarted\.sendCallback\(text, noticeOptions\('error', text, \{ failed: true \}\)\);/g);
+  it('keeps both crash-restart notices untagged (print mode and interactive mode)', () => {
+    const sites = index.match(/if \(restarted\.sendCallback\) \{\s*\n\s*restarted\.sendCallback\(\s*`\[Session crashed[\s\S]*?\);/g);
     expect(sites).toHaveLength(2);
+    for (const site of sites) {
+      expect(site).not.toMatch(/sendKindNotice|noticeMeta/);
+    }
+    expect(index).not.toContain('crash_restart');
   });
 
   it('tags the slow-tool notice and falls back to the plain callback', () => {
@@ -40,18 +44,24 @@ describe('extra notice kinds are set where the events already happen', () => {
     expect(index).toContain("'🧭 This chat is no longer the Coordinator");
   });
 
-  it('marks the Codex active-writer error and other turn failures', () => {
+  it('tags the Codex active-writer error and leaves other turn errors untagged', () => {
+    const re = index.match(/(\/\\bthread \\S\+ already has an active writer\\b\/)\.test\(String\(error\)\)/);
+    expect(re).not.toBeNull();
+    const writer = new RegExp(re[1].slice(1, -1));
+    expect(writer.test('thread 0199-abcd already has an active writer')).toBe(true);
+    expect(writer.test('Codex turn interrupted.')).toBe(false);
+    expect(writer.test('the thread already has an active writer in the pool')).toBe(false);
     expect(index).toMatch(/active writer\\b\/\.test\(String\(error\)\) && sendKindNotice\(session, 'error', message, noticeMeta\('error', claudePublish\.text\(message\), \{ failed: true \}\)\)/);
-    expect(index).toMatch(/if \(!taggedWriterNotice && session\.sendCallback\) session\.sendCallback\(message, noticeOptions\('error', message, \{ failed: true \}\)\);/);
+    expect(index).toMatch(/if \(!taggedWriterNotice && session\.sendCallback\) session\.sendCallback\(message\);/);
   });
 
-  it('tags queue receipts, merged sends and delivery outcomes with their counts', () => {
-    const queued = index.match(/noticeMeta\('queue', ROOM_MESSAGE_QUEUED_NOTICE, \{ queueEvent: 'queued', queueCount: 1 \}\)/g);
-    expect(queued).toHaveLength(2);
-    expect(index).toMatch(/session\.sendCallback\(notice\.plain, noticeOptions\('queue', notice\.plain, \{ queueEvent: 'sending', queueCount: queued\.length \}\)\)/);
-    expect(index).toMatch(/noticeMeta\('queue', flushLine, \{ queueEvent: 'delivered', queueCount: sent \}\)/);
-    expect(index).toMatch(/journalPublishFailure\(journalConvoIdFor\(session\), flushLine, 'queue', \{ queueCount: sent \}\)/);
-    expect(index).toContain('journalPublishFailure(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages));');
+  it('keeps delivery failures untagged: dropped queued messages, a failed room flush, stranded room messages, a lost timer', () => {
+    // The web app collapses payload.notice rows, so these stay untagged to
+    // keep their full-width warning.
+    expect(index).toContain("journalPublishNotice(journalConvoIdFor(session), flushLine, flushed ? noticeMeta('queue', flushLine, { queueEvent: 'delivered', queueCount: sent }) : null);");
+    expect(index).toContain('journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages));');
+    expect(index).not.toContain('delivery_failed');
+    expect(index).not.toContain('crash_' + 'restart');
   });
 
   it('adds no turn-start marker: no turn_start key is published', () => {

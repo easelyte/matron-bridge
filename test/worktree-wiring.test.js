@@ -54,7 +54,7 @@ describe('worktree wiring in index.js', () => {
     const idle = block('function resumePersistedSession(', 'newSession.originRoomId');
     expect(idle).toContain('worktreeRemovedForResume(');
     expect(idle).not.toMatch(/resumeSessionId \? worktreeRemovedForResume/);
-    expect(idle).toContain("'resume', { resumeEvent: 'failed' }");
+    expect(idle).toContain('journalPublishNotice(');
     expect(block('function recreateSession(', 'killSession(existing')).toContain('worktreeRemovedFor(existing.workdir)');
     expect(block('function noteWorktreeGone(', '\n}')).toContain('worktreeRemovedFor(session.workdir)');
     // Both exit handlers (print and interactive) stop a respawn into a removed worktree.

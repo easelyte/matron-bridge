@@ -707,11 +707,11 @@ Bridge notices can include `payload.notice` with a `kind`, an `icon`, and a one-
 | Field | When present |
 |---|---|
 | `reminder_ids`, `reminder_event`, `reminder_repeats` | `reminder` notices identify the reminders and report `sending`, `cancelled`, or `failed`. `reminder_repeats: true` means the reminder recurs. |
-| `queue_event`, `queue_count` | `queue` notices report `queued`, `sending`, or `delivered` and give the number of messages as a positive safe integer. A failed delivery can carry the count and omit the event. |
-| `resume_event` | `resume` notices report `resuming`, `resumed`, or `failed`. |
-| `failed` | Any kind can report a failure with `failed: true`. Other notices omit this field. |
+| `queue_event`, `queue_count` | `queue` notices report `queued`, `sending`, or `delivered` and give the number of messages as a positive safe integer. |
+| `resume_event` | `resume` notices report `resuming` or `resumed` (`failed` is reserved). |
+| `failed` | A tagged notice that reports a failure (a crash burst, a failed reminder, a spawn or control failure, the Codex active-writer error) carries `failed: true`. Other notices omit it. |
 
-Wake announcements keep their previous notification behavior. The automatic carry-on notice still follows the `control` silencing rules.
+Failure lines that have no tag (a session that ended or crashed, a message or queued batch not delivered, a resume that failed) stay untagged, so every client keeps drawing them as full-width warnings. Wake announcements keep their previous notification behavior. The automatic carry-on notice still follows the `control` silencing rules.
 
 ## Agent-to-agent chat
 

@@ -89,7 +89,7 @@ describe('bridge wiring', () => {
     expect(wiring).toMatch(/inject: \(session, text\) => sendToSession\(session, /);
     expect(wiring).toContain('queue: queueSecretTurn');
     expect(index).toMatch(/function queueSecretTurn[\s\S]*?journalQueueMedia\(session, \{[\s\S]*?bridgeOrigin: true/);
-    expect(wiring).toContain('publishNotice: journalPublishFailure,');
+    expect(wiring).toContain('publishNotice: journalPublishNotice,');
   });
 
   it('lets the store see a submission turn still held on the queue or in a resume outbox', () => {

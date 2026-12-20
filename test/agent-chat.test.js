@@ -2748,7 +2748,7 @@ describe('mute wiring (source inspection)', () => {
   it('hands the chat handlers the mute seams', () => {
     const wiring = indexSrc.slice(indexSrc.indexOf('const agentChatHandlers = createAgentChatHandlers({'));
     const block = wiring.slice(0, wiring.indexOf('});'));
-    expect(block).toMatch(/publishSessionNotice: \(sessionKey, text, \{ failed = false \} = \{\}\) =>/);
+    expect(block).toMatch(/publishSessionNotice: \(sessionKey, text\) =>/);
     expect(block).toMatch(/publishMuteCard: publishRoomMuteCard/);
     expect(block).toMatch(/retireMuteCard: \(roomId, sessionKey\) => journalInputConsumer\.roomMuteCards\.retire\(roomId, sessionKey\)/);
   });
@@ -2838,7 +2838,6 @@ describe('review findings (mute + reuse seams)', () => {
     // The ⏳ those messages published is owed an outcome — silently dropping
     // them would leave it hanging forever.
     const notice = f.calls.find((c) => c.call === 'publishSessionNotice' && /4 queued/.test(c.text));
-    expect(f.publishSessionNotice).toHaveBeenCalledWith('!sess', expect.stringMatching(/4 queued/), { failed: true });
     expect(notice.sessionKey).toBe('!sess');
     expect(res.body.dropped).toBe(4);
   });
