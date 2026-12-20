@@ -28,9 +28,9 @@ describe('journal auto-resume notice wiring', () => {
     expect(indexSrc).toMatch(/journalPublishNotice\(noticeConvoId, noticeText, notice, options\)/);
   });
 
-  it('tags carry-on and failed resumes and preserves their silencing policy', () => {
+  it('tags the carry-on and preserves its silencing policy; failed resumes stay untagged', () => {
     expect(indexSrc).toMatch(/'resume', \{ resumeEvent: 'resumed', silenceKind: 'control' \}/);
-    expect(indexSrc).toMatch(/noticeOptions\('resume', text, \{ resumeEvent: 'failed', failed: true \}\)/);
+    expect(indexSrc).not.toMatch(/resumeEvent: 'failed'/);
     expect(indexSrc).toMatch(/function noticeOptions[\s\S]*?silenceKind: null/);
   });
 

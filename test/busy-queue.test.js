@@ -270,7 +270,7 @@ describe('index.js journal busy caller — notification seams wiring (source ins
     const src = readFileSync(new URL('../index.js', import.meta.url), 'utf-8');
     const start = src.indexOf('resolveQueueReleaseTap(answer.choice, session, {');
     expect(start).toBeGreaterThan(-1);
-    const end = src.indexOf('\n    });', start);
+    const end = src.indexOf('});', start);
     expect(end).toBeGreaterThan(start);
     const args = src.slice(start, end);
     expect(args).toMatch(/\bnotify\b/);
@@ -1606,7 +1606,7 @@ describe('index.js queued-send finalizer', () => {
         dispatchMergedFlush,
         emitRelease,
         journalConvoIdFor: () => 'convo-1',
-        journalPublishFailure: journalPublishNotice,
+        journalPublishNotice,
         journalInputConsumer: {
           queueRelease: { listLive, dropItem },
         },
@@ -1728,7 +1728,8 @@ describe('index.js queued-send finalizer', () => {
     expect(harness.journalPublishNotice).toHaveBeenCalledTimes(1);
     expect(harness.journalPublishNotice).toHaveBeenCalledWith('convo-1', count > 1
       ? "⚠️ Couldn't deliver 2 queued messages — the session ended before they were sent."
-      : "⚠️ Couldn't deliver your queued message — the session ended before it was sent.", 'queue', { queueCount: count });
+      : "⚠️ Couldn't deliver your queued message — the session ended before it was sent.");
+    expect(harness.journalPublishNotice.mock.calls[0][2]).toBeUndefined();
   });
 
   it('defers Codex release commitment until the interrupted turn has exited and dispatch succeeds', () => {
@@ -1889,7 +1890,7 @@ describe('index.js flushQueue drop path — undelivered notice wiring (source in
     const start = src.indexOf('[QUEUE] dropped queued message(s)');
     expect(start).toBeGreaterThan(-1);
     const window = src.slice(start, start + 1200);
-    expect(window).toMatch(/journalPublishFailure\(journalConvoIdFor\(session\)/);
+    expect(window).toMatch(/journalPublishNotice\(journalConvoIdFor\(session\)/);
     expect(window).toMatch(/queued message/); // undelivered wording mentions the queue
   });
 
@@ -1910,7 +1911,7 @@ describe('index.js flushQueue drop path — undelivered notice wiring (source in
     expect(gate).toBeGreaterThan(-1);
     expect(gate).toBeLessThan(drop);
     const window = src.slice(gate, drop + 1200);
-    expect(window).toMatch(/journalPublishFailure\(journalConvoIdFor\(session\)/);
+    expect(window).toMatch(/journalPublishNotice\(journalConvoIdFor\(session\)/);
   });
 });
 

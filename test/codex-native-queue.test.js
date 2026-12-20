@@ -17,7 +17,7 @@ function setup() {
   const context = vm.createContext({ plain: () => undefined, AGENT_CODEX: 'codex', claudeSteerEligible: () => false, hasQueuedCompact, markJournalOrigin, planQueueFlush, runQueuedCleanup, queueCauses, joinHeldTurn, tagCauses, mergeIntoTurn, console,
     sessions: new Map([['room', session]]), pendingMediaMirror: () => [], journalMirrorUserMedia: vi.fn(),
     commitDispatchedUserTurn: vi.fn(), journalPublishUserItem: vi.fn(), finalizeSentQueue: vi.fn(),
-    journalPublishNotice: vi.fn(), journalPublishFailure: vi.fn(), journalConvoIdFor: () => 'convo', dispatchDeferredCommand: vi.fn(), flushPendingSessionQueue: vi.fn(), maybeFlushRoomDelivery: vi.fn(),
+    journalPublishNotice: vi.fn(), journalConvoIdFor: () => 'convo', dispatchDeferredCommand: vi.fn(), flushPendingSessionQueue: vi.fn(), maybeFlushRoomDelivery: vi.fn(),
     sendToSession: vi.fn(() => true), recordUserAnswer: vi.fn(),
   });
   vm.runInContext(['restoreQueuedBatch', 'flushQueue', 'notifyUnconfirmedSteer', 'submitCodexAsyncAnswer', 'dispatchMergedFlush', 'journalRoutePromptReply'].map(sourceOf).join('\n'), context);

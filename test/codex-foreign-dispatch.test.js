@@ -77,7 +77,7 @@ function setup({ flag = true, gateLoaded = true, platform = 'linux' } = {}) {
     accountLock: { isLocked: () => false },
     inflightMarker: { touch: vi.fn(), noteTurnStart: vi.fn(), noteTurnEnd: vi.fn() },
     journalConvoIdFor: () => 'convo',
-    journalPublishFailure: vi.fn((c, t) => notices.push(t)),
+    journalPublishNotice: vi.fn((c, t) => notices.push(t)),
     contextFullToNative: () => null,
     applyPendingAgentHandoff: vi.fn((s, blocks) => ({ blocks: [{ type: 'text', text: `HANDOFF-OF-USER-CHAT\n${blocks[0].text}` }], pending: { toIndex: 3 } })),
     inflightTurnOrigin: (s) => ({ foreignPerson: s.foreignTurn?.person ?? null }),

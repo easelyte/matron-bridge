@@ -641,7 +641,7 @@ describe('index.js + ask-user.js spawn wiring (source inspection)', () => {
     // …and the fallback fires ONLY when session is absent (the `else`) AND
     // convoId is also absent (`!convoId`) — never a THIRD notice alongside
     // the convoId branch above.
-    expect(body).toMatch(/\} else if \(!convoId\) \{\s*\n\s*if \(failed\) journalPublishFailure\(JOURNAL_CONTROL_CONVO_ID, text, 'spawn'\);\s*else journalPublishNotice\(JOURNAL_CONTROL_CONVO_ID, text\);/);
+    expect(body).toMatch(/\} else if \(!convoId\) \{\s*\n\s*journalPublishNotice\(JOURNAL_CONTROL_CONVO_ID, text\);/);
   });
 
   it('wires the capacity thunks and spawn-room deps into createRpcRequestHandler', () => {
