@@ -11987,7 +11987,8 @@ function cancelTimerFromButton(session, timerId, sendReply) {
 function sendReminderCancelled(roomId, sendReply, cancelled, text) {
   const meta = noticeMeta('reminder', text, { reminderIds: cancelled.map((r) => r.id), reminderEvent: 'cancelled' });
   if (meta && roomId && sessions.get(roomId)) {
-    try { return sendToRoom(roomId, text, { notice: meta }); } catch { /* fall through */ }
+    // sendToRoom is async: a failure comes back as a rejection, never a throw.
+    return sendToRoom(roomId, text, { notice: meta }).catch(() => sendReply(text));
   }
   return sendReply(text);
 }

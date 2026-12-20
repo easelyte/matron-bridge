@@ -26,7 +26,7 @@ describe('reminders wiring', () => {
     expect(index).toMatch(/sendReminderCancelled\(session\?\.roomId, sendReply,\s*cancelled,/);
     const helper = index.slice(index.indexOf('function sendReminderCancelled'), index.indexOf('function sendReminderCancelled') + 600);
     expect(helper).toContain("noticeMeta('reminder', text, { reminderIds: cancelled.map((r) => r.id), reminderEvent: 'cancelled' })");
-    expect(helper).toContain('sendToRoom(roomId, text, { notice: meta })');
+    expect(helper).toContain('return sendToRoom(roomId, text, { notice: meta }).catch(() => sendReply(text));');
     expect(helper).toContain('return sendReply(text);');
   });
 
