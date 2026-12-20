@@ -21,7 +21,7 @@ describe('reminders wiring', () => {
     // Redacted before the summary is cut, marked repeating when it is, and a
     // failure the display mode never silences.
     expect(fire).toMatch(/const failedLine = claudePublish\.text\(/);
-    expect(fire).toMatch(/journalPublishNotice\(record\.convoId, failedLine,\s*noticeMeta\('reminder', failedLine, \{ reminderIds: \[record\.id\], reminderEvent: 'failed', reminderRepeats: !!record\.repeat \}\),\s*\{ failed: true \}\)/);
+    expect(fire).toMatch(/journalPublishNotice\(record\.convoId, failedLine,\s*noticeMeta\('reminder', failedLine, \{ reminderIds: \[record\.id\], reminderEvent: 'failed', reminderRepeats: !!record\.repeat, failed: true \}\),\s*\{ failed: true \}\)/);
     // Both delivery paths say sending (posted before routing), from redacted lines.
     expect(fire.match(/reminderIds: \[record\.id\], reminderEvent: 'sending', reminderRepeats: !!record\.repeat/g)).toHaveLength(2);
     expect(fire).toMatch(/const reminderLine = claudePublish\.text\(/);

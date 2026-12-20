@@ -2170,7 +2170,7 @@ const subagentRunningStore = createSubagentRunningStore({ log: console });
 // convo id — NOT the room key, which is bridge-internal).
 function journalStartSessionForRpc({ workdir, mcpExtras, model = null, agent = null, effort = null }) {
   const sessionRoomId = newSessionConvoId();
-  const sessionSendReply = (reply) => sendToRoom(sessionRoomId, reply);
+  const sessionSendReply = (reply, options) => sendToRoom(sessionRoomId, reply, options);
   const sessionSendButtons = (prompt, buttons, mode, payload) =>
     sendButtonMessage(sessionRoomId, prompt, buttons, mode, payload);
   // `agent` is the New Chat switch's pick (validated by the RPC handler);
@@ -3156,7 +3156,7 @@ function reportPromptAnswerDeliveryFailure(session, error) {
   const detail = error?.message || String(error || 'unknown error');
   const message = `Could not deliver the prompt answer to Claude: ${detail}`;
   debug(message);
-  if (session.sendCallback) session.sendCallback(message);
+  if (session.sendCallback) session.sendCallback(message, noticeOptions('error', message, { failed: true }));
 }
 
 // Mirror a media upload the user just sent into the journal, once it has been
@@ -3281,7 +3281,8 @@ function noteWorktreeGone(session) {
   const gone = worktreeRemovedFor(session.workdir);
   if (!gone) return;
   session._resumeFailed = true;
-  Promise.resolve(sendToRoom(session.roomId, worktreeRemovedMessage(gone))).catch(() => {});
+  const text = worktreeRemovedMessage(gone);
+  Promise.resolve(sendToRoom(session.roomId, text, noticeOptions('resume', text, { resumeEvent: 'failed', failed: true }))).catch(() => {});
 }
 
 // Crash restarts (lib/crash-recovery.js): the process died on its own and was
@@ -3314,7 +3315,7 @@ function onCrashRestart(session, restarted, exitCode, signal = null) {
       const noticeConvoId = coordinatorLookup.snapshot().convoId || convoId;
       const text = burstNoticeText({ count: result.count, exits: result.events.map(e => describeExit(e)) });
       journalPublishNotice(noticeConvoId, text, noticeMeta('alert', text, {
-        icon: '⚠️', summary: `${result.count} sessions crashed within ${CRASH_BURST_WINDOW_MS / 1000}s`,
+        icon: '⚠️', summary: `${result.count} sessions crashed within ${CRASH_BURST_WINDOW_MS / 1000}s`, failed: true,
       }));
     }
     if (wasBusy) {
@@ -3864,16 +3865,16 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
         settleHarnessTurnOnReplace(session, restarted);
         onCrashRestart(session, restarted, exitCode, proc.signalCode);
         if (restarted.sendCallback) {
-          restarted.sendCallback(
-            `[Session crashed (exit ${exitCode}), restarted automatically — attempt ${restarted.restartCount}/3]`
-          );
+          const text = `[Session crashed (exit ${exitCode}), restarted automatically — attempt ${restarted.restartCount}/3]`;
+          restarted.sendCallback(text, noticeOptions('error', text, { failed: true }));
         }
       } else {
         // Notice BEFORE teardown: sendToRoom's journal mirror looks the
         // session up in the map, so a notice sent after sessions.delete()
         // is silently dropped (same fix as the iv-mode close handler).
         if (session.sendCallback) {
-          session.sendCallback(`[Session ended (exit ${exitCode})]`);
+          const text = `[Session ended (exit ${exitCode})]`;
+          session.sendCallback(text, exitCode === 0 ? undefined : noticeOptions('error', text, { failed: true }));
         }
         sessions.delete(roomId);
         journalSessionState(session, 'done');
@@ -4059,7 +4060,11 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   if (CODEX_APP_SERVER) wireCodexAppSession(session, {
     publisher: journalPublisher, convoIdFor: journalConvoIdFor, runningStore: subagentRunningStore,
     stream: journalStream, activity: journalActivity, status: journalStatus,
-    notice: (s, message) => journalPublishNotice(journalConvoIdFor(s), message),
+    notice: (s, message, { failed = false } = {}) => {
+      const convoId = journalConvoIdFor(s);
+      if (failed) journalPublishFailure(convoId, message);
+      else journalPublishNotice(convoId, message);
+    },
     publishPrompt: (s, payload) => s.sendButtonMessage?.(payload.question, payload.options, payload.mode, payload) ?? false,
     submitAsyncAnswer: submitCodexAsyncAnswer,
     onLoginComplete: s => {
@@ -4142,7 +4147,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
       session._codexGuestRefusal = null;
       const turn = session.foreignTurn;
       const text = foreignGateNotice(turn?.person || 'another person', reason);
-      journalPublishNotice(journalConvoIdFor(session), turn?.roomId ? text : text.replace('The message is safe in the room.', 'The comment is safe on the item.'));
+      journalPublishFailure(journalConvoIdFor(session), turn?.roomId ? text : text.replace('The message is safe in the room.', 'The comment is safe on the item.'));
       finishCodexTurn(session);
       return;
     }
@@ -4356,7 +4361,7 @@ function flushPendingSessionQueue(session) {
     summary: formatQueueSummary(queued),
   });
   if (session.sendCallback) {
-    session.sendCallback(notice.plain);
+    session.sendCallback(notice.plain, noticeOptions('queue', notice.plain, { queueEvent: 'sending', queueCount: queued.length }));
   }
   const sent = flushQueue(session, queued, releaseSnapshot);
   // Only the flushed batch's notifications retire; the deferred entries keep
@@ -4465,8 +4470,8 @@ function finishCodexTurn(session, {
     const message = `⚠️ ${error}`;
     // Codex's "thread <id> already has an active writer" is a concurrency
     // refusal rather than a failed turn: tag it so a client shows a notice row.
-    const taggedWriterNotice = /\bthread \S+ already has an active writer\b/.test(String(error)) && sendKindNotice(session, 'error', message);
-    if (!taggedWriterNotice && session.sendCallback) session.sendCallback(message);
+    const taggedWriterNotice = /\bthread \S+ already has an active writer\b/.test(String(error)) && sendKindNotice(session, 'error', message, noticeMeta('error', claudePublish.text(message), { failed: true }));
+    if (!taggedWriterNotice && session.sendCallback) session.sendCallback(message, noticeOptions('error', message, { failed: true }));
   }
 
   if (!preserveQueue && !session._codexSteerPending && !session._codexUncertainSteer) {
@@ -4906,7 +4911,8 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
         enterResumeHold(restarted);
         onCrashRestart(session, restarted, exitCode);
         if (restarted.sendCallback) {
-          restarted.sendCallback(`[Session crashed (exit ${exitCode}), restarted automatically — attempt ${restarted.restartCount}/3]`);
+          const text = `[Session crashed (exit ${exitCode}), restarted automatically — attempt ${restarted.restartCount}/3]`;
+          restarted.sendCallback(text, noticeOptions('error', text, { failed: true }));
         }
       } else {
         // Notices FIRST, teardown second: sendToRoom's journal mirror looks
@@ -4927,7 +4933,8 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
           }
           if (session.sendCallback) session.sendCallback('👋 Logged out. Send /login when you\'re ready to sign back in.');
         } else if (session.sendCallback) {
-          session.sendCallback(`[Session ended (exit ${exitCode})]`);
+          const text = `[Session ended (exit ${exitCode})]`;
+          session.sendCallback(text, exitCode === 0 ? undefined : noticeOptions('error', text, { failed: true }));
         }
         sessions.delete(roomId);
         journalSessionState(session, 'done');
@@ -6435,7 +6442,8 @@ function handleClaudeEvent(session, event) {
           }
           savePersistedSessions(data);
           if (session.sendCallback) {
-            session.sendCallback('Previous native session not found (expired or deleted). The next message will start this agent fresh; /switch can still return to the other agent.');
+            const text = 'Previous native session not found (expired or deleted). The next message will start this agent fresh; /switch can still return to the other agent.';
+            session.sendCallback(text, noticeOptions('resume', text, { resumeEvent: 'failed', failed: true }));
           }
           // Reset busy/typing so the session isn't stuck if claude exits 0
           // without our normal result-handling path running. (The inflight
@@ -7013,7 +7021,7 @@ function reportSessionSendFailure(session, message, { restoreJournalState = fals
   // Callers use false to decide whether dispatch-dependent work (history,
   // media mirroring, naming) may run. Surface the specific failure here
   // because the journal-only input path has no transport-level fallback.
-  if (session.sendCallback) session.sendCallback(message);
+  if (session.sendCallback) session.sendCallback(message, noticeOptions('error', message, { failed: true }));
   return false;
 }
 
@@ -7440,7 +7448,7 @@ function releaseSteersToCli(session) {
 function requeueCancelledSteer(session, entry) {
   const target = sessions.get(session.roomId) || session;
   if (!target.alive) {
-    journalPublishNotice(journalConvoIdFor(session), `⚠️ Claude cancelled a message before reading it and it could not be queued again: "${(entry.historyText || '').slice(0, 80)}"`);
+    journalPublishFailure(journalConvoIdFor(session), `⚠️ Claude cancelled a message before reading it and it could not be queued again: "${(entry.historyText || '').slice(0, 80)}"`);
     return;
   }
   requeueSteeredMessages(target, [entry]);
@@ -7451,9 +7459,9 @@ function requeueCancelledSteer(session, entry) {
 function notifyUndeliveredQueue(session, entries) {
   if (!entries?.length) return;
   const count = entries.reduce((total, entry) => total + (entry.queuedEntries?.length || 1), 0);
-  journalPublishNotice(journalConvoIdFor(session), plain('queueUndelivered', { count }) ?? (count > 1
+  journalPublishFailure(journalConvoIdFor(session), plain('queueUndelivered', { count }) ?? (count > 1
     ? `⚠️ Couldn't deliver ${count} queued messages — the session ended before they were sent.`
-    : "⚠️ Couldn't deliver your queued message — the session ended before it was sent."));
+    : "⚠️ Couldn't deliver your queued message — the session ended before it was sent."), 'queue', { queueCount: count });
 }
 
 // killSession and close can both run for the same final exit. Count all input
@@ -8003,6 +8011,7 @@ function steerQueuedIntoOpenTurn(session) {
   const ctx = journalSessionCommandCtx(session);
   handleBusyQueueMagicWord(session, 'send', {
     sendReply: ctx.sendReply,
+    sendQueueNotice: ctx.sendQueueNotice,
     formatQueueSummary,
     flushQueue,
     stripQueueNotificationLinks: clearQueueNotifications,
@@ -8127,9 +8136,9 @@ function restoreAutoSteerCard(session, entry, placeholder, card = null) {
 function notifyUnconfirmedSteer(session, steerPending, count) {
   if (!steerPending || steerPending.reported || !count) return;
   steerPending.reported = true;
-  journalPublishNotice(journalConvoIdFor(session), count > 1
+  journalPublishFailure(journalConvoIdFor(session), count > 1
     ? `⚠️ ${count} messages sent into the running turn may not have been delivered: the session ended before Codex confirmed them.`
-    : '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.');
+    : '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.', 'queue', { queueCount: count });
 }
 
 function flushQueue(session, queued, releaseSnapshot = null) {
@@ -8217,7 +8226,7 @@ function flushQueue(session, queued, releaseSnapshot = null) {
       restore();
       const published = onRestored?.();
       session._codexUncertainSteer = session.codex.steerUncertain === true;
-      journalPublishNotice(snapshot.convoId, session._codexUncertainSteer
+      journalPublishFailure(snapshot.convoId, session._codexUncertainSteer
         ? 'Codex did not confirm delivery. Your messages are retained, but will not resend automatically. Check the response before choosing Send or Cancel.'
         : session.busy
           ? 'Codex could not steer this turn. Your messages are still queued for its end.'
@@ -8236,7 +8245,7 @@ function flushQueue(session, queued, releaseSnapshot = null) {
       restore();
       onRestored?.();
       session._codexUncertainSteer = true;
-      journalPublishNotice(snapshot.convoId, plain('codexDeliveryUncertain') ?? 'Could not confirm Codex delivery. Messages retained; check before resending.');
+      journalPublishFailure(snapshot.convoId, plain('codexDeliveryUncertain') ?? 'Could not confirm Codex delivery. Messages retained; check before resending.');
     });
     return 'deferred';
   }
@@ -8293,9 +8302,9 @@ function flushQueue(session, queued, releaseSnapshot = null) {
       // journalPublishNotice already no-ops on a falsy convo id and fails
       // open like every journal call.
       const count = Array.isArray(queued) ? queued.length : 0;
-      journalPublishNotice(journalConvoIdFor(session), plain('queueUndelivered', { count }) ?? (count > 1
+      journalPublishFailure(journalConvoIdFor(session), plain('queueUndelivered', { count }) ?? (count > 1
         ? `⚠️ Couldn't deliver ${count} queued messages — the session ended before they were sent.`
-        : "⚠️ Couldn't deliver your queued message — the session ended before it was sent."));
+        : "⚠️ Couldn't deliver your queued message — the session ended before it was sent."), 'queue', { queueCount: count });
       return false;
     }
     restore();
@@ -8395,14 +8404,14 @@ function deduplicateFilename(dir, filename) {
 // otherwise): set around its synchronous sendCallback loop.
 let flushingReplyCauses = null;
 
-async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = null, failed = false } = {}) {
+async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = null, failed = notice?.failed, silenceKind = notice?.kind } = {}) {
   // Journal mirror: every session reply and bridge notice that flows through
   // here is fine to mirror as-is (v1 doesn't distinguish the two). Rooms with
   // no active session (control-room chatter) are silently skipped.
   if (!skipJournalMirror) {
     const journalSession = sessions.get(roomId);
     if (journalSession) {
-      const payload = { body: text, from: 'assistant', ...journalSession._journalMessageModel, ...(notice ? { notice } : {}), ...(noticeSilent(notice, { failed }) ? { silent: true } : {}) };
+      const payload = { body: text, from: 'assistant', ...journalSession._journalMessageModel, ...(notice ? { notice } : {}), ...(noticeSilent(silenceKind, { failed }) ? { silent: true } : {}) };
       // An agent reply names what started its turn, so a client can show the
       // replies to the user's own messages apart from the rest. Only a reply
       // flushResponse is sending carries them (bridge lines that come through
@@ -9005,7 +9014,7 @@ async function handleCommand(roomId, text, sendReply) {
       // Mint a fresh conversation id for this session
       const sessionRoomId = newSessionConvoId();
 
-      const sessionSendReply = (reply) => sendToRoom(sessionRoomId, reply);
+      const sessionSendReply = (reply, options) => sendToRoom(sessionRoomId, reply, options);
       const sessionSendButtons = (prompt, buttons, mode, payload) =>
         sendButtonMessage(sessionRoomId, prompt, buttons, mode, payload);
 
@@ -9411,7 +9420,7 @@ async function handleCommand(roomId, text, sendReply) {
           : `Resumed ${shortId}`,
         titleMarkerFor({ _journalTitleHint: resumedHint }));
 
-      const sessionSendReply = (reply) => sendToRoom(sessionRoomId, reply);
+      const sessionSendReply = (reply, options) => sendToRoom(sessionRoomId, reply, options);
       const sessionSendButtons = (prompt, buttons, mode, payload) =>
         sendButtonMessage(sessionRoomId, prompt, buttons, mode, payload);
 
@@ -9571,7 +9580,7 @@ async function handleCommand(roomId, text, sendReply) {
       // Mint a fresh conversation id for this session
       const sessionRoomId = newSessionConvoId();
 
-      const sessionSendReply = (reply) => sendToRoom(sessionRoomId, reply);
+      const sessionSendReply = (reply, options) => sendToRoom(sessionRoomId, reply, options);
       const sessionSendButtons = (prompt, buttons, mode, payload) =>
         sendButtonMessage(sessionRoomId, prompt, buttons, mode, payload);
 
@@ -10384,30 +10393,45 @@ async function handleCommand(roomId, text, sendReply) {
 // session at all). Fails open like every other journal call.
 // `notice` ({kind, icon, summary}, lib/system-notice.js) marks a notice the
 // apps may show as one compact row that expands to `body`.
-// `failed` marks a notice that reports a failure: the display mode never
-// silences it (an explicit MATRON_SILENT_NOTICE_KINDS still can).
+// silenceKind preserves the original notification policy when a tag changes.
+// Use null for a line that previously had no tag.
 // `silent` marks a line that is only a record (see timerCardPayload): the
 // journal and the apps show it and tell nobody.
-function journalPublishNotice(convoId, body, notice = null, { silent = false, failed = false } = {}) {
+function journalPublishNotice(convoId, body, notice = null, { silent = false, failed = notice?.failed, silenceKind = notice?.kind } = {}) {
   body = claudePublish.text(body);
   // An empty body is no notice (a retried resume note's later attempts ask for none).
   if (!JOURNAL_ENABLED || !convoId || !body) return;
   try {
     // The tag's fields are redacted like the body (they are cut from it).
     if (notice) notice = claudePublish.fields(notice);
-    journalPublisher.publishText(convoId, { body, from: 'assistant', ...(notice ? { notice } : {}), ...(silent || noticeSilent(notice, { failed }) ? { silent: true } : {}) });
+    journalPublisher.publishText(convoId, { body, from: 'assistant', ...(notice ? { notice } : {}), ...(silent || noticeSilent(silenceKind, { failed }) ? { silent: true } : {}) });
   } catch (e) {
     try { console.warn(`[journal-input] notice publish failed: ${e.message}`); } catch { /* logging must never throw */ }
   }
+}
+
+// Keep the notification policy for a line that was published without a tag.
+function noticeOptions(kind, text, options) {
+  return { notice: noticeMeta(kind, claudePublish.text(text), options), failed: options.failed, silenceKind: null };
+}
+
+// A "sending the queued batch" line, tagged with how many messages it sends.
+function journalPublishQueueSending(convoId, text, queueCount) {
+  const { notice, ...publishOptions } = noticeOptions('queue', text, { queueEvent: 'sending', queueCount });
+  journalPublishNotice(convoId, text, notice, publishOptions);
+}
+
+function journalPublishFailure(convoId, text, kind = 'error', options = {}) {
+  const { notice, ...publishOptions } = noticeOptions(kind, text, { ...options, failed: true });
+  journalPublishNotice(convoId, text, notice, publishOptions);
 }
 
 // Whether a tagged bridge notice goes out silent (MATRON_SILENT_NOTICE_KINDS,
 // or the display mode when MATRON_DISPLAY_MODE_NOTICES is on). The one place
 // that decides it: journalPublishNotice and sendToRoom, the two paths a tagged
 // notice is published through, both ask here.
-// `failed`: the notice reports a failure, which the display mode keeps loud.
-function noticeSilent(notice, { failed = false } = {}) {
-  return silentNotices.isSilent(notice, { failed });
+function noticeSilent(kind, { failed = false } = {}) {
+  return silentNotices.isSilent({ kind }, { failed });
 }
 
 // Publish a picker card into a convo that has NO live session — the restart
@@ -10457,7 +10481,8 @@ function formatInterruptedAgo(ageMs) {
 // which publishes them into the session's journal convo.
 function journalSessionCommandCtx(session) {
   return {
-    sendReply: (reply) => sendToRoom(session.roomId, reply),
+    sendReply: (reply, options) => sendToRoom(session.roomId, reply, options),
+    sendQueueNotice: (text, queueCount) => sendToRoom(session.roomId, text, noticeOptions('queue', text, { queueEvent: 'sending', queueCount })),
   };
 }
 
@@ -10689,6 +10714,7 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     const ctx = journalSessionCommandCtx(session);
     const handledMagicWord = !bridgeOrigin && await dispatchBusyQueueMagicWord(trimmed, session, {
       sendReply: ctx.sendReply,
+      sendQueueNotice: ctx.sendQueueNotice,
       formatQueueSummary,
       flushQueue,
       stripQueueNotificationLinks: clearQueueNotifications,
@@ -10895,7 +10921,7 @@ function journalOnText(session, body, { seq, convoId }) {
   const causes = seq != null && convoId ? [userMessageCause(convoId, seq)] : null;
   journalRouteTextToSession(session, body, { causes }).catch((e) => {
     console.warn(`[journal-input] routing text to session failed: ${e.message}`);
-    journalPublishNotice(journalConvoIdFor(session), plain('messageNotSent', { error: e.message }) ?? `⚠️ Could not deliver your message: ${e.message}`);
+    journalPublishFailure(journalConvoIdFor(session), plain('messageNotSent', { error: e.message }) ?? `⚠️ Could not deliver your message: ${e.message}`);
   });
 }
 
@@ -11463,7 +11489,7 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId }) {
       // the turn-end "📬 Sending …" flush — and a compact split says the
       // other cards are still waiting rather than leaving them silently
       // un-actioned.
-      notify: (message) => journalPublishNotice(convoId, message),
+      notify: (message, queueCount) => journalPublishQueueSending(convoId, message, queueCount),
       formatQueueSummary,
       // Edit on a queued card (lib/queue-edit-hold.js): the saved text
       // arrives as the reply's own text.
@@ -11550,7 +11576,7 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId }) {
     label = journalRoutePromptReply(session, answer, { causes });
   } catch (e) {
     console.warn(`[journal-input] routing prompt_reply failed: ${e.message}`);
-    journalPublishNotice(journalConvoIdFor(session), plain('answerNotSent', { error: e.message }) ?? `⚠️ Could not deliver your answer: ${e.message}`);
+    journalPublishFailure(journalConvoIdFor(session), plain('answerNotSent', { error: e.message }) ?? `⚠️ Could not deliver your answer: ${e.message}`);
     return;
   }
   if (label == null) {
@@ -11628,7 +11654,10 @@ function resumeSleepingSession(roomId, prev, noticeConvoId, noticeText) {
   if (existing && existing.alive) return null;
   if (existing) sessions.delete(roomId);
   console.log(`[journal-input] auto-resuming reaped session in ${roomId}`);
-  if (noticeConvoId) journalPublishNotice(noticeConvoId, noticeText);
+  if (noticeConvoId) {
+    const { notice, ...options } = noticeOptions('resume', noticeText, { resumeEvent: 'resuming' });
+    journalPublishNotice(noticeConvoId, noticeText, notice, options);
+  }
   return resumePersistedSession(roomId, prev, { skipJournalMirror: !!noticeConvoId });
 }
 
@@ -11704,13 +11733,13 @@ async function carryOnConvo(convoId, session, _sendReply, text = 'carry on', res
       // signature only because handlePickerValue (lib/picker-dispatch.js)
       // positionally calls carryOnConvo(convoId, session, sendReply) and
       // test/picker-dispatch.test.js pins that three-argument contract.
-      journalPublishNotice(convoId, plain('convoGone') ?? '⚠️ That conversation can no longer be found or resumed.');
+      journalPublishFailure(convoId, plain('convoGone') ?? '⚠️ That conversation can no longer be found or resumed.', 'resume', { resumeEvent: 'failed' });
       return;
     }
     await journalRouteTextToSession(target, text, { bridgeOrigin: true, causes, keepRestartBudget });
   } catch (e) {
     console.warn(`[inflight] carry-on delivery failed for convo=${convoId}: ${e.message}`);
-    journalPublishNotice(convoId, plain('carryOnFailed', { error: e.message }) ?? `⚠️ Could not carry on: ${e.message}`);
+    journalPublishFailure(convoId, plain('carryOnFailed', { error: e.message }) ?? `⚠️ Could not carry on: ${e.message}`);
   }
 }
 
@@ -11744,7 +11773,7 @@ async function fireTimer(record) {
     // split a secret the redactor would have caught whole.
     const failedLine = claudePublish.text(`⏰ Timer #${record.id} fired, but this conversation's session can't be found or resumed — "${record.text}" was not delivered.`);
     journalPublishNotice(record.convoId, failedLine,
-      noticeMeta('reminder', failedLine, { reminderIds: [record.id], reminderEvent: 'failed', reminderRepeats: !!record.repeat }),
+      noticeMeta('reminder', failedLine, { reminderIds: [record.id], reminderEvent: 'failed', reminderRepeats: !!record.repeat, failed: true }),
       { failed: true });
     return;
   }
@@ -12219,7 +12248,7 @@ async function fireAutoResume(roomId, convoId, slot) {
     ? '🕒 Model switched — carrying on.'
     : slot.source === 'coordinator'
       ? '🕒 The usage limit has reset — sending the Coordinator\'s carry-on now.'
-      : '🕒 The usage limit has reset — carrying on automatically.', 'control');
+      : '🕒 The usage limit has reset — carrying on automatically.', 'resume', { resumeEvent: 'resumed', silenceKind: 'control' });
   try {
     if (shouldCompactBefore(session._lastContextTokens, contextWindowForSession(session))) {
       await journalRouteTextToSession(session, '/compact', { bridgeOrigin: true });
@@ -12532,17 +12561,16 @@ function boxLabelForControl() {
   try { return journalPublisher.identity?.()?.name || SERVER_LABEL || os.hostname(); } catch { return SERVER_LABEL || 'this box'; }
 }
 
-// `failed`: the notice reports a failure, so the display mode keeps it loud.
-function postControlNotice(session, text, kind = null, { failed = false } = {}) {
+function postControlNotice(session, text, kind = null, { failed = false, resumeEvent = null, silenceKind = kind } = {}) {
   // A tagged notice takes sendCallback's own path (sendToRoom), with the tag.
-  const meta = kind ? noticeMeta(kind, text) : null;
+  const meta = kind ? noticeMeta(kind, claudePublish.text(text), { failed, resumeEvent }) : null;
   if (meta && session?.roomId && typeof session.sendCallback === 'function' && sessions.get(session.roomId) === session) {
-    try { sendToRoom(session.roomId, text, { notice: meta, failed }); return; } catch { /* fall through */ }
+    try { sendToRoom(session.roomId, text, { notice: meta, failed, silenceKind }); return; } catch { /* fall through */ }
   }
   if (session && typeof session.sendCallback === 'function') {
-    try { session.sendCallback(text); return; } catch { /* fall through */ }
+    try { session.sendCallback(text, { notice: meta, failed, silenceKind: null }); return; } catch { /* fall through */ }
   }
-  journalPublishNotice(journalConvoIdFor(session), text, meta, { failed });
+  journalPublishNotice(journalConvoIdFor(session), text, meta, { failed, silenceKind });
 }
 
 function persistControlState(session) {
@@ -12819,8 +12847,11 @@ function flushRoomInbox(session) {
   // own 📨 at the next turn end).
   const sent = queued - roomDelivery.pendingCount(session.roomId);
   const flushLine = flushed ? formatRoomDeliveredNotice(sent) : formatRoomDeliveryFailedNotice(sent);
-  // A failed delivery stays a full-width warning.
-  journalPublishNotice(journalConvoIdFor(session), flushLine, flushed ? noticeMeta('queue', flushLine) : null);
+  if (flushed) {
+    journalPublishNotice(journalConvoIdFor(session), flushLine, noticeMeta('queue', flushLine, { queueEvent: 'delivered', queueCount: sent }));
+  } else {
+    journalPublishFailure(journalConvoIdFor(session), flushLine, 'queue', { queueCount: sent });
+  }
 }
 
 // Hybrid idle/busy delivery of room messages into local sessions
@@ -12867,7 +12898,8 @@ const foreignSessions = createForeignSessions({
   items: itemsClient,
   journalConvoIdFor,
   sendText: (session, text) => sendTextToSession(session, text, { skipJournalMirror: true, foreign: true }),
-  publishNotice: (convoId, text) => journalPublishNotice(convoId, text),
+  publishNotice: journalPublishNotice,
+  publishFailure: journalPublishFailure,
   isOccupied: sessionOccupiedForForeignTurn,
   flag: { set: setForeignFlags, clear: clearForeignFlags },
   // A turn another person started needs the PreToolUse gate. Where Claude
@@ -12973,7 +13005,7 @@ function injectForeignRoomTurn(session, text, foreign) {
   // the inbox when the managed settings changed is not delivered either.
   const gateReason = foreignGateBlocked(session);
   if (gateReason) {
-    journalPublishNotice(journalConvoIdFor(session), foreignGateNotice(foreign.person, gateReason));
+    journalPublishFailure(journalConvoIdFor(session), foreignGateNotice(foreign.person, gateReason));
     return false;
   }
   const turn = foreignSessions.turnFor(foreign.roomId, foreign.person, foreignSessions.cachedContext(foreign.roomId), { verified: foreign.verified === true });
@@ -12984,12 +13016,12 @@ function injectForeignRoomTurn(session, text, foreign) {
 // deliverItemTurn). Codex has no gate, so it never takes the turn.
 function deliverForeignItemTurn(session, payload, person) {
   if (session?.codex && !CODEX_FOREIGN_TURNS) {
-    journalPublishNotice(journalConvoIdFor(session), plain('foreignNotDeliveredTracker', { person }) ?? `⚠️ Not delivered: a Codex session cannot take a turn started by another person (${person}, on a tracker item). Switch this session to Claude to answer them.`);
+    journalPublishFailure(journalConvoIdFor(session), plain('foreignNotDeliveredTracker', { person }) ?? `⚠️ Not delivered: a Codex session cannot take a turn started by another person (${person}, on a tracker item). Switch this session to Claude to answer them.`);
     return;
   }
   const gateReason = foreignGateBlocked(session);
   if (gateReason) {
-    journalPublishNotice(journalConvoIdFor(session), foreignGateNotice(`${person}, on a tracker item`, gateReason).replace('The message is safe in the room.', 'The comment is safe on the item.'));
+    journalPublishFailure(journalConvoIdFor(session), foreignGateNotice(`${person}, on a tracker item`, gateReason).replace('The message is safe in the room.', 'The comment is safe on the item.'));
     return;
   }
   // Only ever called with the journal's own `person:` stamp on the marker
@@ -13191,7 +13223,7 @@ function deliverRoomFrameTo(room, frame) {
       const convoId = live ? journalConvoIdFor(session) : sleepingConvoIdFor(room.sessionRoomId);
       if (convoId) {
         journalPublishNotice(convoId, formatRoomMessageNotice({ from: echoFrom, body, roomTitle, roomId: frame.convo_id }), roomNoticeMeta({ from: echoFrom, body }));
-        journalPublishNotice(convoId, ROOM_MUTED_NOT_DELIVERED_NOTICE);
+        journalPublishFailure(convoId, ROOM_MUTED_NOT_DELIVERED_NOTICE);
       }
     }
     return;
@@ -13229,12 +13261,12 @@ function deliverRoomFrameTo(room, frame) {
     // A Codex session has no PreToolUse gate, so it never takes a turn from
     // another person. The message stays in the room; the user is told.
     if (session.codex && !CODEX_FOREIGN_TURNS) {
-      journalPublishNotice(journalConvoIdFor(session), plain('foreignNotDeliveredPerson', { person }) ?? `⚠️ Not delivered: a Codex session cannot take a turn started by another person (${person}). Switch this session to Claude to talk with them.`);
+      journalPublishFailure(journalConvoIdFor(session), plain('foreignNotDeliveredPerson', { person }) ?? `⚠️ Not delivered: a Codex session cannot take a turn started by another person (${person}). Switch this session to Claude to talk with them.`);
       return;
     }
     const gateReason = foreignGateBlocked(session);
     if (gateReason) {
-      journalPublishNotice(journalConvoIdFor(session), foreignGateNotice(person, gateReason));
+      journalPublishFailure(journalConvoIdFor(session), foreignGateNotice(person, gateReason));
       return;
     }
   }
@@ -13261,7 +13293,7 @@ function deliverRoomFrameTo(room, frame) {
         roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq, idem: frame.idem, foreign: { person, ...(senderPerson ? { verified: true } : {}) },
       });
       if (echoFrom && queuedBeforeF === 0 && roomDelivery.pendingCount(session.roomId) > 0) {
-        journalPublishNotice(journalConvoIdFor(session), ROOM_MESSAGE_QUEUED_NOTICE, noticeMeta('queue', ROOM_MESSAGE_QUEUED_NOTICE));
+        journalPublishNotice(journalConvoIdFor(session), ROOM_MESSAGE_QUEUED_NOTICE, noticeMeta('queue', ROOM_MESSAGE_QUEUED_NOTICE, { queueEvent: 'queued', queueCount: 1 }));
       }
     };
     foreignSessions.refreshContext(frame.convo_id).then(deliverForeign, deliverForeign);
@@ -13284,7 +13316,7 @@ function deliverRoomFrameTo(room, frame) {
     roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq, idem: frame.idem,
   });
   if (echoFrom && queuedBefore === 0 && roomDelivery.pendingCount(session.roomId) > 0) {
-    journalPublishNotice(journalConvoIdFor(session), ROOM_MESSAGE_QUEUED_NOTICE, noticeMeta('queue', ROOM_MESSAGE_QUEUED_NOTICE));
+    journalPublishNotice(journalConvoIdFor(session), ROOM_MESSAGE_QUEUED_NOTICE, noticeMeta('queue', ROOM_MESSAGE_QUEUED_NOTICE, { queueEvent: 'queued', queueCount: 1 }));
   }
 }
 
@@ -13838,12 +13870,12 @@ const journalInputConsumer = createJournalInputConsumer({
     // (journal-publisher.js:332, :496-497), so the card is never re-delivered
     // and never re-registers. Telling the user the very thing that WOULD work
     // is the cheap fix; rehydrating pickerFrames from the journal is not.
-    journalPublishNotice(convoId, type === 'prompt_reply'
+    journalPublishFailure(convoId, type === 'prompt_reply'
       ? "This session is no longer active on this bridge — your answer wasn't delivered. Send a message in this chat and I'll pick the conversation back up."
       : "This session is no longer active on this bridge — your message wasn't delivered.");
   },
   noticeStalePromptReply: (convoId) => {
-    journalPublishNotice(convoId,
+    journalPublishFailure(convoId,
       "That prompt has been superseded by a newer one — your answer wasn't delivered. Check the latest prompt and answer that instead.");
   },
   noticeQueuedReleaseIgnored: (convoId, { reason } = {}) => {
@@ -13863,7 +13895,7 @@ const journalInputConsumer = createJournalInputConsumer({
   noticeGhostPromptReply: (convoId) => {
     // The tapped card is from before the bridge restarted; its session is
     // gone, so we refuse rather than risk answering a different open prompt.
-    journalPublishNotice(convoId,
+    journalPublishFailure(convoId,
       "That prompt is from before this bridge restarted and can no longer be answered. Check the latest prompt and answer that instead.");
   },
   processStartSeq: journalPublisher.startSeq,
@@ -13993,7 +14025,7 @@ function journalEvictConvoInput(session) {
   roomDelivery.dropSession(session?.roomId);
   const convoId = journalConvoIdFor(session);
   if (strandedRoomMessages && convoId) {
-    journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages));
+    journalPublishFailure(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages));
   }
   if (convoId) {
     journalInputConsumer.evictConvo(convoId, {
@@ -14110,7 +14142,7 @@ async function approvePlanBuild(session, { sendReply, causes = null }) {
 // posts its own richer "Session was idle" notice first, and without the
 // skip Matron users would see both.
 function resumePersistedSession(roomId, prev, { skipJournalMirror = false } = {}) {
-  const sendReply = (reply) => sendToRoom(roomId, reply);
+  const sendReply = (reply, options) => sendToRoom(roomId, reply, options);
   const history = Array.isArray(prev.chatHistory) ? prev.chatHistory : [];
   // A legacy record with no agent ran as the env default; the live box
   // default is for new sessions only.
@@ -14125,7 +14157,7 @@ function resumePersistedSession(roomId, prev, { skipJournalMirror = false } = {}
     // session was already dropped, so sendToRoom has nowhere to deliver on the
     // journal path: publish straight to the conversation as well.
     const msg = new WorktreeRemovedError(removedWorktree).message;
-    journalPublishNotice(prev.journalConvoId || prev.sessionId || roomId, msg);
+    journalPublishFailure(prev.journalConvoId || prev.sessionId || roomId, msg, 'resume', { resumeEvent: 'failed' });
     Promise.resolve(sendToRoom(roomId, msg)).catch(() => {});
     return null;
   }
@@ -14153,7 +14185,8 @@ function resumePersistedSession(roomId, prev, { skipJournalMirror = false } = {}
 
   const shortId = resumeSessionId ? resumeSessionId.slice(0, 8) : 'new';
   const verb = resumeSessionId ? 'Auto-resuming' : 'Restoring';
-  Promise.resolve(sendToRoom(roomId, `${verb} ${agentLabel(newSession.agent)} session ${shortId}…`, { skipJournalMirror })).catch(() => {});
+  const text = `${verb} ${agentLabel(newSession.agent)} session ${shortId}…`;
+  Promise.resolve(sendToRoom(roomId, text, { skipJournalMirror, ...noticeOptions('resume', text, { resumeEvent: 'resuming' }) })).catch(() => {});
   // Hold the triggering (and any further) message until the resumed TUI is
   // ready — claude --resume + auto-compaction can take seconds, far longer
   // than the paste→Enter window, so an immediate type-in is silently dropped.
@@ -14288,7 +14321,7 @@ const secretRequests = createSecretRequests({
   resumeSession: (roomId, notice) => journalResumeRoom(roomId, notice),
   inject: (session, text) => sendToSession(session, [{ type: 'text', text }], { skipJournalMirror: true }),
   queue: queueSecretTurn,
-  publishNotice: journalPublishNotice,
+  publishNotice: journalPublishFailure,
   // Is the turn naming this path still held for the room? A busy session
   // parks it on queuedMessages (journalQueueMedia above), a just-resumed one
   // in _resumeOutbox (sendToSession), and a native Codex steer holds its batch
@@ -14390,8 +14423,12 @@ function makeWakeHandler(convoId, text) {
     findSession: (id) => findSessionByClaudeSessionId(id),
     resumeConvo: (id) => journalResumeConvo(id),
     routeText: (session, t) => journalRouteTextToSession(session, t, { bridgeOrigin: true }),
-    publishNotice: (message, session) => journalPublishNotice(
-      session ? journalConvoIdFor(session) : convoId, message),
+    publishNotice: (message, session, { failed = false, resumeEvent = null } = {}) => {
+      const target = session ? journalConvoIdFor(session) : convoId;
+      if (resumeEvent) journalPublishFailure(target, message, 'resume', { resumeEvent });
+      else if (failed) journalPublishFailure(target, message);
+      else journalPublishNotice(target, message);
+    },
     isPending: (session) => !!(session.busy || session.queuedMessages?.length || session._resumeOutbox?.length),
   });
 }
@@ -14537,8 +14574,10 @@ const agentChatHandlers = createAgentChatHandlers({
   // Mute seams (2026-08-19). agent_chat_mute is loud on purpose: a member
   // going quiet looks like a bug from the other side, so the other LOCAL
   // member's own chat is told in plain text…
-  publishSessionNotice: (sessionKey, text) => {
-    journalPublishNotice(journalConvoIdFor(sessions.get(sessionKey)), text);
+  publishSessionNotice: (sessionKey, text, { failed = false } = {}) => {
+    const convoId = journalConvoIdFor(sessions.get(sessionKey));
+    if (failed) journalPublishFailure(convoId, text);
+    else journalPublishNotice(convoId, text);
   },
   // …and the muting agent's own chat gets the 🔊 Unmute card, so the user can
   // overrule it with one tap.
@@ -14792,7 +14831,7 @@ sessionControlHandlers = createSessionControlHandlers({
   // Same test as the consent tools: the spawn-time flag, or the journal's
   // current role holder.
   isCoordinator: (session, convoId) => session?.coordinator === true || (!!convoId && coordinatorLookup.snapshot().convoId === convoId),
-  notify: (convoId, text, { failed = false } = {}) => journalPublishNotice(convoId, text, noticeMeta('control', text), { failed }),
+  notify: (convoId, text, { failed = false } = {}) => journalPublishNotice(convoId, text, noticeMeta('control', claudePublish.text(text), { failed }), { failed }),
   compactSelf: (d) => selfCompactHandler(d),
   log: console,
 });
@@ -14828,15 +14867,16 @@ agentSpawnHandlers = createAgentSpawnHandlers({
   // lands somewhere the user can actually read it instead of being dropped
   // on the floor.
   notifyParent: ({ session, convoId, text, requestId, outcome }) => {
-    // Every outcome but 'started' is one the user may need to act on: loud.
-    if (convoId) journalPublishNotice(convoId, text, noticeMeta('spawn', text), { failed: outcome !== 'started' });
+    const failed = outcome !== 'started';
+    if (convoId) journalPublishNotice(convoId, text, noticeMeta('spawn', claudePublish.text(text), { failed }), { failed });
     if (session) {
       // The turn names the spawn the journal decided; the 'spawn' bucket is
       // no real room, so with no request id there is no cause at all.
       const cause = typeof requestId === 'string' && requestId ? spawnOutcomeCause(requestId) : null;
       roomDelivery.deliver(session, session.roomId, { roomId: 'spawn', roomTitle: 'spawn', from: 'bridge', body: text, at: Date.now(), cause });
     } else if (!convoId) {
-      journalPublishNotice(JOURNAL_CONTROL_CONVO_ID, text);
+      if (failed) journalPublishFailure(JOURNAL_CONTROL_CONVO_ID, text, 'spawn');
+      else journalPublishNotice(JOURNAL_CONTROL_CONVO_ID, text);
     }
   },
   log: console,
@@ -15942,7 +15982,7 @@ const apiServer = createServer(async (req, res) => {
             summary: formatQueueSummary(queued),
           });
           if (session.sendCallback) {
-            session.sendCallback(notice.plain);
+            session.sendCallback(notice.plain, noticeOptions('queue', notice.plain, { queueEvent: 'sending', queueCount: queued.length }));
           }
           sent = flushQueue(session, queued, releaseSnapshot);
           if (sent === true) session.queueNotifications = notifications.slice(batchSize);
@@ -16862,7 +16902,7 @@ function killSession(session, signal = 'SIGTERM', { preserveQueue = false } = {}
     steerPending.handedOff = true;
     session._codexSteerPending = false;
     session._codexUncertainSteer = true;
-    journalPublishNotice(journalConvoIdFor(session), steerPending.auto
+    journalPublishFailure(journalConvoIdFor(session), steerPending.auto
       ? 'Restart interrupted a message sent into the running turn before Codex confirmed it. It is retained but held; check the response before resending.'
       : 'Restart interrupted a send-now acknowledgement. Messages are retained but held; check the response before resending.');
   } else if (!preserveQueue && steerPending?.queued?.length) {

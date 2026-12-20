@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, splitLeadingIcon, NOTICE_SUMMARY_MAX,
-  NOTICE_KINDS, NEVER_SILENT_BY_ALL, parseSilentNoticeKinds, isSilentNotice,
+  QUEUE_EVENTS, RESUME_EVENTS, NOTICE_KINDS, NEVER_SILENT_BY_ALL, parseSilentNoticeKinds, isSilentNotice,
   DISPLAY_MODES, DISPLAY_MODE_SILENT_KINDS, displayModeOf, silentKindsForMode, createSilentNotices, displayModeNoticesEnabled,
 } from '../lib/system-notice.js';
 import { readFileSync } from 'node:fs';
@@ -30,6 +30,63 @@ describe('noticeMeta', () => {
   });
   it('returns null for an empty notice', () => {
     expect(noticeMeta('control', '   ')).toBeNull();
+  });
+});
+
+describe('queue and resume notice fields', () => {
+  it('accepts each frozen queue event and a positive safe count on queue notices', () => {
+    expect(Object.isFrozen(QUEUE_EVENTS)).toBe(true);
+    expect(QUEUE_EVENTS).toEqual(['queued', 'sending', 'delivered']);
+    for (const queueEvent of QUEUE_EVENTS) {
+      expect(noticeMeta('queue', 'x', { queueEvent, queueCount: Number.MAX_SAFE_INTEGER }))
+        .toMatchObject({ queue_event: queueEvent, queue_count: Number.MAX_SAFE_INTEGER });
+    }
+  });
+
+  it('validates queue events and counts independently', () => {
+    for (const queueEvent of ['failed', 'Queued', null, ['queued']]) {
+      const m = noticeMeta('queue', 'x', { queueEvent, queueCount: 2 });
+      expect(m).not.toHaveProperty('queue_event');
+      expect(m.queue_count).toBe(2);
+    }
+    for (const queueCount of [0, -1, 1.5, '2', true, null, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      const m = noticeMeta('queue', 'x', { queueEvent: 'sending', queueCount });
+      expect(m).not.toHaveProperty('queue_count');
+      expect(m.queue_event).toBe('sending');
+    }
+  });
+
+  it('accepts each frozen resume event and provides the resume icon', () => {
+    expect(Object.isFrozen(RESUME_EVENTS)).toBe(true);
+    expect(RESUME_EVENTS).toEqual(['resuming', 'resumed', 'failed']);
+    for (const resumeEvent of RESUME_EVENTS) {
+      expect(noticeMeta('resume', 'x', { resumeEvent })).toEqual({
+        kind: 'resume', summary: 'x', icon: '⏳', resume_event: resumeEvent,
+      });
+    }
+    for (const resumeEvent of ['sending', 'Resumed', null, ['failed']]) {
+      expect(noticeMeta('resume', 'x', { resumeEvent })).not.toHaveProperty('resume_event');
+    }
+  });
+
+  it('omits queue and resume fields on other kinds', () => {
+    for (const kind of NOTICE_KINDS) {
+      const m = noticeMeta(kind, 'x', { queueEvent: 'queued', queueCount: 2, resumeEvent: 'resuming' });
+      if (kind !== 'queue') {
+        expect(m).not.toHaveProperty('queue_event');
+        expect(m).not.toHaveProperty('queue_count');
+      }
+      if (kind !== 'resume') expect(m).not.toHaveProperty('resume_event');
+    }
+  });
+
+  it('emits failed on any notice kind only for the boolean true', () => {
+    for (const kind of [...NOTICE_KINDS, 'error']) {
+      expect(noticeMeta(kind, 'x', { failed: true }).failed).toBe(true);
+      for (const failed of [undefined, false, null, 0, 1, 'true', [], {}]) {
+        expect(noticeMeta(kind, 'x', { failed })).not.toHaveProperty('failed');
+      }
+    }
   });
 });
 
@@ -179,7 +236,7 @@ describe('Coordinator switch and active-writer notices', () => {
 
 describe('MATRON_SILENT_NOTICE_KINDS', () => {
   it('lists every kind the icons know, by the same names', () => {
-    expect(NOTICE_KINDS).toEqual(['consent', 'unseen', 'routine', 'alert', 'control', 'room', 'invite', 'spawn', 'reminder', 'handoff', 'queue', 'restart', 'slow_tool']);
+    expect(NOTICE_KINDS).toEqual(['consent', 'unseen', 'routine', 'alert', 'control', 'room', 'invite', 'spawn', 'reminder', 'handoff', 'queue', 'resume', 'restart', 'slow_tool']);
   });
 
   it('unset or empty quiets nothing', () => {
@@ -235,11 +292,11 @@ describe('MATRON_SILENT_NOTICE_KINDS', () => {
   it('index.js decides in one place, for both paths a tagged notice is published through', () => {
     const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
     expect(index).toMatch(/const silentNotices = createSilentNotices\(\{\n\s*envValue: process\.env\.MATRON_SILENT_NOTICE_KINDS/);
-    expect(index).toMatch(/function noticeSilent\(notice, \{ failed = false \} = \{\}\) \{\n\s*return silentNotices\.isSilent\(notice, \{ failed \}\);/);
+    expect(index).toMatch(/function noticeSilent\(kind, \{ failed = false \} = \{\}\) \{\n\s*return silentNotices\.isSilent\(\{ kind \}, \{ failed \}\);/);
     const publish = index.slice(index.indexOf('function journalPublishNotice('), index.indexOf('function noticeSilent('));
-    expect(publish).toMatch(/\.\.\.\(silent \|\| noticeSilent\(notice, \{ failed \}\) \? \{ silent: true \} : \{\}\)/);
+    expect(publish).toMatch(/\.\.\.\(silent \|\| noticeSilent\(silenceKind, \{ failed \}\) \? \{ silent: true \} : \{\}\)/);
     const toRoom = index.slice(index.indexOf('async function sendToRoom('), index.indexOf('async function sendLiveOutputEvent('));
-    expect(toRoom).toMatch(/\.\.\.\(noticeSilent\(notice, \{ failed \}\) \? \{ silent: true \} : \{\}\)/);
+    expect(toRoom).toMatch(/\.\.\.\(noticeSilent\(silenceKind, \{ failed \}\) \? \{ silent: true \} : \{\}\)/);
     expect(index).not.toMatch(/isSilentNotice\(|parseSilentNoticeKinds\(/);
     expect(index.match(/silentNotices\.isSilent\(/g)).toHaveLength(1);
   });

@@ -112,7 +112,11 @@ function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steer
   };
   // Every other function the lifted code calls becomes an inert stub; they
   // are output/journal side effects these tests do not assert on.
-  const context = { ...explicit };
+  const context = {
+    ...explicit,
+    journalPublishFailure: (convoId, text) => context.journalPublishNotice(convoId, text),
+    noticeOptions: (_kind, _text, options) => options,
+  };
   for (const [, name] of lifted.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
     if (KEYWORDS.has(name) || name in context || LIFTED.includes(name)) continue;
     context[name] = vi.fn();
@@ -461,7 +465,7 @@ describe('shared running-turn writer', () => {
     expect(h.context.inflightMarker.noteTurnEnd).not.toHaveBeenCalled();
     expect(h.context.journalSessionState).not.toHaveBeenCalled();
     expect(h.context.journalActivity).not.toHaveBeenCalled();
-    expect(sendCallback).toHaveBeenCalledExactlyOnceWith('Could not send the message to Claude: EPIPE');
+    expect(sendCallback).toHaveBeenCalledExactlyOnceWith('Could not send the message to Claude: EPIPE', { failed: true });
     expect(h.session._steered.size).toBe(0);
   });
 
