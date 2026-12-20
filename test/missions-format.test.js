@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
-import { missionLine, formatStartAck, formatCreateAck, formatMilestoneAck, formatMissionDetail, formatBlocked, formatJournalError, formatStatusAck, formatMissionList, formatJoinAck, formatLeaveAck, formatUpdateAck, statusLine } from '../lib/missions-format.js';
+import { missionLine, formatStartAck, formatCreateAck, formatMilestoneAck, titleCheckNudge, TITLE_CHECK_EVERY, formatMissionDetail, formatBlocked, formatJournalError, formatStatusAck, formatMissionList, formatJoinAck, formatLeaveAck, formatUpdateAck, statusLine } from '../lib/missions-format.js';
 
 // Real journal response bodies (see the file's _source): these renderers are
 // the only place the bridge reads the mission JSON, so the contract is
@@ -256,5 +256,27 @@ describe('formatBlocked, hand-over in flight', () => {
     const text = 'a hand-over of this mission or project is waiting; move it after it is answered';
     expect(formatBlocked({ error: 'conflict', blocked_by: 'handover_pending' })).toBe(text);
     expect(formatBlocked({ error: 'handover_pending' })).toBe(text);
+  });
+
+  describe('title check nudge on the milestone ack', () => {
+    const ack = (milestones) => formatMilestoneAck({ milestone: { num: 9 }, mission: { num: 4, title: 'Fix the thing', milestones } });
+
+    it('asks the session to check its title on every 100th milestone', () => {
+      expect(TITLE_CHECK_EVERY).toBe(100);
+      for (const count of [100, 200, 700]) {
+        const out = ack(count);
+        expect(out.startsWith('Milestone #9 posted to mission #4 "Fix the thing"\n')).toBe(true);
+        expect(out).toContain(`This mission now has ${count} milestones`);
+        expect(out).toMatch(/mission_create .*mission_join .*item_move/);
+      }
+    });
+
+    it('stays silent in between, and on a missing or odd count', () => {
+      for (const count of [1, 99, 101, 150, 0, -100, undefined, null, 'lots', 100.5]) {
+        expect(ack(count)).toBe('Milestone #9 posted to mission #4 "Fix the thing"');
+        expect(titleCheckNudge({ milestones: count })).toBe('');
+      }
+      expect(titleCheckNudge(undefined)).toBe('');
+    });
   });
 });
