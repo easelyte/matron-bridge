@@ -5,9 +5,9 @@ import WebSocket from 'ws';
 import { createJournalPublisher } from '../lib/journal-publisher.js';
 import { createSilentNotices, NOTICE_KINDS } from '../lib/system-notice.js';
 
-// The user's display mode reaches noticeSilent() through the publisher's
-// onSettings: hello_ok's settings on every (re)connect, and every live
-// {kind:'control', op:'settings'} frame.
+// With MATRON_DISPLAY_MODE_NOTICES on, the user's display mode reaches
+// noticeSilent() through the publisher's onSettings: hello_ok's settings on
+// every (re)connect, and every live {kind:'control', op:'settings'} frame.
 
 class ControlledWebSocket extends EventEmitter {
   static instances = [];
@@ -46,44 +46,56 @@ async function waitFor(predicate, timeoutMs = 1000) {
 
 const silentKinds = (silent) => NOTICE_KINDS.filter((kind) => silent.isSilent({ kind })).sort();
 
+async function connect(silent) {
+  ControlledWebSocket.instances.length = 0;
+  const publisher = createJournalPublisher({
+    url: 'ws://journal.test/ws',
+    token: 'test-token',
+    log: { warn() {} },
+    backoffBaseMs: 1,
+    backoffCapMs: 1,
+    keepaliveIntervalMs: 0,
+    WebSocketImpl: ControlledWebSocket,
+    onSettings: (settings, { hello }) => { silent.onSettings(settings, { hello }); },
+  });
+  await waitFor(() => ControlledWebSocket.instances[0]?.sent.some(frame => frame.op === 'hello'));
+  return { publisher, ws: ControlledWebSocket.instances[0] };
+}
+
 describe('display mode wiring', () => {
-  it('hello_ok sets the mode, a live settings frame changes it, and a hello_ok without it clears it', async () => {
-    ControlledWebSocket.instances.length = 0;
-    const silent = createSilentNotices({});
-    const publisher = createJournalPublisher({
-      url: 'ws://journal.test/ws',
-      token: 'test-token',
-      log: { warn() {} },
-      backoffBaseMs: 1,
-      backoffCapMs: 1,
-      keepaliveIntervalMs: 0,
-      WebSocketImpl: ControlledWebSocket,
-      onSettings: (settings, { hello }) => { silent.onSettings(settings, { hello }); },
-    });
+  it('hello_ok sets the mode, a live settings frame changes it, a hello_ok without it reads as quiet', async () => {
+    const silent = createSilentNotices({ displayModeNotices: true });
+    const { publisher, ws } = await connect(silent);
 
-    await waitFor(() => ControlledWebSocket.instances[0]?.sent.some(frame => frame.op === 'hello'));
-    const ws = ControlledWebSocket.instances[0];
+    ws.emit('message', JSON.stringify({ op: 'hello_ok', settings: { notices: true, display_mode: 'developer' } }));
+    expect(silent.mode()).toBe('developer');
     expect(silentKinds(silent)).toEqual([]);
-
-    ws.emit('message', JSON.stringify({ op: 'hello_ok', settings: { notices: true, display_mode: 'quiet' } }));
-    expect(silent.mode()).toBe('quiet');
-    expect(silentKinds(silent)).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn']);
 
     ws.emit('message', JSON.stringify({ kind: 'control', op: 'settings', settings: { notices: true, display_mode: 'standard' } }));
     expect(silentKinds(silent)).toEqual(['queue', 'routine']);
 
-    ws.emit('message', JSON.stringify({ kind: 'control', op: 'settings', settings: { notices: true, display_mode: 'developer' } }));
-    expect(silentKinds(silent)).toEqual([]);
+    ws.emit('message', JSON.stringify({ kind: 'control', op: 'settings', settings: { notices: true, display_mode: 'quiet' } }));
+    expect(silentKinds(silent)).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn']);
 
     // A reconnect re-reads the mode from its hello_ok.
     ws.emit('message', JSON.stringify({ op: 'hello_ok', settings: { notices: true, display_mode: 'standard' } }));
     expect(silentKinds(silent)).toEqual(['queue', 'routine']);
 
-    // An older journal: hello_ok without settings, or settings without the field.
+    // A hello_ok without the field reads as quiet.
     ws.emit('message', JSON.stringify({ op: 'hello_ok' }));
+    expect(silent.mode()).toBe('quiet');
+    expect(silentKinds(silent)).toEqual(['control', 'invite', 'queue', 'room', 'routine', 'spawn']);
+
+    publisher.close();
+  });
+
+  it('flag off: settings frames change nothing', async () => {
+    const silent = createSilentNotices({});
+    const { publisher, ws } = await connect(silent);
+    ws.emit('message', JSON.stringify({ op: 'hello_ok', settings: { display_mode: 'quiet' } }));
+    ws.emit('message', JSON.stringify({ kind: 'control', op: 'settings', settings: { display_mode: 'standard' } }));
     expect(silent.mode()).toBeNull();
     expect(silentKinds(silent)).toEqual([]);
-
     publisher.close();
   });
 
@@ -94,8 +106,8 @@ describe('display mode wiring', () => {
     const body = index.slice(start, index.indexOf('\n  },\n', start));
     expect(body).toMatch(/if \(hello\) userSettings\.onHello\(settings\); else userSettings\.apply\(settings\);/);
     expect(body).toMatch(/silentNotices\.onSettings\(settings, \{ hello \}\)/);
-    // Built once, before the publisher, from the env override.
     expect(index.indexOf('const silentNotices = createSilentNotices(')).toBeLessThan(start);
+    expect(index).toMatch(/displayModeNotices: displayModeNoticesEnabled\(process\.env\.MATRON_DISPLAY_MODE_NOTICES\)/);
   });
 
   it('every control failure call site and the spawn failure path pass the failed flag', () => {

@@ -326,7 +326,7 @@ import { buildSessionStatus, contextTokensFromAssistantEvent, postCompactContext
 import { stallFromAssistantEvent, stallResetsAt } from './lib/stall-detector.js';
 import { spawnModelFallback, stallModelFallback, isFableModel } from './lib/fable-fallback.js';
 import { planSessionControl, validateControlParams, controlNotice, authorizeControl, mergeParkedSlot, JOURNAL_DEVICE_ID, JOURNAL_ONLY_ACTIONS, CONTROL_KINDS, TURN_STARTING_OPS, occupied as controlOccupied } from './lib/session-control.js';
-import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, createSilentNotices } from './lib/system-notice.js';
+import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, createSilentNotices, displayModeNoticesEnabled } from './lib/system-notice.js';
 import { createSessionControlHandlers } from './lib/session-control-client.js';
 import { armFromStall, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
 import { handoffConfig, handoffIdleSince, handoffDue, planHandoff, handoffTurnText, handoffNotice, preReapCompactCommand, noteTurnStart as notePreReapTurnStart } from './lib/pre-reap-handoff.js';
@@ -556,13 +556,6 @@ const RESTART_AUTO_CARRY_ON = restartAutoCarryOnMode(process.env.MATRON_RESTART_
 // The chats this boot carried on by itself: {convoId -> {at, chain}}, handed
 // on in the next stamp so one that keeps being cut off gets a card.
 const autoCarriedThisBoot = new Map();
-// Notice kinds published as silent events: shown in the chat, but no push
-// and never counted unread. Picked by the user's display mode (hello_ok's
-// settings and live settings frames, wired in the publisher's onSettings);
-// MATRON_SILENT_NOTICE_KINDS, when set, overrides the mode. No mode and no
-// env (before the first hello_ok, or an older journal): nothing silent.
-// Applied in one place, noticeSilent(). See lib/system-notice.js.
-const silentNotices = createSilentNotices({ envValue: process.env.MATRON_SILENT_NOTICE_KINDS, warn: (m) => console.warn(`[notice] ${m}`) });
 // Restart before the heap runs out (lib/heap-guard.js): over
 // MATRON_HEAP_RESTART_PCT of the V8 heap limit for five minutes, restart at
 // the first moment no session holds work; over MATRON_HEAP_FORCE_PCT for a
@@ -573,6 +566,17 @@ const HEAP_HARD_PCT = parseHeapPct(process.env.MATRON_HEAP_FORCE_PCT, HEAP_HARD_
 // Kill a bridge whose main thread has run no JavaScript for this long
 // (lib/stall-watchdog.js); 0 switches it off.
 const STALL_EXIT_MS = parseStallMs(process.env.MATRON_STALL_EXIT_MS);
+// Notice kinds published as silent events: shown in the chat, but no push
+// and never counted unread. MATRON_SILENT_NOTICE_KINDS, when set, decides.
+// Otherwise, only with MATRON_DISPLAY_MODE_NOTICES=1, the user's display mode
+// (hello_ok's settings and live settings frames, wired in the publisher's
+// onSettings) picks them. With neither, nothing is silent.
+// Applied in one place, noticeSilent(). See lib/system-notice.js.
+const silentNotices = createSilentNotices({
+  envValue: process.env.MATRON_SILENT_NOTICE_KINDS,
+  displayModeNotices: displayModeNoticesEnabled(process.env.MATRON_DISPLAY_MODE_NOTICES),
+  warn: (m) => console.warn(`[notice] ${m}`),
+});
 // Notes a session left itself with reminder_create restart_note (lib/restart-notes.js).
 const restartNotes = createRestartNotes({ file: path.join(os.homedir(), '.matron-bridge-restart-notes.json') });
 
@@ -1725,11 +1729,11 @@ const journalPublisher = createJournalPublisher({
   helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE] }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
-  // The display mode in them picks the silent notice kinds (noticeSilent).
+  // The display mode in them can pick the silent notice kinds (noticeSilent).
   onSettings: (settings, { hello }) => {
     if (hello) userSettings.onHello(settings); else userSettings.apply(settings);
     if (silentNotices.onSettings(settings, { hello })) {
-      console.log(`[notice] display mode: ${silentNotices.mode() ?? 'none'}${silentNotices.overridden() ? ' (MATRON_SILENT_NOTICE_KINDS overrides it)' : ''}`);
+      console.log(`[notice] display mode: ${silentNotices.mode()}${silentNotices.overridden() ? ' (MATRON_SILENT_NOTICE_KINDS overrides it)' : ''}`);
     }
   },
   // Send-completion retry trigger (the mandatory one): re-publishes an
@@ -10380,6 +10384,8 @@ async function handleCommand(roomId, text, sendReply) {
 // session at all). Fails open like every other journal call.
 // `notice` ({kind, icon, summary}, lib/system-notice.js) marks a notice the
 // apps may show as one compact row that expands to `body`.
+// `failed` marks a notice that reports a failure: the display mode never
+// silences it (an explicit MATRON_SILENT_NOTICE_KINDS still can).
 // `silent` marks a line that is only a record (see timerCardPayload): the
 // journal and the apps show it and tell nobody.
 function journalPublishNotice(convoId, body, notice = null, { silent = false, failed = false } = {}) {
@@ -10393,10 +10399,10 @@ function journalPublishNotice(convoId, body, notice = null, { silent = false, fa
   }
 }
 
-// Whether a tagged bridge notice goes out silent (the user's display mode,
-// or MATRON_SILENT_NOTICE_KINDS over it). The one place that decides it:
-// journalPublishNotice and sendToRoom, the two paths a tagged notice is
-// published through, both ask here.
+// Whether a tagged bridge notice goes out silent (MATRON_SILENT_NOTICE_KINDS,
+// or the display mode when MATRON_DISPLAY_MODE_NOTICES is on). The one place
+// that decides it: journalPublishNotice and sendToRoom, the two paths a tagged
+// notice is published through, both ask here.
 // `failed`: the notice reports a failure, which the display mode keeps loud.
 function noticeSilent(notice, { failed = false } = {}) {
   return silentNotices.isSilent(notice, { failed });
