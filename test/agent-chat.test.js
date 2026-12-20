@@ -2748,7 +2748,7 @@ describe('mute wiring (source inspection)', () => {
   it('hands the chat handlers the mute seams', () => {
     const wiring = indexSrc.slice(indexSrc.indexOf('const agentChatHandlers = createAgentChatHandlers({'));
     const block = wiring.slice(0, wiring.indexOf('});'));
-    expect(block).toMatch(/publishSessionNotice: \(sessionKey, text\) =>/);
+    expect(block).toMatch(/publishSessionNotice: \(sessionKey, text, options\) =>/);
     expect(block).toMatch(/publishMuteCard: publishRoomMuteCard/);
     expect(block).toMatch(/retireMuteCard: \(roomId, sessionKey\) => journalInputConsumer\.roomMuteCards\.retire\(roomId, sessionKey\)/);
   });

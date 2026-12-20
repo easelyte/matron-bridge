@@ -147,7 +147,7 @@ describe('createJournalMediaRouter — multi-attachment batches', () => {
     const { route, deps } = makeRouter({ fetchMedia });
 
     await route(session, frame('lost.png', { id: 'B4', index: 1, total: 2 }), ctx);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/fetch/));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/fetch/), null, { failed: true });
 
     await route(session, frame('ok.png', { id: 'B4', index: 2, total: 2 }), ctx);
     // Completed at the second deposit — no timer needed.
@@ -318,7 +318,7 @@ describe('createJournalMediaRouter — multi-attachment batches', () => {
       { type: 'file', contentType: 'audio/mp4', caption: 'typed' }), ctx);
     await route(session, frame('pic.png', { id: 'B9f', index: 2, total: 2 }), ctx);
 
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', '🎤 Could not transcribe that voice note.');
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', '🎤 Could not transcribe that voice note.', null, { failed: true });
     expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
     expect(deps.injectBlocks.mock.calls[0][1].map((b) => b.text)).toEqual(['typed', 'saved:pic.png']);
     expect(mirrorText).not.toHaveBeenCalled();
@@ -342,7 +342,7 @@ describe('createJournalMediaRouter — multi-attachment batches', () => {
     expect(deps.transcribe).not.toHaveBeenCalled();
     // Only the image was fetched: the voice note's audio is never needed here.
     expect(fetchMedia).toHaveBeenCalledTimes(1);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/journal couldn't transcribe/i));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/journal couldn't transcribe/i), null, { failed: true });
     expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
     expect(deps.injectBlocks.mock.calls[0][1].map((b) => b.text)).toEqual(['typed', 'saved:pic.png']);
     expect(mirrorText).not.toHaveBeenCalled();
@@ -563,7 +563,7 @@ describe('createJournalMediaRouter — multi-attachment batches', () => {
       // one that didn't.
       expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
       expect(deps.injectBlocks.mock.calls[0][1].map((b) => b.text)).toEqual(['saved:ok.png']);
-      expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/fetch/));
+      expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/fetch/), null, { failed: true });
     } finally {
       pub.close();
       await blobs.close();

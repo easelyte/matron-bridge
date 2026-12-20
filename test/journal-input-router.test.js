@@ -1141,7 +1141,7 @@ describe('index.js journal input consumer — auto-resume wiring (source inspect
     const sStart = src.indexOf('function resumeSleepingSession(');
     expect(sStart).toBeGreaterThan(-1);
     const shared = src.slice(sStart, src.indexOf('\nfunction ', sStart + 1));
-    expect(shared).toMatch(/if \(noticeConvoId\) journalPublishNotice\(noticeConvoId, noticeText\);/);
+    expect(shared).toMatch(/if \(noticeConvoId\) journalPublishNotice\(noticeConvoId, noticeText,\s*noticeMeta\('resume', claudePublish\.text\(noticeText\), \{ resumeEvent: 'resuming' \}\)\);/);
     expect(shared).toMatch(/resumePersistedSession\(roomId, prev, \{ skipJournalMirror: !!noticeConvoId \}\)/);
 
     const start = src.indexOf('function journalResumeConvo(');
@@ -1163,7 +1163,7 @@ describe('index.js journal input consumer — auto-resume wiring (source inspect
     expect(hEnd).toBeGreaterThan(hStart);
     const hBody = src.slice(hStart, hEnd);
     expect(hBody).toMatch(/skipJournalMirror = false/);
-    expect(hBody).toMatch(/sendToRoom\(roomId, `\$\{verb\} [^`]*`, \{ skipJournalMirror \}\)/);
+    expect(hBody).toMatch(/sendToRoom\(roomId, line, \{\s*skipJournalMirror, notice: noticeMeta\('resume', line, \{ resumeEvent: 'resuming' \}\)/);
   });
 
   it('resumes the active provider with its provider-specific native session ID', () => {
@@ -2294,7 +2294,7 @@ describe('index.js agent-chat room wiring (source inspection)', () => {
       // "delivered". Empty-before/non-empty-after is the only honest test of
       // "this message opened a pending batch".
       expect(frame).toMatch(/const queuedBefore = roomDelivery\.pendingCount\(session\.roomId\)/);
-      expect(frame).toMatch(/queuedBefore === 0 && roomDelivery\.pendingCount\(session\.roomId\) > 0/);
+      expect(frame).toMatch(/queuedBefore === 0 && queueCount > 0/);
     });
 
     it('publishes ⏳ only AFTER the reply-waiter short-circuit', () => {
@@ -2366,7 +2366,7 @@ describe('index.js agent-chat room wiring (source inspection)', () => {
       // A refused inject must say so rather than leave the ⏳ hanging.
       // A flush is one turn's worth (own messages and each other person's
       // room go separately), so the notice counts what actually went out.
-      expect(body).toMatch(/const sent = queued - roomDelivery\.pendingCount\(session\.roomId\);/);
+      expect(body).toMatch(/const pending = roomDelivery\.pendingCount\(session\.roomId\);\s*const sent = queued - pending;/);
       expect(body).toMatch(/flushed \? formatRoomDeliveredNotice\(sent\) : formatRoomDeliveryFailedNotice\(sent\)/);
     });
   });
@@ -2381,7 +2381,7 @@ describe('index.js agent-chat room wiring (source inspection)', () => {
     // avoid. Counted BEFORE the drop clears the inbox.
     const teardown = src.slice(start, end);
     expect(teardown.indexOf('roomDelivery.pendingCount(')).toBeLessThan(teardown.indexOf('roomDelivery.dropSession('));
-    expect(teardown).toMatch(/if \(strandedRoomMessages && convoId\) \{\s*\n\s*journalPublishNotice\(convoId, formatRoomDeliveryFailedNotice\(strandedRoomMessages\)\)/);
+    expect(teardown).toMatch(/if \(strandedRoomMessages && convoId\) \{\s*\n\s*journalPublishNotice\(convoId, formatRoomDeliveryFailedNotice\(strandedRoomMessages\), null, \{ failed: true \}\)/);
     // Eviction must NOT leave the rooms (2026-09-21): the conversation is
     // still resumable and keeps them. The I4 black-hole guard lives in
     // deliverRoomFrameTo / orphanRoomBinding instead (test/agent-chat.test.js).

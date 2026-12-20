@@ -93,7 +93,7 @@ it('does not send keystrokes from an unclassified prompt or retain an older menu
   h.context.handleUnclassifiedPrompt(h.session, { screen: 'incomplete' });
   expect(h.session.pendingInteractivePrompt).toBeNull();
   expect(h.session.pendingUnclassifiedPrompt).toBe(true);
-  expect(h.session.sendCallback).toHaveBeenCalledWith(INCOMPLETE_PROMPT_NOTICE);
+  expect(h.session.sendCallback).toHaveBeenCalledWith(INCOMPLETE_PROMPT_NOTICE, { failed: true });
   expect(h.session.iv.respondToPrompt).not.toHaveBeenCalled();
   const start = source.indexOf('if (session.pendingUnclassifiedPrompt && session.iv');
   const route = source.slice(start, source.indexOf('\n  if (session.waitingForAnswer)', start));

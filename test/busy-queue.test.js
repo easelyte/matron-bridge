@@ -123,7 +123,7 @@ describe('handleBusyQueueMagicWord — send/interrupt (full seams)', () => {
     const deps = fullDeps();
     await handleBusyQueueMagicWord(session, 'send', deps);
     expect(deps.sendReply).toHaveBeenCalledTimes(1);
-    expect(deps.sendReply).toHaveBeenCalledWith('⚡ Sending 2 queued messages now:\n  1. [2 entries]');
+    expect(deps.sendReply).toHaveBeenCalledWith('⚡ Sending 2 queued messages now:\n  1. [2 entries]', { queueEvent: 'sending', queueCount: 2 });
   });
 
   it('uses the singular form for one queued message', async () => {
@@ -155,7 +155,7 @@ describe('handleBusyQueueMagicWord — send/interrupt (journal seams)', () => {
 
     expect(deps.flushQueue).toHaveBeenCalledTimes(1);
     expect(deps.flushQueue).toHaveBeenCalledWith(session, queuedRef);
-    expect(deps.sendReply).toHaveBeenCalledWith('⚡ Sending 2 queued messages now:\n  1. [2 entries]');
+    expect(deps.sendReply).toHaveBeenCalledWith('⚡ Sending 2 queued messages now:\n  1. [2 entries]', { queueEvent: 'sending', queueCount: 2 });
     expect(session.queuedMessages).toBeNull();
   });
 
@@ -418,7 +418,7 @@ describe('notifyQueuedMessage', () => {
     });
     await notifyQueuedMessage(session, 'second', { sendReply, allowSendOne: true });
     expect(sendButtonMessage).not.toHaveBeenCalled();
-    expect(sendReply).toHaveBeenCalledWith('📨 Queued (2): second');
+    expect(sendReply).toHaveBeenCalledWith('📨 Queued (2): second', { queueEvent: 'queued', queueCount: 2 });
     expect(session.queueNotifications).toEqual([
       { eventId: '$ev1', plain: '📨 Queued (1): first' },
       { eventId: '$tile2', plain: '📨 Queued (2): second' },
@@ -435,7 +435,7 @@ describe('notifyQueuedMessage', () => {
     const sendReply = vi.fn(async () => {});
     const session = makeSession({ queueNotifications: [] });
     await notifyQueuedMessage(session, 'second', { sendReply });
-    expect(sendReply).toHaveBeenCalledWith('📨 Queued (2): second');
+    expect(sendReply).toHaveBeenCalledWith('📨 Queued (2): second', { queueEvent: 'queued', queueCount: 2 });
     expect(session.queueNotifications).toEqual([]);
   });
 
@@ -478,6 +478,7 @@ describe('notifyQueuedMessage', () => {
     const payload = buttonArgs[buttonArgs.length - 1];
     expect(payload).toMatchObject({
       kind: 'queued_release',
+      notice: expect.objectContaining({ kind: 'queue', queue_event: 'queued', queue_count: 2 }),
       prompt_id: promptId,
       items: [{ id: itemId, text: 'the full untruncated queued message body' }],
       actions: [
@@ -1728,8 +1729,7 @@ describe('index.js queued-send finalizer', () => {
     expect(harness.journalPublishNotice).toHaveBeenCalledTimes(1);
     expect(harness.journalPublishNotice).toHaveBeenCalledWith('convo-1', count > 1
       ? "⚠️ Couldn't deliver 2 queued messages — the session ended before they were sent."
-      : "⚠️ Couldn't deliver your queued message — the session ended before it was sent.");
-    expect(harness.journalPublishNotice.mock.calls[0][2]).toBeUndefined();
+      : "⚠️ Couldn't deliver your queued message — the session ended before it was sent.", null, { failed: true });
   });
 
   it('defers Codex release commitment until the interrupted turn has exited and dispatch succeeds', () => {

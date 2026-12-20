@@ -529,7 +529,7 @@ describe('createItemTurnRouter', () => {
   it('an undeliverable turn publishes a notice', async () => {
     const { deps, route } = fixture({ injectBlocks: vi.fn(() => false) });
     await route({ busy: false, journalConvoId: 'c1' }, { payload: { ...base, action: 'commented', comment: { id: 'ic', body: 'x', attachments: [] } } }, { username: 'alice' });
-    expect(deps.publishNotice).toHaveBeenCalledWith('c1', expect.stringContaining("Couldn't deliver"));
+    expect(deps.publishNotice).toHaveBeenCalledWith('c1', expect.stringContaining("Couldn't deliver"), null, { failed: true });
   });
 
   it('reads session.busy AFTER the awaits, so a turn that starts mid-transcribe queues', async () => {
@@ -592,7 +592,7 @@ describe('createItemTurnRouter', () => {
   it('publishes the undeliverable notice when the route itself throws', async () => {
     const { deps, route } = fixture({ injectBlocks: vi.fn(() => { throw new Error('session exploded'); }) });
     await route({ busy: false, journalConvoId: 'c1' }, { payload: { ...base, action: 'commented', comment: { id: 'ic', body: 'x', attachments: [] } } }, { username: 'alice' });
-    expect(deps.publishNotice).toHaveBeenCalledWith('c1', expect.stringContaining("Couldn't deliver"));
+    expect(deps.publishNotice).toHaveBeenCalledWith('c1', expect.stringContaining("Couldn't deliver"), null, { failed: true });
   });
 
   it('never throws on a malformed payload', async () => {

@@ -334,7 +334,7 @@ describe('resolveQueueReleaseTap — edit', () => {
     expect(session.queuedMessages[0][0].text).toBe('a');
     expect(session.queueNotifications).toEqual([card]);
     expect(deps.postEditedCard).not.toHaveBeenCalled();
-    expect(deps.notify).toHaveBeenCalledWith(expect.stringMatching(/Couldn't save the edit/));
+    expect(deps.notify).toHaveBeenCalledWith(expect.stringMatching(/Couldn't save the edit/), { failed: true });
     releaseEntry(session.queuedMessages[0]);
   });
 
@@ -361,7 +361,7 @@ describe('resolveQueueReleaseTap — edit', () => {
     session.queuedMessages = null;
     session.queueNotifications = [];
     resolveQueueReleaseTap('edit_save', session, { ...deps, entry, text: 'new' });
-    expect(deps.notify).toHaveBeenCalledWith(expect.stringMatching(/already gone/));
+    expect(deps.notify).toHaveBeenCalledWith(expect.stringMatching(/already gone/), { failed: true });
     expect(deps.emitRelease).not.toHaveBeenCalled();
   });
 
@@ -390,7 +390,7 @@ describe('resolveQueueReleaseTap — edit', () => {
     const deps = tapDeps(session, registry);
     resolveQueueReleaseTap('edit', session, { ...deps, entry: entryFor(session, 0) });
     expect(isEditHeld(session.queuedMessages[0])).toBe(false);
-    expect(deps.notify).toHaveBeenCalledWith(expect.stringMatching(/can't be edited/));
+    expect(deps.notify).toHaveBeenCalledWith(expect.stringMatching(/can't be edited/), { failed: true });
   });
 
   it('send_one on a held message sends it as it stands', async () => {
@@ -442,7 +442,7 @@ describe('flush notices for a hold split', () => {
     const deps = tapDeps(session, registry, { formatQueueSummary: (q) => ({ plain: `[${q.length}]` }) });
     resolveQueueReleaseTap('edit', session, { ...deps, entry: entryFor(session, 1) });
     resolveQueueReleaseTap('send', session, { ...deps, entry: entryFor(session, 0) });
-    expect(deps.notify).toHaveBeenCalledWith(expect.stringMatching(/being edited/));
+    expect(deps.notify).toHaveBeenCalledWith(expect.stringMatching(/being edited/), { queueEvent: 'sending', queueCount: 2 });
     releaseEntry(session.queuedMessages[0]);
   });
 });

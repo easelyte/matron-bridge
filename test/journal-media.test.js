@@ -98,7 +98,7 @@ describe('createJournalMediaRouter — file/image', () => {
     });
     await route(session, { type: 'image', blobRef: 'img-h', contentType: 'image/heic', name: 'shot.heic' }, ctx);
     expect(deps.publishNotice).toHaveBeenCalledWith('convo-1',
-      expect.stringMatching(/can't see that image \(shot\.heic\) directly: the HEIC image could not be converted.*as a JPEG or PNG/));
+      expect.stringMatching(/can't see that image \(shot\.heic\) directly: the HEIC image could not be converted.*as a JPEG or PNG/), null, { failed: true });
     expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
   });
 
@@ -196,7 +196,7 @@ describe('createJournalMediaRouter — file/image', () => {
     await route(session, { type: 'file', blobRef: 'music', contentType: 'audio/mpeg', name: 'music.mp3' }, ctx);
     expect(deps.fetchTranscript).toHaveBeenCalledWith('music');
     expect(deps.transcribe).toHaveBeenCalledTimes(1);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', EMPTY_VOICE_NOTICE);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', EMPTY_VOICE_NOTICE, null, { failed: true });
     expect(deps.buildSavedBlocks).not.toHaveBeenCalled();
     expect(deps.injectBlocks).not.toHaveBeenCalled();
     expect(deps.injectText).not.toHaveBeenCalled();
@@ -215,17 +215,17 @@ describe('createJournalMediaRouter — file/image', () => {
     expect(warnings.some(w => /dropping/.test(w))).toBe(true);
     // The user must be told the attachment never reached claude — same as the
     // transcription-failure path — since the room already showed a success echo.
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/Couldn't fetch that attachment/));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/Couldn't fetch that attachment/), null, { failed: true });
   });
 
   it('a failed fetch labels the notice by declared kind (voice note / image)', async () => {
     const { route, deps } = makeRouter({ fetchMedia: vi.fn(async () => null) });
     await route(session, { type: 'file', blobRef: 'v', contentType: 'audio/ogg', name: 'v.ogg' }, ctx);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/Couldn't fetch that voice note/));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/Couldn't fetch that voice note/), null, { failed: true });
 
     deps.publishNotice.mockClear();
     await route(session, { type: 'image', blobRef: 'i', contentType: 'image/png', name: 'i.png' }, ctx);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/Couldn't fetch that image/));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/Couldn't fetch that image/), null, { failed: true });
   });
 
   it('an empty block list is dropped (never injects an empty turn)', async () => {
@@ -240,25 +240,25 @@ describe('createJournalMediaRouter — file/image', () => {
       type: 'file', blobRef: 'b', contentType: 'application/pdf', name: 'x.pdf', caption: 'look at this',
     }, ctx);
     expect(deps.injectBlocks).not.toHaveBeenCalled();
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/Couldn't deliver that attachment \(x\.pdf\)/));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/Couldn't deliver that attachment \(x\.pdf\)/), null, { failed: true });
   });
 
   it('an UNcaptioned attachment that produced no blocks also notifies — the room already showed a success echo', async () => {
     const { route, deps } = makeRouter({ buildSavedBlocks: vi.fn(() => []) });
     await route(session, { type: 'file', blobRef: 'b', contentType: 'application/pdf', name: 'x.pdf' }, ctx);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/Couldn't deliver that attachment \(x\.pdf\)/));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/Couldn't deliver that attachment \(x\.pdf\)/), null, { failed: true });
   });
 
   it('an image with no name that produced no blocks notices with the image label and no parenthetical', async () => {
     const { route, deps } = makeRouter({ buildSavedBlocks: vi.fn(() => []) });
     await route(session, { type: 'image', blobRef: 'i', contentType: 'image/png' }, ctx);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', "Couldn't deliver that image to claude.");
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', "Couldn't deliver that image to claude.", null, { failed: true });
   });
 
   it('an unavailable session (injectBlocks false) publishes an undeliverable notice', async () => {
     const { route, deps } = makeRouter({ injectBlocks: vi.fn(() => false) });
     await route(session, { type: 'file', blobRef: 'b', contentType: 'application/pdf', name: 'x.pdf' }, ctx);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/isn't available/));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/isn't available/), null, { failed: true });
   });
 
   it('never throws even when a dep throws — and notices the user', async () => {
@@ -267,7 +267,7 @@ describe('createJournalMediaRouter — file/image', () => {
     expect(deps.injectBlocks).not.toHaveBeenCalled();
     // The room already shows a success-style echo; an unexpected throw must
     // leave the same kind of journal notice the fetch-failure path does.
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringContaining("Couldn't deliver"));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringContaining("Couldn't deliver"), null, { failed: true });
   });
 
   it('a fetched audio/* type is transcribed even when the frame declared a generic type', async () => {
@@ -347,7 +347,7 @@ describe('createJournalMediaRouter — audio (voice note)', () => {
     });
     await route(session, { type: 'file', blobRef: 'v', contentType: 'audio/ogg' }, ctx);
     expect(deps.injectText).not.toHaveBeenCalled();
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/transcribe/));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/transcribe/), null, { failed: true });
     expect(warnings.some(w => /transcription failed/.test(w))).toBe(true);
   });
 
@@ -377,7 +377,7 @@ describe('createJournalMediaRouter — audio (voice note)', () => {
     });
     await route(session, { type: 'file', blobRef: 'v', contentType: 'audio/ogg' }, ctx);
     expect(deps.injectText).not.toHaveBeenCalled();
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', EMPTY_VOICE_NOTICE);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', EMPTY_VOICE_NOTICE, null, { failed: true });
   });
 });
 
@@ -421,7 +421,7 @@ describe('createJournalMediaRouter — voice note sent with the typed draft (cap
       mirrorText,
     });
     await route(session, audio({ caption: 'typed' }), ctx);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', '🎤 Could not transcribe that voice note.');
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', '🎤 Could not transcribe that voice note.', null, { failed: true });
     expect(deps.injectBlocks.mock.calls[0][1]).toEqual([{ type: 'text', text: 'typed' }]);
     expect(mirrorText).not.toHaveBeenCalled();
   });
@@ -429,7 +429,7 @@ describe('createJournalMediaRouter — voice note sent with the typed draft (cap
   it('a failed fetch still delivers the typed text', async () => {
     const { route, deps } = makeRouter({ fetchMedia: vi.fn(async () => null), mirrorText: vi.fn() });
     await route(session, audio({ caption: 'typed' }), ctx);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/voice note/));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/voice note/), null, { failed: true });
     expect(deps.injectBlocks.mock.calls[0][1]).toEqual([{ type: 'text', text: 'typed' }]);
   });
 
@@ -458,7 +458,7 @@ describe('createJournalMediaRouter — voice note sent with the typed draft (cap
       mirrorText,
     });
     await route(session, audio({ caption: 'typed' }), ctx);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/isn't available/));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/isn't available/), null, { failed: true });
     expect(mirrorText).not.toHaveBeenCalled();
   });
 });
@@ -558,7 +558,7 @@ describe('createJournalMediaRouter — video (frame extraction)', () => {
     expect(warnings.some((w) => /frame extraction failed/.test(w))).toBe(true);
     // The fallback is otherwise invisible: the user sees a normal "sent a
     // video" echo and claude gets an unreadable binary. Say so.
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/raw file/));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/raw file/), null, { failed: true });
   });
 
   it('falls back to the plain file path when buildVideoBlocks returns null/empty', async () => {
@@ -571,7 +571,7 @@ describe('createJournalMediaRouter — video (frame extraction)', () => {
     expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
     // Extraction ran and produced nothing — same user-visible outcome as a
     // throw, same notice.
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/raw file/));
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', expect.stringMatching(/raw file/), null, { failed: true });
   });
 
   it('routes video as a plain file when no buildVideoBlocks seam is wired (backwards compatible)', async () => {
@@ -668,7 +668,7 @@ describe('createJournalMediaRouter — transcript from the journal (transcribed 
     expect(deps.transcribe).not.toHaveBeenCalled();
     expect(deps.fetchMedia).not.toHaveBeenCalled();
     expect(deps.injectText).not.toHaveBeenCalled();
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_FAILED_NOTICE);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_FAILED_NOTICE, null, { failed: true });
   });
 
   it.each([
@@ -711,7 +711,7 @@ describe('createJournalMediaRouter — transcript from the journal (transcribed 
     });
     await route(session, voice, ctx);
     expect(deps.injectText).not.toHaveBeenCalled();
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', EMPTY_VOICE_NOTICE);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', EMPTY_VOICE_NOTICE, null, { failed: true });
   });
 
   it("journal 'failed' then a local whisper error keeps the generic notice", async () => {
@@ -721,7 +721,7 @@ describe('createJournalMediaRouter — transcript from the journal (transcribed 
       transcribe: vi.fn(async () => { throw new Error('whisper died'); }),
     });
     await route(session, voice, ctx);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', '🎤 Could not transcribe that voice note.');
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', '🎤 Could not transcribe that voice note.', null, { failed: true });
   });
 
   it('a throwing fetchTranscript falls back too (the router never throws)', async () => {
@@ -784,7 +784,7 @@ describe('createJournalMediaRouter — journal first, local whisper only when in
     expect(deps.fetchMedia).not.toHaveBeenCalled();
     expect(deps.injectText).not.toHaveBeenCalled();
     expect(deps.publishNotice).toHaveBeenCalledTimes(1);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_FAILED_NOTICE);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_FAILED_NOTICE, null, { failed: true });
     expect(JOURNAL_FAILED_NOTICE).toMatch(/journal couldn't transcribe/i);
     expect(JOURNAL_FAILED_NOTICE.startsWith("🎤 The journal couldn't transcribe that voice note")).toBe(true);
   });
@@ -812,7 +812,7 @@ describe('createJournalMediaRouter — journal first, local whisper only when in
     const { route, deps } = makeRouter({ fetchTranscript, requestTranscript, hasLocalWhisper: () => false });
     await route(session, voice, ctx);
     expect(fetchTranscript).toHaveBeenCalledTimes(1);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_BUSY_NOTICE);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_BUSY_NOTICE, null, { failed: true });
   });
 
   it('voice: a busy retry on a box with whisper falls back to it', async () => {
@@ -907,7 +907,7 @@ describe('createJournalMediaRouter — journal first, local whisper only when in
     expect(fetchTranscript).toHaveBeenCalledTimes(3);
     expect(deps.injectText).not.toHaveBeenCalled();
     expect(deps.publishNotice).toHaveBeenCalledTimes(1);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_BUSY_NOTICE);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_BUSY_NOTICE, null, { failed: true });
     expect(JOURNAL_BUSY_NOTICE).not.toMatch(/install-whisper/);
   });
 
@@ -922,7 +922,7 @@ describe('createJournalMediaRouter — journal first, local whisper only when in
     await route(session, voice, ctx);
     expect(fetchTranscript.mock.calls).toEqual([['vn-2'], ['vn-2', { waitS: 30 }], ['vn-2', { waitS: 30 }]]);
     expect(requestTranscript).not.toHaveBeenCalled();
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_BUSY_NOTICE);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_BUSY_NOTICE, null, { failed: true });
   });
 
   it('voice: pending at upload, done on the second extra wait, no local whisper → delivered', async () => {
@@ -954,7 +954,7 @@ describe('createJournalMediaRouter — journal first, local whisper only when in
     // 1 default GET + 3 waits of 30 s in all.
     expect(fetchTranscript).toHaveBeenCalledTimes(4);
     expect(fetchTranscript.mock.calls.slice(1).every((c) => c[1] && c[1].waitS === 30)).toBe(true);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_BUSY_NOTICE);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_BUSY_NOTICE, null, { failed: true });
   });
 
   it('voice: pending once, then failed, no local whisper → POST and two waits', async () => {
@@ -975,7 +975,7 @@ describe('createJournalMediaRouter — journal first, local whisper only when in
     await route(session, voice, ctx);
     expect(fetchTranscript).toHaveBeenCalledTimes(2);
     expect(deps.publishNotice).toHaveBeenCalledTimes(1);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_BUSY_NOTICE);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_BUSY_NOTICE, null, { failed: true });
   });
 
   it('voice: a queued retry, then the wait GET returns null, no local whisper → JOURNAL_BUSY_NOTICE', async () => {
@@ -984,7 +984,7 @@ describe('createJournalMediaRouter — journal first, local whisper only when in
     const { route, deps } = makeRouter({ fetchTranscript, requestTranscript, hasLocalWhisper: () => false });
     await route(session, voice, ctx);
     expect(requestTranscript).toHaveBeenCalledTimes(1);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_BUSY_NOTICE);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', JOURNAL_BUSY_NOTICE, null, { failed: true });
   });
 
   it('voice: a dropped wait GET on a box with whisper still falls back to it', async () => {
@@ -1014,7 +1014,7 @@ describe('createJournalMediaRouter — journal first, local whisper only when in
       }),
     });
     await route(session, voice, ctx);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', EMPTY_VOICE_NOTICE);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', EMPTY_VOICE_NOTICE, null, { failed: true });
   });
 
   it('voice: the journal done with no words, no local whisper → the empty-note notice', async () => {
@@ -1024,7 +1024,7 @@ describe('createJournalMediaRouter — journal first, local whisper only when in
       hasLocalWhisper: () => false,
     });
     await route(session, voice, ctx);
-    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', EMPTY_VOICE_NOTICE);
+    expect(deps.publishNotice).toHaveBeenCalledWith('convo-1', EMPTY_VOICE_NOTICE, null, { failed: true });
   });
 
   it('voice: a throwing requestTranscript is a missing retry, never a throw', async () => {

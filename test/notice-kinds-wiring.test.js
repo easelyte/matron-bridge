@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { noticeMeta } from '../lib/system-notice.js';
 import { describe, expect, it } from 'vitest';
 
-// Source-text assertions on index.js (the idiom of the other *-wiring tests:
-// index.js has no unit harness). Routine events get a payload.notice kind
-// at their emit sites; warnings stay untagged so the web app keeps them prominent.
+// Check notice publishers and their wiring without starting the bridge process.
 describe('extra notice kinds are set where the events already happen', () => {
   const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 
@@ -18,11 +18,11 @@ describe('extra notice kinds are set where the events already happen', () => {
     expect(body).toMatch(/return false;/);
   });
 
-  it('keeps both crash-restart notices untagged (print mode and interactive mode)', () => {
+  it('marks both crash-restart notices as failures in print and interactive modes', () => {
     const sites = index.match(/if \(restarted\.sendCallback\) \{\s*\n\s*restarted\.sendCallback\(\s*`\[Session crashed[\s\S]*?\);/g);
     expect(sites).toHaveLength(2);
     for (const site of sites) {
-      expect(site).not.toMatch(/sendKindNotice|noticeMeta/);
+      expect(site).toContain('{ failed: true }');
     }
     expect(index).not.toContain('crash_restart');
   });
@@ -44,24 +44,67 @@ describe('extra notice kinds are set where the events already happen', () => {
     expect(index).toContain("'🧭 This chat is no longer the Coordinator");
   });
 
-  it('tags the Codex active-writer error and leaves other turn errors untagged', () => {
+  it('marks the Codex active-writer notice as a failure', () => {
     const re = index.match(/(\/\\bthread \\S\+ already has an active writer\\b\/)\.test\(String\(error\)\)/);
     expect(re).not.toBeNull();
     const writer = new RegExp(re[1].slice(1, -1));
     expect(writer.test('thread 0199-abcd already has an active writer')).toBe(true);
     expect(writer.test('Codex turn interrupted.')).toBe(false);
     expect(writer.test('the thread already has an active writer in the pool')).toBe(false);
-    expect(index).toMatch(/active writer\\b\/\.test\(String\(error\)\) && sendKindNotice\(session, 'error', message\)/);
-    expect(index).toMatch(/if \(!taggedWriterNotice && session\.sendCallback\) session\.sendCallback\(message\);/);
+    expect(index).toMatch(/active writer\\b\/\.test\(String\(error\)\) && sendKindNotice\(session, 'error', message, noticeMeta\(/);
+    expect(index).toContain("noticeMeta('error', message, { failed: true })");
   });
 
-  it('keeps delivery failures untagged: dropped queued messages, a failed room flush, stranded room messages, a lost timer', () => {
-    // The web app collapses payload.notice rows, so these stay untagged to
-    // keep their full-width warning.
-    expect(index).toContain("journalPublishNotice(journalConvoIdFor(session), flushLine, flushed ? noticeMeta('queue', flushLine) : null);");
-    expect(index).toContain('journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages));');
-    expect(index).not.toContain('delivery_failed');
-    expect(index).not.toContain('crash_' + 'restart');
+  it('publishes the sleeping-session announcement and the dropped-queue failure with metadata', () => {
+    const published = [];
+    const context = {
+      JOURNAL_ENABLED: true,
+      journalPublisher: { publishText: (id, payload) => published.push({ id, ...payload }) },
+      claudePublish: { text: (text) => text, fields: (fields) => fields },
+      noticeMeta,
+      noticeSilent: () => false,
+      sessions: new Map(),
+      console,
+      resumePersistedSession: () => ({}),
+      journalConvoIdFor: () => 'convo',
+      plain: () => null,
+    };
+    for (const fn of ['journalPublishNotice', 'resumeSleepingSession', 'notifyUndeliveredQueue']) {
+      const start = index.indexOf(`function ${fn}(`);
+      expect(start).toBeGreaterThan(-1);
+      runInNewContext(index.slice(start, index.indexOf('\n}\n', start) + 2), context);
+    }
+    context.resumeSleepingSession('room', {}, 'convo', '⏳ Waking this chat up.');
+    context.notifyUndeliveredQueue({}, [[{ type: 'text', text: 'message' }]]);
+    expect(published).toEqual([
+      { id: 'convo', body: '⏳ Waking this chat up.', from: 'assistant',
+        notice: { kind: 'resume', icon: '⏳', summary: 'Waking this chat up.', resume_event: 'resuming' } },
+      { id: 'convo', body: "⚠️ Couldn't deliver your queued message — the session ended before it was sent.",
+        from: 'assistant', notice: { failed: true } },
+    ]);
+  });
+
+  it('mirrors failure metadata and leaves the notice’s silence policy in place', async () => {
+    const published = [];
+    const context = {
+      sessions: new Map([['room', {}]]),
+      claudePublish: { text: (text) => text },
+      noticeMeta,
+      noticeSilent: (notice) => notice?.kind === 'control',
+      flushingReplyCauses: null,
+      journalPublish: (_session, method, payload) => published.push({ method, ...payload }),
+    };
+    const start = index.indexOf('async function sendToRoom(');
+    runInNewContext(index.slice(start, index.indexOf('\n}\n', start) + 2), context);
+    const notice = noticeMeta('control', 'Could not change the model.');
+    await context.sendToRoom('room', 'Could not change the model.', { notice, failed: true });
+    await context.sendToRoom('room', 'Could not deliver the message.', { failed: true });
+    expect(published).toEqual([
+      { method: 'publishText', body: 'Could not change the model.', from: 'assistant',
+        notice: { ...notice, failed: true }, silent: true },
+      { method: 'publishText', body: 'Could not deliver the message.', from: 'assistant', notice: { failed: true } },
+    ]);
+    expect(notice).not.toHaveProperty('failed');
   });
 
   it('adds no turn-start marker: no turn_start key is published', () => {

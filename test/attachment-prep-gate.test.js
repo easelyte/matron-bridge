@@ -60,7 +60,7 @@ describe('attachment preparation and delivery', () => {
     pending.resolve({ buffer: Buffer.from('bytes') });
     await run;
     expect(h.deps.buildSavedBlocks).not.toHaveBeenCalled();
-    expect(h.deps.publishNotice).toHaveBeenCalledWith('conversation', expect.stringContaining('session ended'));
+    expect(h.deps.publishNotice).toHaveBeenCalledWith('conversation', expect.stringContaining('session ended'), null, { failed: true });
     expect(h.route.hasInflightMedia(h.session)).toBe(false);
   });
 
@@ -82,7 +82,7 @@ describe('attachment preparation and delivery', () => {
     await h.route(h.session, media);
     expect(h.deps.injectBlocks).not.toHaveBeenCalled();
     expect(h.deps.queueMedia).not.toHaveBeenCalled();
-    expect(h.deps.publishNotice).toHaveBeenCalledWith('conversation', expect.stringContaining('session ended'));
+    expect(h.deps.publishNotice).toHaveBeenCalledWith('conversation', expect.stringContaining('session ended'), null, { failed: true });
   });
 
   it('keeps an incomplete batch gated, then releases the gate when a stale partial batch is dropped', async () => {

@@ -22,21 +22,21 @@ describe('Codex journal publication', () => {
     expect(h.session._codexLoginId).toBeNull(); expect(h.session._codexMetadata).toBeNull();
     expect(onLoginComplete).toHaveBeenCalledExactlyOnceWith(h.session);
     expect(h.notice).toHaveBeenCalledTimes(1);
-    expect(h.notice).toHaveBeenCalledWith(h.session, expect.stringContaining('login completed'));
+    expect(h.notice).toHaveBeenCalledWith(h.session, expect.stringContaining('login completed'), { failed: false });
   });
   it('reports an expired device code without releasing queued input', () => {
     const onLoginComplete = vi.fn(); const h = setup({ onLoginComplete });
     h.session._codexLoginId = 'expired';
     h.codex.emit('account', { method: 'account/login/completed', params: { loginId: 'expired', success: false, error: 'Device code expired' } });
     expect(h.session._codexLoginId).toBeNull(); expect(onLoginComplete).not.toHaveBeenCalled();
-    expect(h.notice).toHaveBeenCalledWith(h.session, expect.stringContaining('Device code expired'));
+    expect(h.notice).toHaveBeenCalledWith(h.session, expect.stringContaining('Device code expired'), { failed: true });
   });
   it('abandons login on connection loss and ignores late completion', () => {
     const h = setup(); h.session._codexLoginId = 'lost';
     h.codex.emit('connection-reset');
     h.codex.emit('account', { method: 'account/login/completed', params: { loginId: 'lost', success: true } });
     expect(h.session._codexLoginId).toBeNull();
-    expect(h.notice).toHaveBeenCalledExactlyOnceWith(h.session, expect.stringContaining('sign-in was interrupted'));
+    expect(h.notice).toHaveBeenCalledExactlyOnceWith(h.session, expect.stringContaining('sign-in was interrupted'), { failed: true });
   });
   it('announces manual compaction and confirms once only after a successful turn exit', () => {
     const h = setup(); h.codex.operation = { kind: 'compact' };

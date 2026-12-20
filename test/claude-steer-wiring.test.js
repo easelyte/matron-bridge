@@ -259,7 +259,7 @@ describe('shared running-turn writer', () => {
     expect(h.session.queuedMessages).toBeNull();
     expect(h.context.notifyQueuedMessage).not.toHaveBeenCalled();
     expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo',
-      "⚠️ Couldn't deliver your queued message — the session ended before it was sent.");
+      "⚠️ Couldn't deliver your queued message — the session ended before it was sent.", null, { failed: true });
   });
 
   it.each([userCause, null])('restores text editing on a failed typed steer with causes %j', (causes) => {
@@ -301,7 +301,7 @@ describe('shared running-turn writer', () => {
     expect(h.context.sessions.has('room')).toBe(false);
     expect(h.context.journalPublishNotice).toHaveBeenCalledExactlyOnceWith('convo', count > 1
       ? "⚠️ Couldn't deliver 2 queued messages — the session ended before they were sent."
-      : "⚠️ Couldn't deliver your queued message — the session ended before it was sent.");
+      : "⚠️ Couldn't deliver your queued message — the session ended before it was sent.", null, { failed: true });
   });
 
   it('carries an EPIPE requeue through auto-restart without an undelivered notice', () => {
@@ -349,7 +349,7 @@ describe('shared running-turn writer', () => {
     h.context.closeSession(h.session, h.session.proc.exitCode);
     expect(h.context.notifyQueuedMessage).not.toHaveBeenCalled();
     expect(h.context.journalPublishNotice).toHaveBeenCalledExactlyOnceWith('convo',
-      "⚠️ Couldn't deliver your queued message — the session ended before it was sent.");
+      "⚠️ Couldn't deliver your queued message — the session ended before it was sent.", null, { failed: true });
   });
 
   it.each([false, true])('leaves transferred queue notices to the replacement (steering enabled: %s)', (steerEnabled) => {
@@ -394,7 +394,7 @@ describe('shared running-turn writer', () => {
     h.context.flushQueue(h.session, queued, { convoId: 'convo', entries: [] });
     h.context.killSession(h.session);
     expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo',
-      "⚠️ Couldn't deliver 2 queued messages — the session ended before they were sent.");
+      "⚠️ Couldn't deliver 2 queued messages — the session ended before they were sent.", null, { failed: true });
     expect(h.context.notifyQueuedMessage).not.toHaveBeenCalled();
     h.context.killSession(h.session);
     expect(h.context.journalPublishNotice).toHaveBeenCalledTimes(1);
@@ -431,7 +431,7 @@ describe('shared running-turn writer', () => {
     if (exit === 'kill') h.context.killSession(h.session);
     h.context.closeSession(h.session, 0);
     expect(h.context.journalPublishNotice).toHaveBeenCalledExactlyOnceWith('convo',
-      "⚠️ Couldn't deliver 3 queued messages — the session ended before they were sent.");
+      "⚠️ Couldn't deliver 3 queued messages — the session ended before they were sent.", null, { failed: true });
   });
 
   it('forgets normally answered question cards without retiring them again on echo', () => {
@@ -461,7 +461,7 @@ describe('shared running-turn writer', () => {
     expect(h.context.inflightMarker.noteTurnEnd).not.toHaveBeenCalled();
     expect(h.context.journalSessionState).not.toHaveBeenCalled();
     expect(h.context.journalActivity).not.toHaveBeenCalled();
-    expect(sendCallback).toHaveBeenCalledExactlyOnceWith('Could not send the message to Claude: EPIPE');
+    expect(sendCallback).toHaveBeenCalledExactlyOnceWith('Could not send the message to Claude: EPIPE', { failed: true });
     expect(h.session._steered.size).toBe(0);
   });
 
@@ -1068,7 +1068,7 @@ describe('second review: settling, cancellation, order, teardown', () => {
     h.session.alive = false;
     h.context.handleClaudeEvent(h.session, lifecycle('cancelled'));
     expect(h.session.queuedMessages).toBeNull();
-    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', expect.stringContaining('could not be queued again'));
+    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', expect.stringContaining('could not be queued again'), null, { failed: true });
   });
 
   it('requeued steers go in original order, after a leading /compact, ahead of later messages, cards in lockstep', () => {
@@ -1105,7 +1105,7 @@ describe('second review: settling, cancellation, order, teardown', () => {
     expect(h.session.queuedMessages).toBeNull();
     expect(h.session._steered).toBeNull();
     expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo',
-      "⚠️ Couldn't deliver your queued message — the session ended before it was sent.");
+      "⚠️ Couldn't deliver your queued message — the session ended before it was sent.", null, { failed: true });
   });
 
   it('the exit handler requeues only in its auto-restart branch, before the queue is copied', () => {
@@ -1504,7 +1504,7 @@ describe('auto-steer into a running Codex app-server turn', () => {
     expect(h.session.queueNotifications[1].plain).toBe('📨 Queued (1): and the docs');
     expect(h.session.queueNotifications.every((n) => n.id)).toBe(true);
     expect(h.queueRelease.noteQueued).toHaveBeenCalledTimes(2);
-    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', notice);
+    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', notice, null, { failed: true });
     expect(h.context.commitDispatchedUserTurn).not.toHaveBeenCalled();
     expect(h.session.codex.steer).toHaveBeenCalledTimes(1);
   });
@@ -1534,7 +1534,7 @@ describe('auto-steer into a running Codex app-server turn', () => {
     pending.resolve(false);
     await settle();
     expect(h.session.queuedMessages.map((e) => e[0].text)).toEqual(['first', 'second']);
-    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', 'Codex could not steer the turn before it ended. Your messages go out as the next turn.');
+    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', 'Codex could not steer the turn before it ended. Your messages go out as the next turn.', null, { failed: true });
     expect(h.context.flushPendingSessionQueue).toHaveBeenCalledTimes(1);
   });
 
@@ -1576,7 +1576,7 @@ describe('auto-steer into a running Codex app-server turn', () => {
     finish(pending);
     await settle();
     const undelivered = h.context.journalPublishNotice.mock.calls.filter(([, text]) => /may not have been delivered/.test(text));
-    expect(undelivered).toEqual([['convo', '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.']]);
+    expect(undelivered).toEqual([['convo', '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.', null, { failed: true }]]);
   });
 
   it('a session that dies without killSession still reports a refused pending steer', async () => {
@@ -1586,7 +1586,7 @@ describe('auto-steer into a running Codex app-server turn', () => {
     h.session.alive = false;
     pending.resolve(false);
     await settle();
-    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.');
+    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.', null, { failed: true });
   });
 
   it('a restart mid-steer keeps the message queued, with a card, for the replacement', () => {
@@ -1597,6 +1597,6 @@ describe('auto-steer into a running Codex app-server turn', () => {
     expect(h.session.queueNotifications).toHaveLength(1);
     expect(h.session.queueNotifications[0].id).toBeTruthy();
     expect(h.session._codexUncertainSteer).toBe(true);
-    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', 'Restart interrupted a message sent into the running turn before Codex confirmed it. It is retained but held; check the response before resending.');
+    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', 'Restart interrupted a message sent into the running turn before Codex confirmed it. It is retained but held; check the response before resending.', null, { failed: true });
   });
 });

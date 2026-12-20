@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, splitLeadingIcon, NOTICE_SUMMARY_MAX,
-  NOTICE_KINDS, NEVER_SILENT_BY_ALL, parseSilentNoticeKinds, isSilentNotice,
+  NOTICE_KINDS, NEVER_SILENT_BY_ALL, QUEUE_EVENTS, RESUME_EVENTS, parseSilentNoticeKinds, isSilentNotice,
   DISPLAY_MODES, DISPLAY_MODE_SILENT_KINDS, displayModeOf, silentKindsForMode, createSilentNotices, displayModeNoticesEnabled,
 } from '../lib/system-notice.js';
 import { readFileSync } from 'node:fs';
@@ -179,7 +179,7 @@ describe('Coordinator switch and active-writer notices', () => {
 
 describe('MATRON_SILENT_NOTICE_KINDS', () => {
   it('lists every kind the icons know, by the same names', () => {
-    expect(NOTICE_KINDS).toEqual(['consent', 'unseen', 'routine', 'alert', 'control', 'room', 'invite', 'spawn', 'reminder', 'handoff', 'queue', 'restart', 'slow_tool']);
+    expect(NOTICE_KINDS).toEqual(['consent', 'unseen', 'routine', 'alert', 'control', 'room', 'invite', 'spawn', 'reminder', 'handoff', 'queue', 'restart', 'resume', 'slow_tool']);
   });
 
   it('unset or empty quiets nothing', () => {
@@ -201,7 +201,7 @@ describe('MATRON_SILENT_NOTICE_KINDS', () => {
 
   it('"all" quiets every tagged notice but the ones that exist to interrupt, never an untagged line', () => {
     const s = parseSilentNoticeKinds('all');
-    expect(NEVER_SILENT_BY_ALL).toEqual(['unseen', 'alert']);
+    expect(NEVER_SILENT_BY_ALL).toEqual(['unseen', 'alert', 'resume']);
     for (const kind of NOTICE_KINDS) expect(isSilentNotice({ kind }, s)).toBe(!NEVER_SILENT_BY_ALL.includes(kind));
     expect(isSilentNotice(null, s)).toBe(false);
     expect(isSilentNotice({}, s)).toBe(false);
@@ -417,3 +417,43 @@ describe('noticeMeta reminder ids and event', () => {
   });
 });
 
+
+describe('noticeMeta queue, resume and failure fields', () => {
+  it('accepts each queue event and a non-negative integer count', () => {
+    expect(QUEUE_EVENTS).toEqual(['queued', 'sending', 'delivered']);
+    for (const event of QUEUE_EVENTS) {
+      expect(noticeMeta('queue', 'x', { queueEvent: event, queueCount: 0 }))
+        .toMatchObject({ queue_event: event, queue_count: 0 });
+    }
+  });
+
+  it('accepts each resume event and lets resume be silenced by name', () => {
+    expect(RESUME_EVENTS).toEqual(['resuming', 'resumed', 'failed']);
+    for (const event of RESUME_EVENTS) {
+      const notice = noticeMeta('resume', 'x', { resumeEvent: event });
+      expect(notice).toMatchObject({ kind: 'resume', resume_event: event });
+      expect(isSilentNotice(notice, parseSilentNoticeKinds('all'))).toBe(false);
+      expect(isSilentNotice(notice, parseSilentNoticeKinds('all, RESUME'))).toBe(true);
+      for (const mode of DISPLAY_MODES) {
+        expect(isSilentNotice(notice, silentKindsForMode(mode))).toBe(false);
+      }
+    }
+  });
+
+  it('omits absent, invalid and wrong-kind options', () => {
+    for (const queueCount of [null, -1, 0.5, '2', Infinity]) {
+      const notice = noticeMeta('queue', 'x', { queueCount, queueEvent: 'cancelled' });
+      expect(notice).not.toHaveProperty('queue_count');
+      expect(notice).not.toHaveProperty('queue_event');
+    }
+    expect(noticeMeta('resume', 'x', { resumeEvent: 'queued' })).not.toHaveProperty('resume_event');
+    expect(noticeMeta('control', 'x', {
+      queueCount: 2, queueEvent: 'queued', resumeEvent: 'resumed', failed: false,
+    })).toEqual(noticeMeta('control', 'x'));
+  });
+
+  it('adds only an explicit true failure flag and keeps the existing tag', () => {
+    expect(noticeMeta('spawn', 'x', { failed: true })).toEqual({ ...noticeMeta('spawn', 'x'), failed: true });
+    expect(noticeMeta('spawn', 'x', { failed: 'true' })).not.toHaveProperty('failed');
+  });
+});

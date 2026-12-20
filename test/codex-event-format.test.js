@@ -700,7 +700,7 @@ describe('formatAndRoute known protocol events', () => {
     expect(calls.some(isRawJsonBody)).toBe(false);
     expect(calls.filter(call => call.method === 'publishText')).toEqual([{
       method: 'publishText',
-      args: [ctx.convoId, { body: '⚠️ Codex error: `unexpected status 404 Not Found`', from: 'assistant' }],
+      args: [ctx.convoId, { body: '⚠️ Codex error: `unexpected status 404 Not Found`', from: 'assistant', notice: { failed: true } }],
     }]);
     expect(ctx.state.unparsed).toBe(0);
   });
