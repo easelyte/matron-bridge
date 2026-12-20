@@ -700,7 +700,7 @@ describe('formatAndRoute known protocol events', () => {
     expect(calls.some(isRawJsonBody)).toBe(false);
     expect(calls.filter(call => call.method === 'publishText')).toEqual([{
       method: 'publishText',
-      args: [ctx.convoId, { body: '⚠️ Codex error: `unexpected status 404 Not Found`', from: 'assistant', notice: { failed: true } }],
+      args: [ctx.convoId, { body: '⚠️ Codex error: `unexpected status 404 Not Found`', from: 'assistant' }],
     }]);
     expect(ctx.state.unparsed).toBe(0);
   });
@@ -724,8 +724,9 @@ describe('formatAndRoute known protocol events', () => {
     formatAndRoute({ type: 'turn.failed', message: 'stream disconnected' }, ctx);
 
     expect(calls.some(isRawJsonBody)).toBe(false);
-    const bodies = calls.filter(call => call.method === 'publishText').map(call => call.args[1].body);
-    expect(bodies).toEqual(['partial answer', '⚠️ Codex turn failed: `stream disconnected`']);
+    const messages = calls.filter(call => call.method === 'publishText').map(call => call.args[1]);
+    expect(messages.map(message => message.body)).toEqual(['partial answer', '⚠️ Codex turn failed: `stream disconnected`']);
+    expect(messages[1]).not.toHaveProperty('notice');
     expect(calls).toContainEqual({ method: 'publishActivity', args: [ctx.convoId, 'idle'] });
     expect(ctx.state.terminalSeen).toBe(true);
   });

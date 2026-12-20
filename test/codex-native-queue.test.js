@@ -62,6 +62,9 @@ describe('bridge send-now steering', () => {
     h.ack(false); await settle();
     expect(h.session.queuedMessages).toEqual(h.batch); expect(h.session._codexUncertainSteer).toBe(true);
     expect(h.context.flushPendingSessionQueue).not.toHaveBeenCalled(); expect(h.context.commitDispatchedUserTurn).not.toHaveBeenCalled();
+    expect(h.context.journalPublishNotice).toHaveBeenCalledWith(
+      'convo', expect.stringContaining('Codex did not confirm delivery.'), null, { failed: false },
+    );
   });
   it('ignores an acknowledgement from a replaced session', async () => {
     const h = setup(); h.flush(); h.context.sessions.set('room', { alive: true }); h.ack(true); await settle();

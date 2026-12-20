@@ -55,7 +55,14 @@ describe('extra notice kinds are set where the events already happen', () => {
     expect(index).toContain("noticeMeta('error', message, { failed: true })");
   });
 
-  it('publishes the sleeping-session announcement and the dropped-queue failure with metadata', () => {
+  it('keeps failed room flushes and stranded room messages untagged', () => {
+    // The web app compacts payload.notice rows.
+    expect(index).toMatch(/journalPublishNotice\(journalConvoIdFor\(session\), flushLine,\s*flushed \? noticeMeta\('queue', flushLine, \{ queueEvent: 'delivered', queueCount: pending \}\) : null\);/);
+    expect(index).toContain('journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages));');
+    expect(index).not.toContain('delivery_failed');
+  });
+
+  it('tags the sleeping-session announcement and publishes the dropped-queue failure without payload.notice', () => {
     const published = [];
     const context = {
       JOURNAL_ENABLED: true,
@@ -80,8 +87,27 @@ describe('extra notice kinds are set where the events already happen', () => {
       { id: 'convo', body: '⏳ Waking this chat up.', from: 'assistant',
         notice: { kind: 'resume', icon: '⏳', summary: 'Waking this chat up.', resume_event: 'resuming' } },
       { id: 'convo', body: "⚠️ Couldn't deliver your queued message — the session ended before it was sent.",
-        from: 'assistant', notice: { failed: true } },
+        from: 'assistant' },
     ]);
+  });
+
+  it('only adds failure metadata when the journal notice has a kind', () => {
+    const published = [];
+    const context = {
+      JOURNAL_ENABLED: true,
+      journalPublisher: { publishText: (_id, payload) => published.push(payload) },
+      claudePublish: { text: (text) => text, fields: (fields) => fields },
+      noticeMeta,
+      noticeSilent: () => false,
+      console,
+    };
+    const start = index.indexOf('function journalPublishNotice(');
+    runInNewContext(index.slice(start, index.indexOf('\n}\n', start) + 2), context);
+    const message = 'Could not deliver the message.';
+    context.journalPublishNotice('convo', message, null, { failed: true });
+    context.journalPublishNotice('convo', message, noticeMeta('room', message), { failed: true });
+    expect(published[0]).toEqual({ body: message, from: 'assistant' });
+    expect(published[1].notice).toMatchObject({ kind: 'room', failed: true });
   });
 
   it('mirrors failure metadata and leaves the notice’s silence policy in place', async () => {
@@ -102,7 +128,7 @@ describe('extra notice kinds are set where the events already happen', () => {
     expect(published).toEqual([
       { method: 'publishText', body: 'Could not change the model.', from: 'assistant',
         notice: { ...notice, failed: true }, silent: true },
-      { method: 'publishText', body: 'Could not deliver the message.', from: 'assistant', notice: { failed: true } },
+      { method: 'publishText', body: 'Could not deliver the message.', from: 'assistant' },
     ]);
     expect(notice).not.toHaveProperty('failed');
   });

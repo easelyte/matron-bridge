@@ -127,8 +127,8 @@ describe('display mode wiring', () => {
     const client = readFileSync(new URL('../lib/session-control-client.js', import.meta.url), 'utf8');
     expect(client).toMatch(/notify\(ctx\.convoId, text, \{ failed: frame\.ok !== true \}\)/);
     expect(client).toMatch(/\{ action: ctx\.action \}\), \{ failed: true \}\)/);
-    // Spawn: every outcome but 'started' is loud.
-    expect(index).toMatch(/notifyParent: \(\{ session, convoId, text, requestId, outcome \}\) => \{[\s\S]*?\{ failed: outcome !== 'started' \}\)/);
+    // The failed spawn outcome carries the flag.
+    expect(index).toMatch(/notifyParent: \(\{ session, convoId, text, requestId, outcome \}\) => \{[\s\S]*?\{ failed: outcome === 'failed' \}\)/);
     const spawn = readFileSync(new URL('../lib/agent-spawn.js', import.meta.url), 'utf8');
     expect(spawn.match(/outcome: frame\.outcome \}/g)).toHaveLength(2);
   });

@@ -57,7 +57,10 @@ describe('wake route', () => {
     expect(res.status).toBe(503);
     expect(res.body.error).toEqual(expect.any(String));
     expect(deps.routeText).not.toHaveBeenCalled();
-    expect(deps.publishNotice).toHaveBeenCalledWith(expect.stringContaining('was not delivered'), null, { failed: true });
+    expect(deps.publishNotice).toHaveBeenCalledWith(expect.stringContaining('was not delivered'), null, {
+      notice: expect.objectContaining({ kind: 'resume', resume_event: 'failed' }),
+      failed: true,
+    });
   });
 
   it('coalesces a second wake within the window while the first is still pending', async () => {

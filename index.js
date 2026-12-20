@@ -8131,7 +8131,7 @@ function notifyUnconfirmedSteer(session, steerPending, count) {
   steerPending.reported = true;
   journalPublishNotice(journalConvoIdFor(session), count > 1
     ? `⚠️ ${count} messages sent into the running turn may not have been delivered: the session ended before Codex confirmed them.`
-    : '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.', null, { failed: true });
+    : '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.');
 }
 
 function flushQueue(session, queued, releaseSnapshot = null) {
@@ -8224,7 +8224,8 @@ function flushQueue(session, queued, releaseSnapshot = null) {
         ? 'Codex did not confirm delivery. Your messages are retained, but will not resend automatically. Check the response before choosing Send or Cancel.'
         : session.busy
           ? 'Codex could not steer this turn. Your messages are still queued for its end.'
-          : 'Codex could not steer the turn before it ended. Your messages go out as the next turn.', null, { failed: true });
+          : 'Codex could not steer the turn before it ended. Your messages go out as the next turn.',
+        null, { failed: !session._codexUncertainSteer });
       afterCard(published);
     }).catch(() => {
       session._codexSteerPending = false;
@@ -8239,7 +8240,7 @@ function flushQueue(session, queued, releaseSnapshot = null) {
       restore();
       onRestored?.();
       session._codexUncertainSteer = true;
-      journalPublishNotice(snapshot.convoId, plain('codexDeliveryUncertain') ?? 'Could not confirm Codex delivery. Messages retained; check before resending.', null, { failed: true });
+      journalPublishNotice(snapshot.convoId, plain('codexDeliveryUncertain') ?? 'Could not confirm Codex delivery. Messages retained; check before resending.');
     });
     return 'deferred';
   }
@@ -8408,7 +8409,7 @@ async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = nu
       // Preserve the silence policy of the existing notice when adding queue metadata.
       const tagged = notice || (queueEvent ? noticeMeta('queue', claudePublish.text(text), { queueEvent, queueCount }) : null);
       const payload = { body: text, from: 'assistant', ...journalSession._journalMessageModel, ...(tagged ? { notice: tagged } : {}), ...(noticeSilent(notice, { failed }) ? { silent: true } : {}) };
-      if (failed === true) payload.notice = { ...tagged, failed: true };
+      if (tagged && failed === true) payload.notice = { ...tagged, failed: true };
       // An agent reply names what started its turn, so a client can show the
       // replies to the user's own messages apart from the rest. Only a reply
       // flushResponse is sending carries them (bridge lines that come through
@@ -9444,7 +9445,11 @@ async function handleCommand(roomId, text, sendReply) {
       // A removed bridge-made worktree cannot be resumed (see createSession).
       const removedWorktree = worktreeRemovedForResume(actualWorkdir, selectedAgent, resumeSessionId);
       if (removedWorktree) {
-        await sendReply(new WorktreeRemovedError(removedWorktree).message, { failed: true });
+        const message = new WorktreeRemovedError(removedWorktree).message;
+        await sendReply(message, {
+          notice: noticeMeta('resume', claudePublish.text(message), { resumeEvent: 'failed' }),
+          failed: true,
+        });
         return;
       }
       const session = createSession(sessionRoomId, actualWorkdir, resumeSessionId, {
@@ -10393,8 +10398,8 @@ async function handleCommand(roomId, text, sendReply) {
 // session at all). Fails open like every other journal call.
 // `notice` ({kind, icon, summary}, lib/system-notice.js) marks a notice the
 // apps may show as one compact row that expands to `body`.
-// `failed` marks a notice that reports a failure: the display mode never
-// silences it (an explicit MATRON_SILENT_NOTICE_KINDS still can).
+// `failed` marks a failure on a tagged notice. Its kind still determines
+// whether the notice is silent.
 // `silent` marks a line that is only a record (see timerCardPayload): the
 // journal and the apps show it and tell nobody.
 function journalPublishNotice(convoId, body, notice = null, { silent = false, failed = false, queueEvent = null, queueCount = null } = {}) {
@@ -10407,7 +10412,7 @@ function journalPublishNotice(convoId, body, notice = null, { silent = false, fa
     // Preserve the silence policy of the existing notice when adding queue metadata.
     const tagged = notice || (queueEvent ? noticeMeta('queue', body, { queueEvent, queueCount }) : null);
     const payload = { body, from: 'assistant', ...(tagged ? { notice: tagged } : {}), ...(silent || noticeSilent(notice, { failed }) ? { silent: true } : {}) };
-    if (failed === true) payload.notice = { ...tagged, failed: true };
+    if (tagged && failed === true) payload.notice = { ...tagged, failed: true };
     journalPublisher.publishText(convoId, payload);
   } catch (e) {
     try { console.warn(`[journal-input] notice publish failed: ${e.message}`); } catch { /* logging must never throw */ }
@@ -12837,8 +12842,9 @@ function flushRoomInbox(session) {
   const pending = roomDelivery.pendingCount(session.roomId);
   const sent = queued - pending;
   const flushLine = flushed ? formatRoomDeliveredNotice(sent) : formatRoomDeliveryFailedNotice(sent);
+  // Keep failed room flushes full width in clients that compact tagged notices.
   journalPublishNotice(journalConvoIdFor(session), flushLine,
-    flushed ? noticeMeta('queue', flushLine, { queueEvent: 'delivered', queueCount: pending }) : null, { failed: !flushed });
+    flushed ? noticeMeta('queue', flushLine, { queueEvent: 'delivered', queueCount: pending }) : null);
 }
 
 // Hybrid idle/busy delivery of room messages into local sessions
@@ -13209,7 +13215,7 @@ function deliverRoomFrameTo(room, frame) {
       const convoId = live ? journalConvoIdFor(session) : sleepingConvoIdFor(room.sessionRoomId);
       if (convoId) {
         journalPublishNotice(convoId, formatRoomMessageNotice({ from: echoFrom, body, roomTitle, roomId: frame.convo_id }), roomNoticeMeta({ from: echoFrom, body }));
-        journalPublishNotice(convoId, ROOM_MUTED_NOT_DELIVERED_NOTICE, null, { failed: true });
+        journalPublishNotice(convoId, ROOM_MUTED_NOT_DELIVERED_NOTICE);
       }
     }
     return;
@@ -14015,7 +14021,7 @@ function journalEvictConvoInput(session) {
   roomDelivery.dropSession(session?.roomId);
   const convoId = journalConvoIdFor(session);
   if (strandedRoomMessages && convoId) {
-    journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages), null, { failed: true });
+    journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages));
   }
   if (convoId) {
     journalInputConsumer.evictConvo(convoId, {
@@ -14416,8 +14422,8 @@ function makeWakeHandler(convoId, text) {
     findSession: (id) => findSessionByClaudeSessionId(id),
     resumeConvo: (id) => journalResumeConvo(id),
     routeText: (session, t) => journalRouteTextToSession(session, t, { bridgeOrigin: true }),
-    publishNotice: (message, session, options) => journalPublishNotice(
-      session ? journalConvoIdFor(session) : convoId, message, null, options),
+    publishNotice: (message, session, { notice = null, ...options } = {}) => journalPublishNotice(
+      session ? journalConvoIdFor(session) : convoId, message, notice, options),
     isPending: (session) => !!(session.busy || session.queuedMessages?.length || session._resumeOutbox?.length),
   });
 }
@@ -14854,15 +14860,14 @@ agentSpawnHandlers = createAgentSpawnHandlers({
   // lands somewhere the user can actually read it instead of being dropped
   // on the floor.
   notifyParent: ({ session, convoId, text, requestId, outcome }) => {
-    // Every outcome but 'started' is one the user may need to act on: loud.
-    if (convoId) journalPublishNotice(convoId, text, noticeMeta('spawn', text), { failed: outcome !== 'started' });
+    if (convoId) journalPublishNotice(convoId, text, noticeMeta('spawn', text), { failed: outcome === 'failed' });
     if (session) {
       // The turn names the spawn the journal decided; the 'spawn' bucket is
       // no real room, so with no request id there is no cause at all.
       const cause = typeof requestId === 'string' && requestId ? spawnOutcomeCause(requestId) : null;
       roomDelivery.deliver(session, session.roomId, { roomId: 'spawn', roomTitle: 'spawn', from: 'bridge', body: text, at: Date.now(), cause });
     } else if (!convoId) {
-      journalPublishNotice(JOURNAL_CONTROL_CONVO_ID, text, null, { failed: outcome !== 'started' });
+      journalPublishNotice(JOURNAL_CONTROL_CONVO_ID, text);
     }
   },
   log: console,
@@ -16890,7 +16895,7 @@ function killSession(session, signal = 'SIGTERM', { preserveQueue = false } = {}
     session._codexUncertainSteer = true;
     journalPublishNotice(journalConvoIdFor(session), steerPending.auto
       ? 'Restart interrupted a message sent into the running turn before Codex confirmed it. It is retained but held; check the response before resending.'
-      : 'Restart interrupted a send-now acknowledgement. Messages are retained but held; check the response before resending.', null, { failed: true });
+      : 'Restart interrupted a send-now acknowledgement. Messages are retained but held; check the response before resending.');
   } else if (!preserveQueue && steerPending?.queued?.length) {
     // Nothing carries the batch on: say so now rather than when (or if) the
     // steer's answer arrives for a dead session.

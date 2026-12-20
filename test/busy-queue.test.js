@@ -934,7 +934,9 @@ describe('resolveQueueReleaseTap — structured entry path (stable-id)', () => {
       }),
     });
     expect(notify).toHaveBeenCalledTimes(1);
-    expect(notify.mock.calls[0][0]).toBe('⚡ Sending 2 queued messages now:\n  1. a\n  2. b');
+    expect(notify).toHaveBeenCalledWith('⚡ Sending 2 queued messages now:\n  1. a\n  2. b', {
+      queueEvent: 'delivered', queueCount: 0,
+    });
   });
 
   it('send: a rejected flush echoes nothing — the messages did not go out', () => {
@@ -1289,8 +1291,9 @@ describe('resolveQueueReleaseTap — send_one (structured, stable-id)', () => {
       }),
     });
     expect(notify).toHaveBeenCalledTimes(1);
-    expect(notify.mock.calls[0][0])
-      .toBe('⚡ Sending 1 queued message now:\n  1. b\n— the other 2 messages stay queued.');
+    expect(notify).toHaveBeenCalledWith('⚡ Sending 1 queued message now:\n  1. b\n— the other 2 messages stay queued.', {
+      queueEvent: 'delivered', queueCount: 2,
+    });
   });
 
   it('a refused flush echoes nothing — the message did not go out', () => {
@@ -1383,7 +1386,9 @@ describe('compact-first batch split', () => {
     expect(session.queuedMessages).toHaveLength(2);
     expect(session.queueNotifications.map(n => n.id)).toEqual(['pr_1::0', 'pr_2::0']);
     expect(notify).toHaveBeenCalledTimes(1);
-    expect(notify.mock.calls[0][0]).toContain('other 2 messages');
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining('other 2 messages'), {
+      queueEvent: 'delivered', queueCount: 2,
+    });
   });
 
   it('tapping a NON-compact card still sends the compact first — the merge is what corrupts it', () => {

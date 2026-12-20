@@ -2838,7 +2838,7 @@ describe('review findings (mute + reuse seams)', () => {
     // The ⏳ those messages published is owed an outcome — silently dropping
     // them would leave it hanging forever.
     const notice = f.calls.find((c) => c.call === 'publishSessionNotice' && /4 queued/.test(c.text));
-    expect(notice.sessionKey).toBe('!sess');
+    expect(f.publishSessionNotice).toHaveBeenCalledWith('!sess', notice.text);
     expect(res.body.dropped).toBe(4);
   });
 

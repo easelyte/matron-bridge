@@ -539,7 +539,7 @@ Bridge notices can carry optional fields in `payload.notice`. The original notic
 
 - `queue_event` is `queued`, `sending`, or `delivered`. When known, `queue_count` is the number of messages in that queue. A sending notice counts the queue before the batch was taken out. A delivery notice counts the messages still waiting after delivery.
 - `resume_event` is `resuming`, `resumed`, or `failed` on a `resume` notice. The explicit resume confirmation records that the bridge opened the conversation. The agent may still be starting. Resume notices stay audible in all display modes and can be silenced by naming `resume` in the override.
-- `failed: true` marks a notice that reports a failure. A failure may carry this field alone. The field has no effect on notification settings.
+- `failed: true` marks a failure on a tagged notice. Untagged failure messages remain full width in the web client. The field has no effect on notification settings.
 
 
 ## Memory & MCP tuning

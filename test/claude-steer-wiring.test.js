@@ -1504,7 +1504,11 @@ describe('auto-steer into a running Codex app-server turn', () => {
     expect(h.session.queueNotifications[1].plain).toBe('📨 Queued (1): and the docs');
     expect(h.session.queueNotifications.every((n) => n.id)).toBe(true);
     expect(h.queueRelease.noteQueued).toHaveBeenCalledTimes(2);
-    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', notice, null, { failed: true });
+    if (uncertain) {
+      expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', notice);
+    } else {
+      expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', notice, null, { failed: true });
+    }
     expect(h.context.commitDispatchedUserTurn).not.toHaveBeenCalled();
     expect(h.session.codex.steer).toHaveBeenCalledTimes(1);
   });
@@ -1576,7 +1580,7 @@ describe('auto-steer into a running Codex app-server turn', () => {
     finish(pending);
     await settle();
     const undelivered = h.context.journalPublishNotice.mock.calls.filter(([, text]) => /may not have been delivered/.test(text));
-    expect(undelivered).toEqual([['convo', '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.', null, { failed: true }]]);
+    expect(undelivered).toEqual([['convo', '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.']]);
   });
 
   it('a session that dies without killSession still reports a refused pending steer', async () => {
@@ -1586,7 +1590,7 @@ describe('auto-steer into a running Codex app-server turn', () => {
     h.session.alive = false;
     pending.resolve(false);
     await settle();
-    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.', null, { failed: true });
+    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.');
   });
 
   it('a restart mid-steer keeps the message queued, with a card, for the replacement', () => {
@@ -1597,6 +1601,6 @@ describe('auto-steer into a running Codex app-server turn', () => {
     expect(h.session.queueNotifications).toHaveLength(1);
     expect(h.session.queueNotifications[0].id).toBeTruthy();
     expect(h.session._codexUncertainSteer).toBe(true);
-    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', 'Restart interrupted a message sent into the running turn before Codex confirmed it. It is retained but held; check the response before resending.', null, { failed: true });
+    expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', 'Restart interrupted a message sent into the running turn before Codex confirmed it. It is retained but held; check the response before resending.');
   });
 });

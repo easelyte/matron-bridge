@@ -442,7 +442,7 @@ describe('flush notices for a hold split', () => {
     const deps = tapDeps(session, registry, { formatQueueSummary: (q) => ({ plain: `[${q.length}]` }) });
     resolveQueueReleaseTap('edit', session, { ...deps, entry: entryFor(session, 1) });
     resolveQueueReleaseTap('send', session, { ...deps, entry: entryFor(session, 0) });
-    expect(deps.notify).toHaveBeenCalledWith(expect.stringMatching(/being edited/), { queueEvent: 'sending', queueCount: 2 });
+    expect(deps.notify).toHaveBeenCalledWith(expect.stringMatching(/being edited/), { queueEvent: 'delivered', queueCount: 1 });
     releaseEntry(session.queuedMessages[0]);
   });
 });

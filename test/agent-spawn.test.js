@@ -632,7 +632,7 @@ describe('index.js + ask-user.js spawn wiring (source inspection)', () => {
     const end = indexSrc.indexOf('\n  },', start);
     const body = indexSrc.slice(start, end);
     // The normal cases are untouched…
-    expect(body).toMatch(/if \(convoId\) journalPublishNotice\(convoId, text, noticeMeta\('spawn', text\), \{ failed: outcome !== 'started' \}\)/);
+    expect(body).toMatch(/if \(convoId\) journalPublishNotice\(convoId, text, noticeMeta\('spawn', text\), \{ failed: outcome === 'failed' \}\)/);
     expect(body).toMatch(/if \(session\) \{/);
     // …and the parent's turn names the spawn the journal decided (none without an id).
     expect(body).toContain("const cause = typeof requestId === 'string' && requestId ? spawnOutcomeCause(requestId) : null;");
@@ -641,7 +641,7 @@ describe('index.js + ask-user.js spawn wiring (source inspection)', () => {
     // …and the fallback fires ONLY when session is absent (the `else`) AND
     // convoId is also absent (`!convoId`) — never a THIRD notice alongside
     // the convoId branch above.
-    expect(body).toMatch(/\} else if \(!convoId\) \{\s*\n\s*journalPublishNotice\(JOURNAL_CONTROL_CONVO_ID, text, null, \{ failed: outcome !== 'started' \}\);/);
+    expect(body).toMatch(/\} else if \(!convoId\) \{\s*\n\s*journalPublishNotice\(JOURNAL_CONTROL_CONVO_ID, text\);/);
   });
 
   it('wires the capacity thunks and spawn-room deps into createRpcRequestHandler', () => {
