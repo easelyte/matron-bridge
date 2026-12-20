@@ -389,3 +389,24 @@ describe('MATRON_DISPLAY_MODE_NOTICES', () => {
     expect(createSilentNotices(ON).isSilent(null, { failed: true })).toBe(false);
   });
 });
+
+describe('noticeMeta reminder ids and event', () => {
+  it('a reminder notice names its ids and what happened', () => {
+    const m = noticeMeta('reminder', '🚫 Cancelled timer #5 ("hey").', { reminderIds: [5], reminderEvent: 'cancelled' });
+    expect(m.reminder_ids).toEqual([5]);
+    expect(m.reminder_event).toBe('cancelled');
+    expect(noticeMeta('reminder', 'x', { reminderIds: [3, 4], reminderEvent: 'failed' })).toMatchObject({ reminder_ids: [3, 4], reminder_event: 'failed' });
+    expect(noticeMeta('reminder', 'x', { reminderIds: [7], reminderEvent: 'fired' }).reminder_event).toBe('fired');
+  });
+
+  it('drops bad ids and unknown events, and never tags another kind', () => {
+    const m = noticeMeta('reminder', 'x', { reminderIds: [0, -1, 1.5, '2', 9], reminderEvent: 'snoozed' });
+    expect(m.reminder_ids).toEqual([9]);
+    expect(m).not.toHaveProperty('reminder_event');
+    expect(noticeMeta('reminder', 'x', { reminderIds: [], reminderEvent: null })).not.toHaveProperty('reminder_ids');
+    const other = noticeMeta('control', 'x', { reminderIds: [1], reminderEvent: 'fired' });
+    expect(other).not.toHaveProperty('reminder_ids');
+    expect(other).not.toHaveProperty('reminder_event');
+  });
+});
+

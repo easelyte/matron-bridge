@@ -10237,7 +10237,7 @@ async function handleCommand(roomId, text, sendReply) {
         // here, so `cancel all` names them rather than folding them into a
         // count the user may read as one-shot timers.
         const daily = cancelled.filter(t => t.repeat).length;
-        await sendReply(cancelled.length === 1
+        await sendReminderCancelled(roomId, sendReply, cancelled, cancelled.length === 1
           ? `🚫 Cancelled timer #${cancelled[0].id} ("${cancelled[0].text}").${cancelled[0].repeat ? ' It will not repeat.' : ''}`
           : `🚫 Cancelled ${cancelled.length} timers${daily ? ` (including ${daily} daily check-in${daily === 1 ? '' : 's'})` : ''}.`);
         break;
@@ -11738,8 +11738,9 @@ async function fireTimer(record) {
   let session = findSessionByClaudeSessionId(record.convoId);
   if (!session || !session.alive) session = journalResumeConvo(record.convoId);
   if (!session) {
-    journalPublishNotice(record.convoId,
-      `⏰ Timer #${record.id} fired, but this conversation's session can't be found or resumed — "${record.text}" was not delivered.`);
+    const failedLine = `⏰ Timer #${record.id} fired, but this conversation's session can't be found or resumed — "${record.text}" was not delivered.`;
+    journalPublishNotice(record.convoId, failedLine,
+      noticeMeta('reminder', failedLine, { reminderIds: [record.id], reminderEvent: 'failed' }));
     return;
   }
   if (record.source === 'agent') {
@@ -11747,7 +11748,7 @@ async function fireTimer(record) {
     // or the model reads its own reminder as something the user just typed.
     const repeats = record.repeat ? `, ${formatRepeat(record.repeat)}` : '';
     const reminderLine = `⏰ Reminder #${record.id} (set by the agent${repeats}): "${record.text}"`;
-    journalPublishNotice(journalConvoIdFor(session), reminderLine, noticeMeta('reminder', reminderLine));
+    journalPublishNotice(journalConvoIdFor(session), reminderLine, noticeMeta('reminder', reminderLine, { reminderIds: [record.id], reminderEvent: 'fired' }));
     // A reminder turn, naming the turn that set it (lib/reminder-tools.js).
     // A later line of the text cannot open a frame of its own.
     await journalRouteTextToSession(session,
@@ -11756,7 +11757,7 @@ async function fireTimer(record) {
     return;
   }
   const timerLine = `⏰ Timer #${record.id}: sending "${record.text}"`;
-  journalPublishNotice(journalConvoIdFor(session), timerLine, noticeMeta('reminder', timerLine));
+  journalPublishNotice(journalConvoIdFor(session), timerLine, noticeMeta('reminder', timerLine, { reminderIds: [record.id], reminderEvent: 'fired' }));
   await journalRouteTextToSession(session, record.text, { bridgeOrigin: true, causes: [plainCause('reminder')] });
 }
 
@@ -11975,7 +11976,21 @@ function cancelTimerFromButton(session, timerId, sendReply) {
     sendReply(`No timer #${timerId} in this conversation — it may have already fired or been cancelled. /timer lists the active ones.`);
     return;
   }
-  sendReply(`🚫 Cancelled timer #${cancelled[0].id} ("${cancelled[0].text}").${cancelled[0].repeat ? ' It will not repeat.' : ''}`);
+  sendReminderCancelled(session?.roomId, sendReply,
+    cancelled, `🚫 Cancelled timer #${cancelled[0].id} ("${cancelled[0].text}").${cancelled[0].repeat ? ' It will not repeat.' : ''}`);
+}
+
+// The confirmation of a cancel, tagged as a reminder notice naming the
+// cancelled ids (reminder_event 'cancelled'), so a client retires those
+// reminder cards' buttons. A live journal session sends it through
+// sendToRoom with the tag; anything else falls back to the plain reply.
+function sendReminderCancelled(roomId, sendReply, cancelled, text) {
+  const meta = noticeMeta('reminder', text, { reminderIds: cancelled.map((r) => r.id), reminderEvent: 'cancelled' });
+  if (meta && roomId && sessions.get(roomId)) {
+    // sendToRoom is async: a failure comes back as a rejection, never a throw.
+    return sendToRoom(roomId, text, { notice: meta }).catch(() => sendReply(text));
+  }
+  return sendReply(text);
 }
 
 // A tap on the same card's Send-now button (value timer:send:<id>): deliver
