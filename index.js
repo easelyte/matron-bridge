@@ -4260,7 +4260,7 @@ function handleCodexEvent(session, event) {
       if (briefPlan !== 'none') {
         persistSession(session.roomId, event.thread_id, session.workdir, session.originRoomId, { coordinatorBriefedThread: event.thread_id });
         if (briefPlan === 'deliver') {
-          deliverCoordinatorTurn(session, coordinatorTurnText('assigned', trackerLinksNow(COORDINATOR_BLOCK), memoryBlockNow({ coordinator: true, workdir: session.workdir }), noticesBlockNow({ coordinator: true, coordinatorOnly: true })))
+          deliverCoordinatorTurn(session, coordinatorTurnText('assigned', trackerLinksNow(COORDINATOR_BLOCK), memoryBlockNow({ coordinator: true, workdir: session.workdir }), noticesBlockNow({ coordinator: true, coordinatorOnly: true })), bridgeCause('coordinator_role'))
             .catch((e) => console.warn(`[coordinator] brief delivery failed: ${e.message}`));
         }
       }
@@ -11366,14 +11366,16 @@ async function journalOnCoordinator(convoId, { role }) {
   if (role === 'assigned' && target?.agent === AGENT_CODEX && target.claudeSessionId) {
     persistSession(roomId, target.claudeSessionId, target.workdir, target.originRoomId, { coordinatorBriefedThread: target.claudeSessionId });
   }
-  await deliverCoordinatorTurn(target, coordinatorTurnText(role, trackerLinksNow(COORDINATOR_BLOCK), memoryBlockNow({ coordinator: role === 'assigned', workdir: target?.workdir }), noticesBlockNow({ coordinator: role === 'assigned', coordinatorOnly: true })));
+  await deliverCoordinatorTurn(target, coordinatorTurnText(role, trackerLinksNow(COORDINATOR_BLOCK), memoryBlockNow({ coordinator: role === 'assigned', workdir: target?.workdir }), noticesBlockNow({ coordinator: role === 'assigned', coordinatorOnly: true })), bridgeCause('coordinator_role'));
 }
 
 // The injected assigned/released turn. Same inject-or-queue rule as a
 // tracker reply (lib/items-turn.js): a busy session queues it behind the
 // running turn instead of losing it. Never mirrored — the journal already
 // shows the `coordinator` marker the apps render.
-async function deliverCoordinatorTurn(session, text) {
+// cause: the bridge cause that started this turn, so the Coordinator's reply
+// carries turn_causes and the apps can read it as a background turn.
+async function deliverCoordinatorTurn(session, text, cause = null) {
   if (!text || !session?.alive) return;
   if (sessionOccupiedForRoomDelivery(session)) {
     await journalQueueMedia(session, {
@@ -11382,10 +11384,11 @@ async function deliverCoordinatorTurn(session, text) {
       preview: text.split('\n')[0],
       fullText: text,
       bridgeOrigin: true,
+      cause,
     });
     return;
   }
-  if (!sendTextToSession(session, text, { skipJournalMirror: true })) {
+  if (!sendTextToSession(session, text, { skipJournalMirror: true, causes: cause ? [cause] : null })) {
     console.warn(`[coordinator] could not deliver the coordinator turn to ${session.roomId}`);
   }
 }
@@ -14721,7 +14724,7 @@ function journalHandleConsentFrame(frame) {
     return;
   }
   journalPublishNotice(journalConvoIdFor(session), text, consentNoticeMeta(frame));
-  deliverCoordinatorTurn(session, text).catch((e) => console.warn(`[consent] nudge delivery failed: ${e.message}`));
+  deliverCoordinatorTurn(session, text, bridgeCause('consent')).catch((e) => console.warn(`[consent] nudge delivery failed: ${e.message}`));
 }
 
 // The three unseen_* tool routes (lib/unseen-tools.js), mounted below.
@@ -14786,7 +14789,7 @@ function journalHandleUnseenFrame(frame) {
     return;
   }
   journalPublishNotice(journalConvoIdFor(session), text, unseenNoticeMeta(frame));
-  deliverCoordinatorTurn(session, text).catch((e) => console.warn(`[unseen] nudge delivery failed: ${e.message}`));
+  deliverCoordinatorTurn(session, text, bridgeCause('unseen')).catch((e) => console.warn(`[unseen] nudge delivery failed: ${e.message}`));
 }
 
 // The four memory_* tool routes (lib/memory-tools.js), mounted below.

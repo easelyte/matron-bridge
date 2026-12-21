@@ -50,7 +50,7 @@ describe('unseen wiring (source inspection)', () => {
     expect(fn).toContain('const { convoId } = coordinatorLookup.snapshot();');
     expect(fn).toContain('if (!session || !session.alive) session = journalResumeConvo(convoId, JOURNAL_RESUME_NOTICE);');
     expect(fn).toContain('journalPublishNotice(journalConvoIdFor(session), text, unseenNoticeMeta(frame))');
-    expect(fn).toContain('deliverCoordinatorTurn(session, text)');
+    expect(fn).toContain("deliverCoordinatorTurn(session, text, bridgeCause('unseen'))");
   });
 
   it('registers the three tools through callUnseen with their renderers', () => {
