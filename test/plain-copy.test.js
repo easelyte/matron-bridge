@@ -56,13 +56,13 @@ describe('approval card', () => {
     expect(card.options.map(o => o.label)).toEqual(['Allow once', 'Allow for session', 'Deny']);
   });
 
-  it('on: plain text, command only under Details', async () => {
+  it('on: plain text with the command in the headline, usual button labels', async () => {
     on();
     const h = setup(); h.queue.add(cmd); await settle();
     const q = h.publish.mock.calls[0][0].question;
-    expect(q.split('\n\nDetails:\n')[0]).toBe('Your assistant wants to run something on your computer.\nWhy: clean up');
-    expect(q).toContain('\n\nDetails:\nrm -rf /tmp/x');
-    expect(h.publish.mock.calls[0][0].options.map(o => o.label)).toEqual(['Allow this once', 'Allow until I close this chat', 'Don’t allow']);
+    expect(q.split('\n\nDetails:\n')[0]).toBe('Your assistant wants to run: rm -rf /tmp/x\nWhy: clean up');
+    expect(q.split('\n\nDetails:\n')[1]).toBe('Folder: /home/u/proj');
+    expect(h.publish.mock.calls[0][0].options.map(o => o.label)).toEqual(['Allow once', 'Allow for session', 'Deny']);
   });
 
   it('on: file change names the file, not the path or JSON', async () => {
@@ -188,6 +188,10 @@ describe('constants read at import', () => {
 });
 
 describe('before and after examples', () => {
+  it('the locked-box refusal keeps its reason', () => {
+    expect(plain('signedApprovalOnly', {}, { MATRON_PLAIN_COPY: '1' })).toBe('🔒 This box only starts chats you approve with Face ID. Use the New Chat button.');
+  });
+
   it('foreign delivery notices', () => {
     const env = { MATRON_PLAIN_COPY: '1' };
     expect(plain('foreignNotDeliveredPerson', { person: 'Sam' }, env)).toBe('⚠️ Sam wrote to you, but your assistant can’t reply to other people yet. Their message is saved.');
