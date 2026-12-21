@@ -1902,7 +1902,7 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     expect(orphan).toMatch(/r\.guestSessionRoomId != null[\s\S]{0,600}setGuestState\(roomId, 'left'\)/);
     const dStart = indexSrc.indexOf('function deliverRoomFrameTo(');
     const deliver = indexSrc.slice(dStart, indexSrc.indexOf('\nfunction ', dStart + 1));
-    expect(deliver).toMatch(/journalResumeRoom\(room\.sessionRoomId, ROOM_WAKE_NOTICE\)[\s\S]{0,400}orphanRoomBinding\(frame\.convo_id, room\.sessionRoomId\)/);
+    expect(deliver).toMatch(/journalResumeRoom\(room\.sessionRoomId, ROOM_WAKE_NOTICE, \{ resumeCause: 'room' \}\)[\s\S]{0,400}orphanRoomBinding\(frame\.convo_id, room\.sessionRoomId\)/);
   });
 
   it('mounts no bare /agent-chat-leave route and builds no chatLeave handler', () => {

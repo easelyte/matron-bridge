@@ -16,12 +16,12 @@ function setup() {
 }
 
 function codexCtx() {
-  const bodies = [];
+  const posts = [];
   const publisher = {
-    publishText: (_id, payload) => { bodies.push(payload.body); return true; },
+    publishText: (_id, payload) => { posts.push(payload); return true; },
     publishActivity() {}, publishToolOutput() {}, publishDiff() {}, publishStatus() {},
   };
-  return { bodies, ctx: { publisher, convoId: 'c:codex:r', runId: 'r', meta: { schemaVersion: 'codex-cli 0.146.0' }, state: {}, log: { warn: vi.fn() } } };
+  return { posts, ctx: { publisher, convoId: 'c:codex:r', runId: 'r', meta: { schemaVersion: 'codex-cli 0.146.0' }, state: {}, log: { warn: vi.fn() } } };
 }
 
 describe('switch', () => {
@@ -34,13 +34,14 @@ describe('switch', () => {
   it('returns undefined for an unknown key when on', () => {
     expect(plain('nope', {}, { MATRON_PLAIN_COPY: '1' })).toBeUndefined();
   });
-  it('no plain text has an em-dash or the words Codex or session', () => {
+  it('plain copy avoids em-dashes, session terminology, and unnecessary Codex references', () => {
     const env = { MATRON_PLAIN_COPY: '1' };
     const args = { person: 'Sam', name: 'Sam', count: 2, error: 'boom', span: 'x', elapsedMs: 180000, note: 'n', message: 'm', url: 'https://a.b/', field: { title: 't' }, params: { command: 'ls' }, index: 1, total: 2 };
     for (const key of PLAIN_COPY_KEYS) {
       const text = plain(key, args, env);
       expect(typeof text, key).toBe('string');
-      expect(text, key).not.toMatch(/—|Codex|[Ss]ession/);
+      expect(text, key).not.toMatch(/—|[Ss]ession/);
+      if (key !== 'codexError' && key !== 'codexTurnFailed') expect(text, key).not.toMatch(/Codex/);
     }
   });
 });
@@ -135,21 +136,28 @@ describe('approval card', () => {
 
 describe('codex errors', () => {
   it('off: old text', () => {
-    const { bodies, ctx } = codexCtx();
+    const { posts, ctx } = codexCtx();
     formatAndRoute({ type: 'error', message: 'unexpected status 404 Not Found' }, ctx);
-    expect(bodies).toEqual(['⚠️ Codex error: `unexpected status 404 Not Found`']);
+    expect(posts.map(post => post.body)).toEqual(['⚠️ Codex error: `unexpected status 404 Not Found`']);
   });
   it('on: plain headline, raw span only under Details, no backticks', () => {
     on();
-    const { bodies, ctx } = codexCtx();
+    const { posts, ctx } = codexCtx();
     formatAndRoute({ type: 'error', message: 'unexpected status 404 Not Found' }, ctx);
-    expect(bodies).toEqual(['⚠️ Your assistant hit a problem and stopped. Try again.\n\nDetails:\nunexpected status 404 Not Found']);
+    expect(posts).toEqual([{
+      body: '⚠️ Codex hit a problem and kept going.\n\nDetails:\nunexpected status 404 Not Found',
+      from: 'assistant',
+      notice: { kind: 'error', icon: '⚠️', summary: 'Codex hit a problem and kept going.', failed: true, recovered: true },
+    }]);
   });
   it('on: turn failed', () => {
     on();
-    const { bodies, ctx } = codexCtx();
-    formatAndRoute({ type: 'turn.failed', error: { message: 'stream disconnected' } }, ctx);
-    expect(bodies.at(-1)).toMatch(/^⚠️ Your assistant couldn’t finish that\. Try asking again\./);
+    const { posts, ctx } = codexCtx();
+    formatAndRoute({ type: 'turn.failed', message: 'stream disconnected' }, ctx);
+    expect(posts).toEqual([{
+      body: '⚠️ Codex hit a problem and stopped. Send a message to try again.\n\nDetails:\nstream disconnected',
+      from: 'assistant',
+    }]);
   });
 });
 
@@ -180,10 +188,49 @@ describe('constants read at import', () => {
 });
 
 describe('before and after examples', () => {
-  it('foreign and restart notices', () => {
+  it('foreign delivery notices', () => {
     const env = { MATRON_PLAIN_COPY: '1' };
     expect(plain('foreignNotDeliveredPerson', { person: 'Sam' }, env)).toBe('⚠️ Sam wrote to you, but your assistant can’t reply to other people yet. Their message is saved.');
-    expect(plain('restartNoteCard', {}, env)).toBe('⚠️ Matron restarted and couldn’t pick this chat back up. Tap to carry on.');
-    expect(plain('restartCardBackground', { note: 'check logs' }, env)).toBe('⚠️ Matron restarted and the background work stopped partway. Tap to carry on.\n\nYour note: check logs');
+  });
+});
+
+describe('wake, compaction, restart, and stop copy', () => {
+  const env = { MATRON_PLAIN_COPY: '1' };
+
+  it.each([
+    ['resumeIdle', "⏳ Waking this chat up. Your message will go through when it's ready."],
+    ['roomWake', '⏳ Waking this chat up to pass on a message from another chat.'],
+    ['inviteWake', '⏳ Waking this chat up to handle a request from another assistant.'],
+    ['compactStart', '🗜️ Compacting this chat so your assistant can keep working.'],
+    ['compactDone', '✅ Chat compacted.'],
+    ['restartNoteResumed', '🔄 Matron restarted. Picking this chat back up where it left off.'],
+    ['restartCardTurn', '⚠️ Matron restarted while your assistant was working, so the work stopped. Tap Continue to pick it back up.'],
+    ['restartCardBackground', '⚠️ Matron restarted and stopped the work running in the background. Tap Continue to pick it back up.'],
+    ['restartNoteCard', "⚠️ Matron restarted and couldn't pick this chat back up. Tap Continue to carry on."],
+    ['restartContinue', '▶️ Continue'],
+    ['steerSent', '↪ Your assistant will see this after its current step.'],
+    ['stopping', '⏹ Stopping…'],
+    ['stillStopping', 'Still stopping…'],
+    ['nothingToStop', 'Nothing to stop.'],
+  ])('%s has the requested wording and respects the switch', (key, expected) => {
+    expect(plain(key, {}, env)).toBe(expected);
+    expect(plain(key, {}, {})).toBeUndefined();
+  });
+
+  it('keeps the saved note below the background restart instructions', () => {
+    expect(plain('restartCardBackground', { note: 'check logs' }, env)).toBe(
+      '⚠️ Matron restarted and stopped the work running in the background. Tap Continue to pick it back up.\n\nYour note: check logs',
+    );
+  });
+
+  it.each([
+    ['sessionCrashRestart', { exitCode: 17, attempt: 2 }, 'This chat stopped unexpectedly and restarted by itself.', 'Exit code: 17\nAttempt: 2/3'],
+    ['sessionEnded', { exitCode: 0 }, 'This chat ended.', 'Exit code: 0'],
+    ['codexError', { span: '`example error`' }, '⚠️ Codex hit a problem and kept going.', 'example error'],
+    ['codexTurnFailed', { span: '`example error`' }, '⚠️ Codex hit a problem and stopped. Send a message to try again.', 'example error'],
+  ])('%s puts diagnostics below the headline only when present', (key, args, headline, diagnostic) => {
+    expect(plain(key, args, env)).toBe(`${headline}\n\nDetails:\n${diagnostic}`);
+    expect(plain(key, {}, env)).toBe(headline);
+    expect(plain(key, args, {})).toBeUndefined();
   });
 });
