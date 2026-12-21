@@ -155,7 +155,7 @@ describe('live coordinator events (source inspection)', () => {
     expect(fn).toContain('{ model: plan.model, modelExplicit: false }');
     expect(fn).toContain('applyModelSwitch(roomId, session, plan.model, { ...ctx, explicit: false });');
     expect(fn).toContain('const target = sessions.get(roomId) || session;');
-    expect(fn).toContain("await deliverCoordinatorTurn(target, coordinatorTurnText(role, trackerLinksNow(COORDINATOR_BLOCK), memoryBlockNow({ coordinator: role === 'assigned', workdir: target?.workdir }), noticesBlockNow({ coordinator: role === 'assigned', coordinatorOnly: true })));");
+    expect(fn).toContain("await deliverCoordinatorTurn(target, coordinatorTurnText(role, trackerLinksNow(COORDINATOR_BLOCK), memoryBlockNow({ coordinator: role === 'assigned', workdir: target?.workdir }), noticesBlockNow({ coordinator: role === 'assigned', coordinatorOnly: true })), bridgeCause('coordinator_role'));");
   });
 
   it("a user's parked /model pick is handed to the plan, so the implicit switch never overwrites it", () => {
@@ -167,7 +167,7 @@ describe('live coordinator events (source inspection)', () => {
     const fn = body('async function deliverCoordinatorTurn(', '\nfunction ');
     expect(fn).toContain('sessionOccupiedForRoomDelivery(session)');
     expect(fn).toContain('mirrorToJournal: false');
-    expect(fn).toContain('sendTextToSession(session, text, { skipJournalMirror: true })');
+    expect(fn).toContain('sendTextToSession(session, text, { skipJournalMirror: true, causes: cause ? [cause] : null })');
   });
 });
 
