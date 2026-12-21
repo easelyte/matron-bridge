@@ -329,7 +329,7 @@ import { buildSessionStatus, contextTokensFromAssistantEvent, postCompactContext
 import { stallFromAssistantEvent, stallResetsAt } from './lib/stall-detector.js';
 import { spawnModelFallback, stallModelFallback, isFableModel } from './lib/fable-fallback.js';
 import { planSessionControl, validateControlParams, controlNotice, authorizeControl, mergeParkedSlot, JOURNAL_DEVICE_ID, JOURNAL_ONLY_ACTIONS, CONTROL_KINDS, TURN_STARTING_OPS, occupied as controlOccupied } from './lib/session-control.js';
-import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, createSilentNotices, displayModeNoticesEnabled } from './lib/system-notice.js';
+import { noticeMeta, splitLeadingIcon, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, createSilentNotices, displayModeNoticesEnabled } from './lib/system-notice.js';
 import { createSessionControlHandlers } from './lib/session-control-client.js';
 import { armFromStall, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
 import { handoffConfig, handoffIdleSince, handoffDue, planHandoff, handoffTurnText, handoffNotice, preReapCompactCommand, noteTurnStart as notePreReapTurnStart } from './lib/pre-reap-handoff.js';
@@ -3867,16 +3867,14 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
         settleHarnessTurnOnReplace(session, restarted);
         onCrashRestart(session, restarted, exitCode, proc.signalCode);
         if (restarted.sendCallback) {
-          restarted.sendCallback(
-            `[Session crashed (exit ${exitCode}), restarted automatically — attempt ${restarted.restartCount}/3]`
-          );
+          announceCrashRestart(restarted, exitCode);
         }
       } else {
         // Notice BEFORE teardown: sendToRoom's journal mirror looks the
         // session up in the map, so a notice sent after sessions.delete()
         // is silently dropped (same fix as the iv-mode close handler).
         if (session.sendCallback) {
-          session.sendCallback(`[Session ended (exit ${exitCode})]`);
+          session.sendCallback(plain('sessionEnded', { exitCode }) ?? `[Session ended (exit ${exitCode})]`);
         }
         sessions.delete(roomId);
         journalSessionState(session, 'done');
@@ -4062,7 +4060,11 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   if (CODEX_APP_SERVER) wireCodexAppSession(session, {
     publisher: journalPublisher, convoIdFor: journalConvoIdFor, runningStore: subagentRunningStore,
     stream: journalStream, activity: journalActivity, status: journalStatus,
-    notice: (s, message) => journalPublishNotice(journalConvoIdFor(s), message),
+    notice: (s, message, compactOptions) => {
+      if (!compactOptions) return journalPublishNotice(journalConvoIdFor(s), message);
+      const { notice, ...options } = noticeOptions('compact', message, compactOptions);
+      return journalPublishNotice(journalConvoIdFor(s), message, notice, options);
+    },
     publishPrompt: (s, payload) => s.sendButtonMessage?.(payload.question, payload.options, payload.mode, payload) ?? false,
     submitAsyncAnswer: submitCodexAsyncAnswer,
     onLoginComplete: s => {
@@ -4910,7 +4912,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
         enterResumeHold(restarted);
         onCrashRestart(session, restarted, exitCode);
         if (restarted.sendCallback) {
-          restarted.sendCallback(`[Session crashed (exit ${exitCode}), restarted automatically — attempt ${restarted.restartCount}/3]`);
+          announceCrashRestart(restarted, exitCode);
         }
       } else {
         // Notices FIRST, teardown second: sendToRoom's journal mirror looks
@@ -4931,7 +4933,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
           }
           if (session.sendCallback) session.sendCallback('👋 Logged out. Send /login when you\'re ready to sign back in.');
         } else if (session.sendCallback) {
-          session.sendCallback(`[Session ended (exit ${exitCode})]`);
+          session.sendCallback(plain('sessionEnded', { exitCode }) ?? `[Session ended (exit ${exitCode})]`);
         }
         sessions.delete(roomId);
         journalSessionState(session, 'done');
@@ -6627,7 +6629,10 @@ function handleClaudeEvent(session, event) {
         if (!session.lastCompactCompleteNotify || (now - session.lastCompactCompleteNotify) > COMPACT_COOLDOWN_MS) {
           session.lastCompactCompleteNotify = now;
           if (session.sendCallback) {
-            session.sendCallback('🗜️ Context compacted — conversation history was summarized to free up space');
+            const text = plain('compactDone') ?? '🗜️ Context compacted — conversation history was summarized to free up space';
+            session.sendCallback(text, noticeOptions('compact', text, {
+              compactEvent: 'compacted', summary: splitLeadingIcon(text).rest,
+            }));
           }
         } else {
           debug('Suppressed compaction completion notice (cooldown, last=%dms ago)', now - session.lastCompactCompleteNotify);
@@ -10413,6 +10418,13 @@ function noticeOptions(kind, text, options) {
   return { notice: noticeMeta(kind, claudePublish.text(text), options), failed: options.failed, silenceKind: null };
 }
 
+function announceCrashRestart(session, exitCode) {
+  const text = plain('sessionCrashRestart', { exitCode, attempt: session.restartCount })
+    ?? `[Session crashed (exit ${exitCode}), restarted automatically — attempt ${session.restartCount}/3]`;
+  const summary = plain('sessionCrashRestart') ?? '[Session crashed]';
+  session.sendCallback(text, noticeOptions('error', text, { summary, icon: '⚠️', failed: true, recovered: true }));
+}
+
 // A "sending the queued batch" line, tagged with how many messages it sends.
 function journalPublishQueueSending(convoId, text, queueCount) {
   const { notice, ...publishOptions } = noticeOptions('queue', text, { queueEvent: 'sending', queueCount });
@@ -11648,7 +11660,7 @@ const JOURNAL_RESUME_NOTICE = plain('resumeIdle') ?? '⏳ Session was idle — a
 // is published, resumePersistedSession is told to skip its room-facing
 // "Auto-resuming session…" mirror, or Matron users see both; with no convo to
 // announce into, that mirror is the only announcement and stays on.
-function resumeSleepingSession(roomId, prev, noticeConvoId, noticeText) {
+function resumeSleepingSession(roomId, prev, noticeConvoId, noticeText, { resumeCause, restartEvent } = {}) {
   const existing = sessions.get(roomId);
   // A live session in this room under a DIFFERENT claude session id means
   // this convo is stale history (the room has moved on) — don't hijack it.
@@ -11656,7 +11668,12 @@ function resumeSleepingSession(roomId, prev, noticeConvoId, noticeText) {
   if (existing) sessions.delete(roomId);
   console.log(`[journal-input] auto-resuming reaped session in ${roomId}`);
   if (noticeConvoId) {
-    const { notice, ...options } = noticeOptions('resume', noticeText, { resumeEvent: 'resuming' });
+    const summary = splitLeadingIcon(claudePublish.text(noticeText)).rest;
+    const { notice, ...options } = restartEvent
+      ? noticeOptions('restart', noticeText, { summary, restartEvent })
+      : noticeOptions('resume', noticeText, {
+        summary, resumeEvent: 'resuming', resumeCause: noticeText === JOURNAL_RESUME_NOTICE ? 'message' : resumeCause,
+      });
     journalPublishNotice(noticeConvoId, noticeText, notice, options);
   }
   return resumePersistedSession(roomId, prev, { skipJournalMirror: !!noticeConvoId });
@@ -11670,14 +11687,14 @@ function resumeSleepingSession(roomId, prev, noticeConvoId, noticeText) {
 // the triggering text or media into (delivery is safe: sendToSession holds
 // input in _resumeOutbox until the resumed TUI is ready, and print mode's
 // stdin buffers), or null to fall back to the unknown-convo notice.
-function journalResumeConvo(convoId, noticeText = JOURNAL_RESUME_NOTICE) {
+function journalResumeConvo(convoId, noticeText = JOURNAL_RESUME_NOTICE, noticeFields) {
   // Never publish a non-string notice: a mis-wired caller once passed the
   // router ctx here and it rendered as `{"username":…}` JSON.
   if (typeof noticeText !== 'string') noticeText = JOURNAL_RESUME_NOTICE;
   const data = loadPersistedSessions();
   for (const [roomId, prev] of Object.entries(data)) {
     if (!prev || (prev.journalConvoId !== convoId && prev.sessionId !== convoId)) continue;
-    return resumeSleepingSession(roomId, prev, convoId, noticeText);
+    return resumeSleepingSession(roomId, prev, convoId, noticeText, noticeFields);
   }
   return null;
 }
@@ -11687,10 +11704,10 @@ function journalResumeConvo(convoId, noticeText = JOURNAL_RESUME_NOTICE) {
 // by sessionRoomId and carries no convo id of its own. The announcement goes
 // to whichever convo the persisted record remembers, or falls back to
 // resumePersistedSession's own room notice when it remembers none.
-function journalResumeRoom(roomId, noticeText = JOURNAL_RESUME_NOTICE) {
+function journalResumeRoom(roomId, noticeText = JOURNAL_RESUME_NOTICE, noticeFields) {
   const prev = loadPersistedSessions()[roomId];
   if (!prev) return null;
-  return resumeSleepingSession(roomId, prev, prev.journalConvoId || prev.sessionId || null, noticeText);
+  return resumeSleepingSession(roomId, prev, prev.journalConvoId || prev.sessionId || null, noticeText, noticeFields);
 }
 
 // The journal conversation a NOT-running session key maps to, from the same
@@ -13237,7 +13254,7 @@ function deliverRoomFrameTo(room, frame) {
     // resumed at all is truly gone — that binding is left now, lazily, so
     // the peer hears 'left' at the moment it matters instead of on every
     // teardown.
-    session = journalResumeRoom(room.sessionRoomId, ROOM_WAKE_NOTICE);
+    session = journalResumeRoom(room.sessionRoomId, ROOM_WAKE_NOTICE, { resumeCause: 'room' });
     if (!session) {
       debug(`room frame for ${frame.convo_id} but session ${room.sessionRoomId} is gone and not resumable — leaving the room (agent_chat_read recovers the message)`);
       orphanRoomBinding(frame.convo_id, room.sessionRoomId);
@@ -13427,8 +13444,8 @@ function resolveInviteTargetSession(frame, room) {
 function wakeSessionForInvite(wake) {
   try {
     return (wake.kind === 'room'
-      ? journalResumeRoom(wake.id, INVITE_WAKE_NOTICE)
-      : journalResumeConvo(wake.id, INVITE_WAKE_NOTICE)) || null;
+      ? journalResumeRoom(wake.id, INVITE_WAKE_NOTICE, { resumeCause: 'invite' })
+      : journalResumeConvo(wake.id, INVITE_WAKE_NOTICE, { resumeCause: 'invite' })) || null;
   } catch (e) {
     console.warn(`[agent-invites] could not wake ${wake.kind} ${wake.id} for an inbound request: ${e.message}`);
     return null;
@@ -16085,7 +16102,10 @@ const apiServer = createServer(async (req, res) => {
           if (!target.lastCompactStartNotify || (now - target.lastCompactStartNotify) > COMPACT_COOLDOWN_MS) {
             target.lastCompactStartNotify = now;
             if (target.sendCallback) {
-              target.sendCallback('🗜️ Compacting context — summarizing conversation history…');
+              const text = plain('compactStart') ?? '🗜️ Compacting context — summarizing conversation history…';
+              target.sendCallback(text, noticeOptions('compact', text, {
+                compactEvent: 'compacting', summary: splitLeadingIcon(text).rest,
+              }));
             }
           } else {
             debug('Suppressed compaction start notice (cooldown, last=%dms ago)', now - target.lastCompactStartNotify);
@@ -16825,11 +16845,11 @@ async function printModeInterrupt(session, sendReply) {
     return;
   }
   if (!session.busy) {
-    await sendReply('Nothing to interrupt — claude is idle.');
+    await sendReply(plain('nothingToStop') ?? 'Nothing to interrupt — claude is idle.');
     return;
   }
   if (session.pendingInterrupt) {
-    await sendReply('Interrupt already sent — still waiting for claude to stop this turn.');
+    await sendReply(plain('stillStopping') ?? 'Interrupt already sent — still waiting for claude to stop this turn.');
     return;
   }
   const armedGeneration = session.turnGeneration;
@@ -16862,7 +16882,7 @@ async function printModeInterrupt(session, sendReply) {
   });
   session.pendingInterrupt = interruptHandle;
   if (session.pendingInterrupt) {
-    await sendReply('⏹ Interrupt sent — waiting for claude to stop this turn.');
+    await sendReply(plain('stopping') ?? '⏹ Interrupt sent — waiting for claude to stop this turn.');
   }
 }
 
@@ -17316,7 +17336,10 @@ async function deliverRestartNote(note) {
     let target = findSessionByClaudeSessionId(note.convoId);
     // The "resuming" notice only on the first attempt: a retry that has to
     // resume the chat again must not post it a second and third time.
-    if (!target || !target.alive) target = journalResumeConvo(note.convoId, note.attempt > 1 ? '' : (plain('restartNoteResumed') ?? '🔄 The bridge restarted — resuming this chat with the note you left for it.'));
+    if (!target || !target.alive) {
+      const text = note.attempt > 1 ? '' : (plain('restartNoteResumed') ?? '🔄 The bridge restarted — resuming this chat with the note you left for it.');
+      target = journalResumeConvo(note.convoId, text, { restartEvent: 'resumed' });
+    }
     if (!target) return false;
     const result = await journalRouteTextToSession(target,
       restartNoteTurnText(note.text, note.ageMs, frameSafeBody, note.interrupted),
@@ -17334,7 +17357,7 @@ function publishNoteRecoveryCard(convoId) {
   if (!JOURNAL_ENABLED) return false;
   return journalPublishCardForConvo(convoId, {
     question: plain('restartNoteCard') ?? '⚠️ The bridge restarted and could not resume this chat with the note you left for it. Tap to carry on from where it left off.',
-    options: [{ id: `resume-${convoId}`, label: '▶️ Carry on', value: `resume:${convoId}` }],
+    options: [{ id: `resume-${convoId}`, label: plain('restartContinue') ?? '▶️ Carry on', value: `resume:${convoId}` }],
   });
 }
 
@@ -17457,7 +17480,7 @@ function publishRestartCarryOnCards() {
         : `⚠️ The bridge restarted while this chat was mid-turn — interrupted ${formatInterruptedAgo(rec.ageMs)}. The work stopped where it was.`);
     const published = journalPublishCardForConvo(rec.convoId, {
       question,
-      options: [{ id: `resume-${rec.convoId}`, label: '▶️ Carry on', value: `resume:${rec.convoId}` }],
+      options: [{ id: `resume-${rec.convoId}`, label: (rec.foreignPerson ? undefined : plain('restartContinue')) ?? '▶️ Carry on', value: `resume:${rec.convoId}` }],
     });
     // The marker for this convo was already cleared by takeStale above, so a
     // false here isn't just "log it wrong" — it means this interruption's

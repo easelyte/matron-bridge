@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, splitLeadingIcon, NOTICE_SUMMARY_MAX,
-  QUEUE_EVENTS, RESUME_EVENTS, NOTICE_KINDS, NEVER_SILENT_BY_ALL, parseSilentNoticeKinds, isSilentNotice,
+  QUEUE_EVENTS, RESUME_EVENTS, RESUME_CAUSES, COMPACT_EVENTS, RESTART_EVENTS, NOTICE_KINDS, NEVER_SILENT_BY_ALL, parseSilentNoticeKinds, isSilentNotice,
   DISPLAY_MODES, DISPLAY_MODE_SILENT_KINDS, displayModeOf, silentKindsForMode, createSilentNotices, displayModeNoticesEnabled,
 } from '../lib/system-notice.js';
 import { readFileSync } from 'node:fs';
@@ -85,6 +85,39 @@ describe('queue and resume notice fields', () => {
       expect(noticeMeta(kind, 'x', { failed: true }).failed).toBe(true);
       for (const failed of [undefined, false, null, 0, 1, 'true', [], {}]) {
         expect(noticeMeta(kind, 'x', { failed })).not.toHaveProperty('failed');
+      }
+    }
+  });
+});
+
+describe('wake, compaction, restart, and recovery notice fields', () => {
+  it.each([
+    ['resume', 'resumeCause', 'resume_cause', RESUME_CAUSES, ['message', 'room', 'invite']],
+    ['compact', 'compactEvent', 'compact_event', COMPACT_EVENTS, ['compacting', 'compacted']],
+    ['restart', 'restartEvent', 'restart_event', RESTART_EVENTS, ['resumed']],
+  ])('validates %s fields and omits them on other kinds', (kind, option, field, values, expected) => {
+    expect(Object.isFrozen(values)).toBe(true);
+    expect(values).toEqual(expected);
+    for (const value of values) {
+      expect(noticeMeta(kind, 'Headline', { [option]: value })[field]).toBe(value);
+      for (const otherKind of NOTICE_KINDS.filter(other => other !== kind)) {
+        expect(noticeMeta(otherKind, 'Headline', { [option]: value })).not.toHaveProperty(field);
+      }
+    }
+    for (const value of ['invalid', values[0].toUpperCase(), null, values, 1]) {
+      expect(noticeMeta(kind, 'Headline', { [option]: value })).not.toHaveProperty(field);
+    }
+  });
+
+  it('sets the default compaction icon', () => {
+    expect(noticeMeta('compact', 'Headline').icon).toBe('🗜️');
+  });
+
+  it('emits recovered on any kind only for the boolean true', () => {
+    for (const kind of [...NOTICE_KINDS, 'error']) {
+      expect(noticeMeta(kind, 'Headline', { recovered: true }).recovered).toBe(true);
+      for (const recovered of [undefined, false, null, 0, 1, 'true', [], {}]) {
+        expect(noticeMeta(kind, 'Headline', { recovered })).not.toHaveProperty('recovered');
       }
     }
   });
@@ -236,7 +269,7 @@ describe('Coordinator switch and active-writer notices', () => {
 
 describe('MATRON_SILENT_NOTICE_KINDS', () => {
   it('lists every kind the icons know, by the same names', () => {
-    expect(NOTICE_KINDS).toEqual(['consent', 'unseen', 'routine', 'alert', 'control', 'room', 'invite', 'spawn', 'reminder', 'handoff', 'queue', 'resume', 'restart', 'slow_tool']);
+    expect(NOTICE_KINDS).toEqual(['consent', 'unseen', 'routine', 'alert', 'control', 'room', 'invite', 'spawn', 'reminder', 'handoff', 'queue', 'resume', 'restart', 'compact', 'slow_tool']);
   });
 
   it('unset or empty quiets nothing', () => {

@@ -1148,7 +1148,7 @@ describe('index.js journal input consumer — auto-resume wiring (source inspect
     expect(start).toBeGreaterThan(-1);
     const end = src.indexOf('\nfunction ', start + 1);
     const body = src.slice(start, end);
-    expect(body).toMatch(/resumeSleepingSession\(roomId, prev, convoId, noticeText\)/);
+    expect(body).toMatch(/resumeSleepingSession\(roomId, prev, convoId, noticeText, noticeFields\)/);
 
     // …and the helper threads that flag into the sendToRoom carrying the
     // notice (the session's own sendCallback stays mirrored). Bound

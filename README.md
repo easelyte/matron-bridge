@@ -709,9 +709,13 @@ Bridge notices can include `payload.notice` with a `kind`, an `icon`, and a one-
 | `reminder_ids`, `reminder_event`, `reminder_repeats` | `reminder` notices identify the reminders and report `sending`, `cancelled`, or `failed`. `reminder_repeats: true` means the reminder recurs. |
 | `queue_event`, `queue_count` | `queue` notices report `queued`, `sending`, or `delivered` and give the number of messages as a positive safe integer. |
 | `resume_event` | `resume` notices report `resuming` or `resumed` (`failed` is reserved). |
-| `failed` | A tagged notice that reports a failure (a crash burst, a failed reminder, a spawn or control failure, the Codex active-writer error) carries `failed: true`. Other notices omit it. |
+| `resume_cause` | A `resume` notice can identify what woke the chat: a `message`, a `room` message, or an `invite` from another assistant. |
+| `compact_event` | `compact` notices report `compacting` or `compacted`. |
+| `restart_event` | A `restart` notice reports `resumed` when picking a chat back up with a saved note. |
+| `failed` | A tagged notice that reports a failure carries `failed: true`. |
+| `recovered` | A tagged notice carries `recovered: true` when the chat restarted after a crash or Codex kept going after an error. |
 
-Failure lines that have no tag (a session that ended or crashed, a message or queued batch not delivered, a resume that failed) stay untagged, so every client keeps drawing them as full-width warnings. Wake announcements keep their previous notification behavior. The automatic carry-on notice still follows the `control` silencing rules.
+Session ends, terminal Codex failures, undelivered messages, and restart cards that require a tap appear in full. Wake, compaction, saved-note restart, and recovered error announcements keep their previous notification behavior. The automatic carry-on notice still follows the `control` silencing rules.
 
 ## Agent-to-agent chat
 

@@ -44,7 +44,9 @@ describe('Codex journal publication', () => {
     const started = { method: 'item/started', item, turnId: 'turn' };
     const completed = { ...started, method: 'item/completed' };
     h.codex.emit('item', started); h.codex.emit('item', started);
-    expect(h.notice.mock.calls.map(c => c[1])).toEqual(['🗜️ Compacting context — summarizing conversation history…']);
+    expect(h.notice).toHaveBeenCalledExactlyOnceWith(h.session, '🗜️ Compacting context — summarizing conversation history…', {
+      compactEvent: 'compacting', summary: 'Compacting context — summarizing conversation history…',
+    });
     expect(h.activity).toHaveBeenLastCalledWith(h.session, 'thinking', 'Compacting context');
     h.codex.emit('item', completed); h.codex.emit('item', completed); h.codex.emit('item', started);
     expect(h.notice).toHaveBeenCalledTimes(1);
