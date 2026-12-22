@@ -74,7 +74,7 @@ import { utf8ChunkDecoder } from './lib/utf8-chunks.js';
 import { createShortLinkWriter, shortenViewerUrl, shortLinksEnabled, shortLinksFile } from './lib/short-links.js';
 import { createItemsClient } from './lib/items-client.js';
 import { readApprovalConfig } from './lib/approval-config.js';
-import { createApprovalGate } from './lib/approval-gate.js';
+import { createApprovalGate, approvalKindsReport } from './lib/approval-gate.js';
 import { createApprovalFiles, defaultApprovalFilesDir } from './lib/approval-files.js';
 import { createApprovalPaths } from './lib/approval-paths.js';
 import { createBoxLock } from './lib/box-lock.js';
@@ -1729,7 +1729,10 @@ const journalPublisher = createJournalPublisher({
   // features: this bridge frames integration text (lib/integration-text.js),
   // so the journal may send it here. A journal that predates the field
   // ignores it.
-  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE] }),
+  // approval_kinds: said only by a box whose keys file pins at least one
+  // browser passkey. The journal then hands this box a passkey's signed tap
+  // to check (lib/approval-gate.js); to every other box it never does.
+  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE], ...approvalKindsReport(approvalGate) }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
   // The display mode in them can pick the silent notice kinds (noticeSilent).

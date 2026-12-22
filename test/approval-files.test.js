@@ -123,3 +123,22 @@ describe.skipIf(!posix)('item_get saves each signed tap', () => {
     expect(formatItemDetail(body)).not.toContain('signed approval saved');
   });
 });
+
+describe.skipIf(!posix)('a browser passkey\'s approval as a file', () => {
+  it('keeps the webauthn assertion the signature is over, and nothing else beside the three members', () => {
+    const files = createApprovalFiles({ dir: path.join(root, 'p'), log: quiet });
+    const t = tap();
+    const webauthn = { authenticator_data: 'YXV0aA', client_data_json: 'Y2xpZW50', extra: 'dropped' };
+    const saved = files.save(12, { ...t, approval: { ...t.approval, webauthn, other: 'x' } });
+    expect(JSON.parse(fs.readFileSync(saved, 'utf8'))).toEqual({ statement: t.approval.statement, signature: t.approval.signature, webauthn: { authenticator_data: 'YXV0aA', client_data_json: 'Y2xpZW50' } });
+  });
+
+  it('writes exactly the two members for any other approval, a malformed webauthn included', () => {
+    const files = createApprovalFiles({ dir: path.join(root, 'q'), log: quiet });
+    const t = tap();
+    for (const webauthn of [undefined, null, 'x', [], { authenticator_data: 'YQ' }, { authenticator_data: 1, client_data_json: 'YQ' }]) {
+      const saved = files.save(12, { ...t, approval: { ...t.approval, webauthn } });
+      expect(Object.keys(JSON.parse(fs.readFileSync(saved, 'utf8'))).sort()).toEqual(['signature', 'statement']);
+    }
+  });
+});

@@ -8,9 +8,9 @@ import { vectors, KEY_ID, SIGNED_AT, PINNED, sign, otherKeyPem, tempKeys, UNIX }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // SHA-256 of lib/vendor/approval-verify.mjs as copied from the journal's
-// tools/approval-verify.mjs at commit d3b72ff. The file is vendored
+// tools/approval-verify.mjs at commit 29b9a0a. The file is vendored
 // unchanged: update it only by copying a newer one, with this constant.
-const VERIFIER_SHA256 = '1bb87c2d81a0f91493195e8a1f6876179b47790ab9addd5a3aec0494a39ed9fa';
+const VERIFIER_SHA256 = '64d1fa4fc350f4b41fecb65936a012546f663630c0462ed033213d4aaaf325f7';
 
 const temps = [];
 afterEach(() => { while (temps.length) temps.pop().cleanup(); });
