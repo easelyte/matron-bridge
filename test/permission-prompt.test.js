@@ -1,4 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { createClaudePublishGuard } from '../lib/claude-publish.js';
+import { plain } from '../lib/plain-copy.js';
 import {
   renderPermissionCard,
   permissionButtons,
@@ -20,6 +24,8 @@ import {
 
 const UUID = '01234567-89ab-cdef-0123-456789abcdef';
 
+afterEach(() => vi.unstubAllEnvs());
+
 describe('permissionButtons', () => {
   it('builds the three verdict buttons with perm-namespaced ids and values', () => {
     const { buttons, mode } = permissionButtons(UUID, 'Bash');
@@ -34,6 +40,19 @@ describe('permissionButtons', () => {
   it('strips bidirectional control characters from the always-allow label', () => {
     const { buttons } = permissionButtons(UUID, 'Bash‮hsab');
     expect(buttons[1].label).toBe('Always allow Bashhsab (session)');
+  });
+
+  it('changes the session label in plain mode and keeps all button ids and values', () => {
+    vi.stubEnv('MATRON_PLAIN_COPY', '0');
+    const legacy = permissionButtons(UUID, 'Bash');
+    vi.stubEnv('MATRON_PLAIN_COPY', '1');
+    const current = permissionButtons(UUID, 'Bash');
+    expect(current).toEqual({
+      ...legacy,
+      buttons: legacy.buttons.map((button, index) => ({
+        ...button, label: ['Allow once', 'Allow for session', 'Deny'][index],
+      })),
+    });
   });
 });
 
@@ -130,6 +149,68 @@ describe('renderPermissionCard', () => {
     });
     expect(plain).not.toMatch(/[؜‎‏‪-‮⁦-⁩]/);
     expect(plain).toContain('gnp.tseb safe');
+  });
+
+  it.each(['0', '1'])('keeps the complete preview in both fields with plain mode set to %s', enabled => {
+    vi.stubEnv('MATRON_PLAIN_COPY', enabled);
+    const prefix = '  echo `date`\n';
+    const command = prefix + 'x'.repeat(PERMISSION_PREVIEW_MAX - prefix.length);
+    const input = { command };
+    expect(command).toHaveLength(PERMISSION_PREVIEW_MAX);
+    expect(permissionInputRefusal('Bash', input)).toBeNull();
+    const card = renderPermissionCard({ toolName: 'Bash', input });
+    expect(card.permission).toEqual({ tool: 'Bash', input: command });
+    const header = enabled === '1' ? 'Your assistant wants to use a command.\n\nDetails:\nBash'
+      : '🔐 Permission: Claude wants to run Bash';
+    expect(card.plain).toBe(`${header}\n${command}`);
+  });
+});
+
+describe('permission journal events', () => {
+  const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  const bridgeFunction = name => source.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`))[0];
+
+  it('publishes the preview as shown after context-sensitive redaction', async () => {
+    vi.stubEnv('MATRON_PLAIN_COPY', '1');
+    const publishPrompt = vi.fn();
+    const session = { roomId: 'room', _journalConvoEstablished: true };
+    const context = {
+      sessions: new Map([[session.roomId, session]]), console: { log() {} },
+      JOURNAL_ENABLED: true, AGENT_CODEX: 'codex', journalConvoIdFor: () => 'convo',
+      journalPublisher: { publishPrompt },
+      claudePublish: createClaudePublishGuard({ redact: text => text.replace('Bash\nexample', 'Bash\n[redacted]') }),
+    };
+    runInNewContext(['journalPublish', 'sendButtonMessage'].map(bridgeFunction).join('\n'), context);
+    const card = renderPermissionCard({ toolName: 'Bash', input: { command: 'example' } });
+    const { buttons, mode } = permissionButtons(UUID, 'Bash');
+    await context.sendButtonMessage('room', card.plain, buttons, mode, {
+      question: card.plain, options: buttons, mode, permission: card.permission,
+    });
+    expect(publishPrompt).toHaveBeenCalledWith('convo', {
+      question: 'Your assistant wants to use a command.\n\nDetails:\nBash\n[redacted]',
+      options: buttons, mode, permission: { tool: 'Bash', input: '[redacted]' },
+    }, undefined);
+  });
+
+  it.each([
+    ['allow', '✅ Allowed once: Bash'],
+    ['always', '✅ Always allowing Bash for this session.'],
+    ['deny', '⛔ Denied: Bash'],
+  ])('tags a recorded %s reply and leaves a repeated tap untagged', (verdict, body) => {
+    vi.stubEnv('MATRON_PLAIN_COPY', '0');
+    const sendReply = vi.fn();
+    const session = { roomId: 'room' };
+    const permissionRegistry = createPermissionRegistry({ setTimeout: vi.fn(), clearTimeout: vi.fn() });
+    const { id } = permissionRegistry.create({ roomId: session.roomId, toolName: 'Bash' });
+    const context = { permissionRegistry, plain };
+    runInNewContext(bridgeFunction('answerPermissionFromButton'), context);
+    context.answerPermissionFromButton(session, id, verdict, sendReply);
+    context.answerPermissionFromButton(session, id, verdict, sendReply);
+    expect(sendReply.mock.calls).toEqual([
+      [body, { notice: { kind: 'permission', permission_event: 'answered', verdict, tool: 'Bash' } }],
+      ['That permission request has expired or was already answered.'],
+    ]);
+    expect(session.permAllowedTools?.has('Bash') ?? false).toBe(verdict === 'always');
   });
 });
 
