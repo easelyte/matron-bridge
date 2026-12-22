@@ -94,6 +94,17 @@ describe('sensitive view, keys from the journal (no pinned keys)', () => {
     expect(liveKeysFrom({ enabled: true, keys: [{ key_id: 'a', public_key: 'p', revoked_at: null }, { key_id: 'b', public_key: 'q', revoked_at: 1 }] }))
       .toEqual({ keys: [{ key_id: 'a', public_key: 'p' }] });
   });
+
+  it('drops any key that is not an enclave key', () => {
+    const keys = [
+      { key_id: 'a', public_key: 'p', revoked_at: null },
+      { key_id: 'b', public_key: 'q', revoked_at: null, kind: 'enclave' },
+      { key_id: 'c', public_key: 'r', revoked_at: null, kind: 'passkey', rp_id: 'chat.example', origin: 'https://chat.example' },
+      { key_id: 'd', public_key: 's', revoked_at: null, kind: 'something-new' },
+      { key_id: 'e', public_key: 't', revoked_at: null, kind: null },
+    ];
+    expect(liveKeysFrom({ enabled: true, keys })).toEqual({ keys: [{ key_id: 'a', public_key: 'p' }, { key_id: 'b', public_key: 'q' }] });
+  });
 });
 
 describe('sensitive view, whether a share waits for a tap', () => {

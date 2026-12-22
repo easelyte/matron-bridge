@@ -766,7 +766,7 @@ The journal lets a user enrol *approval keys*: key pairs held in a phone's or a 
 
 `MATRON_STEP_UP_ALL=1` marks every question this box files, and every comment with buttons, as step-up.
 
-A tap the journal accepted with a signature reaches the agent as `tapped "Approve" (signed with the user's device key 7734f909)`, and `item_get` shows the same on that comment.
+A tap the journal accepted with a signature reaches the agent as `tapped "Approve" (signed with the user's device key 7734f909)`, and `item_get` shows the same on that comment. A tap confirmed with a browser passkey, which a box is not given the signature of, reads `(confirmed with the user's browser passkey; checked by the journal, not on this box)`: the journal checked it, and says so only to a box that has no pinned keys and is not locked.
 
 ### The approval gate
 
@@ -791,6 +791,24 @@ The keys file:
 - It must be owned by root (or any user other than the one the bridge runs as), must not be writable by its group or by everyone, and must not be a symlink. Agents run as the bridge's user, and a file that user could write would let an agent pin a key of its own. The bridge refuses to start when the rule is broken, and it re-checks the rule and re-reads the file on every approval, so a change takes effect without a restart and a loosened file is refused at once.
 - To produce it: on a signed-in machine, `GET /approval-keys` on the journal lists the account's keys with their `key_id` and `public_key`, and its `journal` field is the host a statement names. Copy the entries for the devices you trust, and compare each `key_id` with the fingerprint that device itself shows (compare the whole id where the device shows it; the short fingerprint is its first 8 characters). An entry whose `public_key` does not hash to its `key_id` is ignored. Never let a box fetch its keys from the journal by itself.
 - Install it with your configuration management, for example `install -o root -g root -m 0644 approval-keys.json /etc/matron/approval-keys.json`.
+
+#### Browser passkeys
+
+A user can also confirm a step-up tap in a browser, with a passkey. A box with pinned keys checks such a tap only when you pin that passkey too, in an array of its own beside `keys`:
+
+```json
+{ "keys": [ { "key_id": "…", "public_key": "…", "name": "phone" } ],
+  "passkeys": [ { "key_id": "…", "public_key": "…", "name": "laptop browser",
+                  "rp_id": "chat.example", "origin": "https://chat.example",
+                  "allow": ["item_tap"], "allow_synced": false } ] }
+```
+
+- `rp_id` is the host of the web app the passkey was made on, and `origin` its web origin: scheme, host and a port only when it is not the default, with no path and no trailing slash (`https://chat.example`, not `https://chat.example/app` or `https://chat.example/`). Write them yourself; do not copy them from the journal. An entry without its key, its `rp_id` or an exact `origin` is ignored, as if the passkey were not pinned, and the bridge says so in its log when it starts.
+- `allow` must list `item_tap`. A passkey confirms taps on tracker items and nothing else: it never starts a session, joins a chat, takes a file, unlocks a locked box, clears a lockdown or shows a secret, whatever the file says.
+- `allow_synced` is false unless you set it to `true`: a passkey that is, or can be, backed up to a cloud account (iCloud Keychain, Google Password Manager) is then refused with `synced_not_allowed`.
+- Never put a passkey in `keys`. A bridge that predates passkeys reads only `keys` and would count every tap by that passkey as forged.
+
+A bridge whose file pins at least one passkey tells the journal so when it connects, and only then is it handed a passkey's signed tap; restart the bridge (or let it reconnect) after pinning the first one. A tap by a passkey you did not pin is `unknown_key`, which is never counted. An assertion no honest browser makes (a wrong origin, a missing user-verified flag, a wrong challenge) is `webauthn` and counts towards a lockdown like a bad signature. A verified tap reads `(signed with the user's browser passkey 7734f909, verified on this box)`.
 
 A statement names the journal by its public host. When the bridge dials the journal by another address, set `MATRON_APPROVAL_JOURNAL_HOST` to that public host.
 

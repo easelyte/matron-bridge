@@ -293,3 +293,68 @@ describe('what a box expects of a signed tap', () => {
     expect(promptDigest({ body: 'x' })).toBe(createHash('sha256').update('{"body":"x"}').digest('hex'));
   });
 });
+
+describe('a tap confirmed with a browser passkey', () => {
+  const WORD = ' (confirmed with the user\'s browser passkey; checked by the journal, not on this box)';
+  const vouched = { ...tap, journal_verified: 'passkey' };
+
+  it('a box with no pinned keys words the journal\'s check as the journal\'s, never as a signature', () => {
+    const t = formatItemTurn({ ...base, action: 'commented', comment: vouched }, { username: 'alice', journalWord: true });
+    expect(t.split('\n')[0]).toBe(`📌 Item #12 "Deploy?" — alice tapped "Approve"${WORD}.`);
+    expect(t).not.toContain('signed with');
+  });
+
+  it('without the box\'s say-so the mark is not shown: the tap reads as unsigned', () => {
+    for (const opts of [{}, { journalWord: false }]) {
+      const t = formatItemTurn({ ...base, action: 'commented', comment: vouched }, { username: 'alice', ...opts });
+      expect(t.split('\n')[0]).toBe('📌 Item #12 "Deploy?" — alice tapped "Approve".');
+    }
+  });
+
+  it('only the exact mark counts, and a signed tap keeps its own wording', () => {
+    for (const journal_verified of [true, 'enclave', 'PASSKEY', 1, {}]) {
+      const t = formatItemTurn({ ...base, action: 'commented', comment: { ...tap, journal_verified } }, { username: 'alice', journalWord: true });
+      expect(t.split('\n')[0]).toBe('📌 Item #12 "Deploy?" — alice tapped "Approve".');
+    }
+    const both = formatItemTurn({ ...base, action: 'commented', comment: { ...vouched, signed: true, key_id: KEY_ID } }, { username: 'alice', journalWord: true });
+    expect(both.split('\n')[0]).toBe('📌 Item #12 "Deploy?" — alice tapped "Approve" (signed with the user\'s device key 7734f909).');
+  });
+
+  it('the router takes the journal\'s word only on a box that checks no signatures itself', async () => {
+    const run = async (extra) => {
+      const injectBlocks = vi.fn(() => true);
+      const route = createItemTurnRouter({ injectBlocks, publishNotice: vi.fn(), queueText: vi.fn(), setTranscript: vi.fn(), fetchMedia: vi.fn(), transcribe: vi.fn(), ...extra });
+      await route({ journalConvoId: 'c1' }, { payload: { ...base, action: 'commented', comment: vouched } }, { username: 'alice' });
+      return injectBlocks.mock.calls[0][1][0].text;
+    };
+    expect(await run({})).toContain(WORD);
+    // A box with pinned keys has a verifier: the mark is ignored, and the
+    // verifier is not asked about a tap that carries no signature.
+    const verifyTap = vi.fn(async () => ({ ok: true, keyId: KEY_ID }));
+    const pinned = await run({ verifyTap });
+    expect(pinned).not.toContain('passkey');
+    expect(pinned.split('\n')[0]).toBe('📌 Item #12 "Deploy?" — alice tapped "Approve".');
+    expect(verifyTap).not.toHaveBeenCalled();
+  });
+
+  it('item_get shows the journal\'s word on a box with no pinned keys, and drops it on one that checks signatures', async () => {
+    const d = () => ({ item: { id: 'it_1', num: 12, title: 'Deploy?', state: 'open' }, comments: [{ id: 'ic_9', author: 'user', created_at: 1790000000000, body: 'Approve', action: 'Approve', approval: null, journal_verified: 'passkey' }] });
+    expect(formatItemDetail(d())).toContain(`[tapped "Approve"]${WORD} Approve`);
+    const plain = fixture({ get: vi.fn(async () => ({ status: 200, data: d() })) });
+    expect((await plain.h.get({ roomId: '!r:s', id: 'it_1' })).body.comments[0].journal_verified).toBe('passkey');
+    const verifyTap = vi.fn(async () => ({ ok: true, keyId: KEY_ID }));
+    const pinned = fixture({ get: vi.fn(async () => ({ status: 200, data: d() })) }, { verifyTap });
+    const r = await pinned.h.get({ roomId: '!r:s', id: 'it_1' });
+    expect('journal_verified' in r.body.comments[0]).toBe(false);
+    expect(formatItemDetail(r.body)).not.toContain('passkey');
+    expect(verifyTap).not.toHaveBeenCalled();
+  });
+
+  it('a passkey tap this box verified itself says so, with the key', () => {
+    const p = { ...base, action: 'commented', comment: { ...tap, signed: true, key_id: KEY_ID } };
+    expect(formatItemTurn(p, { username: 'alice', signature: { ok: true, keyId: KEY_ID, kind: 'passkey' } }).split('\n')[0])
+      .toBe('📌 Item #12 "Deploy?" — alice tapped "Approve" (signed with the user\'s browser passkey 7734f909, verified on this box).');
+    const d = { item: { id: 'it_1', num: 12, title: 'Deploy?', state: 'open' }, comments: [{ id: 'ic_9', author: 'user', created_at: 1790000000000, body: 'Approve', action: 'Approve', approval: approvalFor(KEY_ID), approval_check: { ok: true, keyId: KEY_ID, kind: 'passkey' } }] };
+    expect(formatItemDetail(d)).toContain('(signed with the user\'s browser passkey 7734f909, verified on this box)');
+  });
+});

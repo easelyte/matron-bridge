@@ -268,15 +268,87 @@ describe('transfer sender', () => {
     }));
   });
 
-  it('item_id null: the transfer is waiting but the card could not be filed, and the notice says so', async () => {
+  it('item_id null alone: the card is reported as unconfirmed, never as not filed', async () => {
+    // The journal answers null both while it holds the card for the
+    // Coordinator and when filing failed; a bare null cannot tell them apart.
     const fx = fixture();
     const { onCreated, sender } = createdSender(fx, { item_id: null });
     sender.start(startArgs(fx));
     await sender.idle();
     expect(onCreated).toHaveBeenCalledTimes(1);
     const text = onCreated.mock.calls[0][0].text;
-    expect(text).toMatch(/approval card could not be filed/);
+    expect(text).toMatch(/did not confirm its approval card/);
+    expect(text).toMatch(/held for the Coordinator/);
+    expect(text).not.toMatch(/could not be filed/);
     expect(text).not.toMatch(/user has an approval card/);
+  });
+
+  it('card held: the notice says the card goes to the user after the Coordinator\'s hold', async () => {
+    const fx = fixture();
+    const { onCreated, sender } = createdSender(fx, { item_id: null, card: 'held' });
+    sender.start(startArgs(fx));
+    await sender.idle();
+    const text = onCreated.mock.calls[0][0].text;
+    expect(text).toMatch(/held its approval card for a few minutes so the Coordinator could answer it first/);
+    expect(text).not.toMatch(/could not be filed|did not confirm/);
+  });
+
+  it('card failed: only a journal that says so gets "could not be filed"', async () => {
+    const fx = fixture();
+    const { onCreated, sender } = createdSender(fx, { item_id: null, card: 'failed' });
+    sender.start(startArgs(fx));
+    await sender.idle();
+    const text = onCreated.mock.calls[0][0].text;
+    expect(text).toMatch(/the journal says its approval card could not be filed/);
+  });
+
+  it('a "nocard" notice an older bridge saved is replayed as unconfirmed, not as not filed', async () => {
+    const fx = fixture();
+    const onCreated = vi.fn();
+    // The state an older bridge left: created, the notice still owed.
+    writeFileSync(fx.stateFile, JSON.stringify({ jobs: { j1: {
+      transferId: 'tr-1', absPath: fx.absPath, size: fx.size, mtimeMs: fx.mtimeMs, sha256: sha(fx.bytes), roomId: 'room-1', fromConvoId: 'convo-own',
+      sessionKey: '!s1', name: 'notes.txt', chunkBytes: 4, noticeKind: 'nocard', startedAt: 1, lastProgressAt: 1, stalls: 0,
+    } } }));
+    const resumed = createTransferSender({ client: fakeClient(), scan: cleanScan, stateFile: fx.stateFile, log: silent, onCreated, chunkBytes: 4 });
+    await resumed.resumeAll();
+    await resumed.idle();
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    const text = onCreated.mock.calls[0][0].text;
+    expect(text).toMatch(/did not confirm its approval card/);
+    expect(text).not.toMatch(/could not be filed/);
+  });
+
+  it('a journal blip during the create (the card call): no notice until a create answers, then no false "not filed"', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const fx = fixture();
+      const client = fakeClient();
+      // First go: the journal is unreachable mid-create. Second go (the
+      // relaunch): it is back, created the transfer, and answers a bare null.
+      client.create = vi.fn()
+        .mockResolvedValueOnce({ ok: false, status: 0, body: null })
+        .mockResolvedValueOnce({ ok: true, status: 201, body: { transfer_id: 'tr-1', chunk_bytes: 4, chunks: 4, item_id: null } });
+      const notify = vi.fn();
+      const onCreated = vi.fn();
+      const sender = createTransferSender({ client, scan: cleanScan, stateFile: fx.stateFile, log: silent, notify, onCreated, chunkBytes: 4 });
+      sender.start(startArgs(fx));
+      await sender.idle();
+      expect(client.create).toHaveBeenCalledTimes(1);
+      // The blip: nothing said about a card, nothing ended.
+      expect(onCreated).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await sender.idle();
+      expect(client.create).toHaveBeenCalledTimes(2);
+      expect(onCreated).toHaveBeenCalledTimes(1);
+      const text = onCreated.mock.calls[0][0].text;
+      expect(text).toMatch(/did not confirm its approval card/);
+      expect(text).not.toMatch(/could not be filed/);
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('item_id absent (an older journal): softer wording, no claim that a card exists', async () => {
