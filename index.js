@@ -2381,7 +2381,18 @@ function journalRepoField(session) {
 function journalPublish(session, method, payload, options) {
   if (!JOURNAL_ENABLED) return false;
   if (session.agent !== AGENT_CODEX && /^publish(?:Text|Prompt|ToolOutput|Diff|Summary)/.test(method)) {
-    payload = claudePublish.fields(payload);
+    if (method === 'publishPrompt' && payload.permission) {
+      const { permission, ...prompt } = payload;
+      payload = claudePublish.fields(prompt);
+      // Copy the preview from the redacted question so both fields show the
+      // same bytes, even when a redaction depends on surrounding text.
+      const header = prompt.question.slice(0, prompt.question.length - permission.input.length);
+      if (payload.question.startsWith(header)) {
+        payload.permission = { tool: claudePublish.text(permission.tool), input: payload.question.slice(header.length) };
+      }
+    } else {
+      payload = claudePublish.fields(payload);
+    }
   }
   const convoId = journalConvoIdFor(session);
   if (convoId) {
@@ -12157,12 +12168,12 @@ function answerPermissionFromButton(session, requestId, verdict, sendReply) {
   if (verdict === 'always') {
     if (!session.permAllowedTools) session.permAllowedTools = new Set();
     session.permAllowedTools.add(result.toolName);
-    sendReply(`✅ Always allowing ${result.toolName} for this session.`);
-  } else if (verdict === 'deny') {
-    sendReply(`⛔ Denied: ${result.toolName}`);
-  } else {
-    sendReply(`✅ Allowed once: ${result.toolName}`);
   }
+  const { toolName } = result;
+  const text = plain('permissionAnswered', { toolName, verdict })
+    ?? (verdict === 'always' ? `✅ Always allowing ${toolName} for this session.`
+      : verdict === 'deny' ? `⛔ Denied: ${toolName}` : `✅ Allowed once: ${toolName}`);
+  sendReply(text, { notice: { kind: 'permission', permission_event: 'answered', verdict, tool: toolName } });
 }
 
 // --- Agent-chat rooms (spec: agent chat phase 3) ---
@@ -15466,7 +15477,9 @@ const apiServer = createServer(async (req, res) => {
         const card = renderPermissionCard({ toolName, input });
         const { buttons: permBtns, mode: permMode } = permissionButtons(permRequestId, toolName);
         try {
-          await sendButtonMessage(roomId, card.plain, permBtns, permMode);
+          await sendButtonMessage(roomId, card.plain, permBtns, permMode, {
+            question: card.plain, options: permBtns, mode: permMode, permission: card.permission,
+          });
         } catch (err) {
           // Card never reached the user — withdraw the request and answer
           // non-OK so the tool denies immediately instead of polling for five

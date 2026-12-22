@@ -40,9 +40,44 @@ describe('switch', () => {
     for (const key of PLAIN_COPY_KEYS) {
       const text = plain(key, args, env);
       expect(typeof text, key).toBe('string');
-      expect(text, key).not.toMatch(/—|[Ss]ession/);
+      expect(text, key).not.toContain('—');
+      if (key !== 'permissionAlways' && key !== 'permissionAnswered') expect(text, key).not.toMatch(/[Ss]ession/);
       if (key !== 'codexError' && key !== 'codexTurnFailed') expect(text, key).not.toMatch(/Codex/);
     }
+  });
+});
+
+describe('tool permission copy', () => {
+  const env = { MATRON_PLAIN_COPY: '1' };
+
+  it.each([
+    ['mcp__claude_ai_Test_Server__list_items', 'Test Server (list items)'],
+    ['mcp__local_server__get_item', 'local server (get item)'],
+    ['Bash', 'a command'],
+    ['Read', 'a file (read)'],
+    ['Edit', 'a file (change)'],
+    ['Write', 'a file (change)'],
+    ['MultiEdit', 'a file (change)'],
+    ['NotebookEdit', 'a file (change)'],
+    ['WebFetch', 'a web page'],
+    ['WebSearch', 'web search'],
+    ['UnknownTool', 'UnknownTool'],
+  ])('describes %s in the question and reply', (toolName, friendly) => {
+    const preview = '{"pageSize":1}';
+    expect(plain('permissionQuestion', { toolName, preview }, env)).toBe(
+      `Your assistant wants to use ${friendly}.\n\nDetails:\n${toolName}\n${preview}`,
+    );
+    expect(plain('permissionAnswered', { toolName, verdict: 'allow' }, env)).toBe(`Allowed once: ${friendly}.`);
+  });
+
+  it.each([
+    ['allow', 'Allowed once: a file (read).'],
+    ['always', 'Allowed for this session: a file (read).'],
+    ['deny', 'Denied: a file (read).'],
+  ])('formats the %s reply only in plain mode', (verdict, expected) => {
+    const args = { toolName: 'Read', verdict };
+    expect(plain('permissionAnswered', args, env)).toBe(expected);
+    expect(plain('permissionAnswered', args, {})).toBeUndefined();
   });
 });
 
