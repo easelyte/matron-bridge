@@ -138,7 +138,7 @@ describe('the "for new chats too?" offer', () => {
 describe('index.js wiring (source inspection)', () => {
   const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
   it('fresh starts fall back to the user default before the box default', () => {
-    expect(src).toContain('fallback: defaultEffortNow(), resumed, isSpawnLevel: isSpawnEffortArg');
+    expect(src).toContain('fallback: defaultEffortNow(), resumed, model });');
     expect(src.match(/fallback: defaultModelNow\(\), resumed: identity\.resumed/g)).toHaveLength(2);
     expect(src).not.toMatch(/fallback: DEFAULT_MODEL/);
   });
