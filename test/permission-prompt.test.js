@@ -160,7 +160,7 @@ describe('renderPermissionCard', () => {
     expect(permissionInputRefusal('Bash', input)).toBeNull();
     const card = renderPermissionCard({ toolName: 'Bash', input });
     expect(card.permission).toEqual({ tool: 'Bash', input: command });
-    const header = enabled === '1' ? 'Your assistant wants to use a command.\n\nDetails:\nBash'
+    const header = enabled === '1' ? 'Your assistant wants to run a command.\n\nDetails:\nBash'
       : '🔐 Permission: Claude wants to run Bash';
     expect(card.plain).toBe(`${header}\n${command}`);
   });
@@ -187,7 +187,7 @@ describe('permission journal events', () => {
       question: card.plain, options: buttons, mode, permission: card.permission,
     });
     expect(publishPrompt).toHaveBeenCalledWith('convo', {
-      question: 'Your assistant wants to use a command.\n\nDetails:\nBash\n[redacted]',
+      question: 'Your assistant wants to run a command.\n\nDetails:\nBash\n[redacted]',
       options: buttons, mode, permission: { tool: 'Bash', input: '[redacted]' },
     }, undefined);
   });
