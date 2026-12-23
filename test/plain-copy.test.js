@@ -51,29 +51,29 @@ describe('tool permission copy', () => {
   const env = { MATRON_PLAIN_COPY: '1' };
 
   it.each([
-    ['mcp__claude_ai_Test_Server__list_items', 'Test Server (list items)'],
-    ['mcp__local_server__get_item', 'local server (get item)'],
-    ['Bash', 'a command'],
-    ['Read', 'a file (read)'],
-    ['Edit', 'a file (change)'],
-    ['Write', 'a file (change)'],
-    ['MultiEdit', 'a file (change)'],
-    ['NotebookEdit', 'a file (change)'],
-    ['WebFetch', 'a web page'],
-    ['WebSearch', 'web search'],
-    ['UnknownTool', 'UnknownTool'],
-  ])('describes %s in the question and reply', (toolName, friendly) => {
+    ['mcp__claude_ai_Test_Server__list_items', 'use Test Server (list items)'],
+    ['mcp__local_server__get_item', 'use local server (get item)'],
+    ['Bash', 'run a command'],
+    ['Read', 'read a file'],
+    ['Edit', 'change a file'],
+    ['Write', 'change a file'],
+    ['MultiEdit', 'change a file'],
+    ['NotebookEdit', 'change a file'],
+    ['WebFetch', 'open a web page'],
+    ['WebSearch', 'search the web'],
+    ['UnknownTool', 'use UnknownTool'],
+  ])('describes %s in the question and reply', (toolName, action) => {
     const preview = '{"pageSize":1}';
     expect(plain('permissionQuestion', { toolName, preview }, env)).toBe(
-      `Your assistant wants to use ${friendly}.\n\nDetails:\n${toolName}\n${preview}`,
+      `Your assistant wants to ${action}.\n\nDetails:\n${toolName}\n${preview}`,
     );
-    expect(plain('permissionAnswered', { toolName, verdict: 'allow' }, env)).toBe(`Allowed once: ${friendly}.`);
+    expect(plain('permissionAnswered', { toolName, verdict: 'allow' }, env)).toBe(`Allowed once: ${action.replace(/^use /, '')}.`);
   });
 
   it.each([
-    ['allow', 'Allowed once: a file (read).'],
-    ['always', 'Allowed for this session: a file (read).'],
-    ['deny', 'Denied: a file (read).'],
+    ['allow', 'Allowed once: read a file.'],
+    ['always', 'Allowed for this session: read a file.'],
+    ['deny', 'Denied: read a file.'],
   ])('formats the %s reply only in plain mode', (verdict, expected) => {
     const args = { toolName: 'Read', verdict };
     expect(plain('permissionAnswered', args, env)).toBe(expected);
