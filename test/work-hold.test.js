@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   WORK_HOLD_MAX_MS, WORK_HOLD_LEASE_MS, liveWorkChildren, workHold, keepAwakeUntil, parseProcessTable,
-  mcpServerSignatures, isMcpServerProcess, isConsoleHostProcess, createTransferHold,
+  mcpServerSignatures, isMcpServerProcess, isConsoleHostProcess, isCodexToolHostProcess, createTransferHold,
 } from '../lib/work-hold.js';
 
 // A session with work in flight is not idle (a colleague's
@@ -133,6 +133,31 @@ describe('liveWorkChildren', () => {
     expect(isConsoleHostProcess('"C:\\Program Files\\x\\conhost.exe" 0x4')).toBe(true);
     expect(isConsoleHostProcess('\\??\\C:\\WINDOWS\\system32\\conhost.exe 0xffffffff -ForceV1')).toBe(true);
     expect(isConsoleHostProcess(undefined)).toBe(false);
+  });
+
+  it('never counts the tool host codex keeps open after its first tool call, but counts a command running under it', () => {
+    const BIN = '/usr/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin';
+    const HOST = 'codex-code-mode-host';
+    const codex = [
+      { pid: 50, ppid: 1, args: `${BIN}/codex app-server --listen stdio://` },
+      { pid: 51, ppid: 50, args: `${BIN}/${HOST} --listen grpc+stdio://` },
+    ];
+    expect(liveWorkChildren(50, codex, SIGNATURES)).toEqual([]);
+    const running = [...codex, { pid: 52, ppid: 51, args: '/bin/bash -lc npm test' }, { pid: 53, ppid: 50, args: '/bin/bash -lc sleep 900' }];
+    expect(liveWorkChildren(50, running, SIGNATURES).map((p) => p.pid).sort((a, b) => a - b)).toEqual([52, 53]);
+    const sameName = [codex[0], { pid: 54, ppid: 50, args: 'codex-code-mode-host 3600' }];
+    expect(liveWorkChildren(50, sameName, SIGNATURES).map((p) => p.pid)).toEqual([54]);
+    expect(isCodexToolHostProcess('"C:\\Program Files\\codex\\codex-code-mode-host.exe" --listen grpc+stdio://')).toBe(true);
+    expect(isCodexToolHostProcess('C:\\codex\\codex-code-mode-host.exe --listen grpc+stdio://')).toBe(true);
+    // Only the helper as codex launches it: not a job that names it, a longer
+    // name, or other arguments.
+    expect(isCodexToolHostProcess(HOST)).toBe(false);
+    expect(isCodexToolHostProcess(`${HOST} --listen stdio://`)).toBe(false);
+    expect(isCodexToolHostProcess(`${HOST} --listen grpc+stdio:// && npm test`)).toBe(false);
+    expect(isCodexToolHostProcess(`/bin/bash -lc ${BIN}/${HOST} --listen grpc+stdio://`)).toBe(false);
+    expect(isCodexToolHostProcess(`${BIN}/${HOST}-tests --all`)).toBe(false);
+    expect(isCodexToolHostProcess(`${BIN}/codex app-server --listen stdio://`)).toBe(false);
+    expect(isCodexToolHostProcess(undefined)).toBe(false);
   });
 
   it('is scoped to the given pid — another session\'s children are not this session\'s work', () => {
