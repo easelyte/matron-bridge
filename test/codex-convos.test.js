@@ -63,6 +63,7 @@ describe('createCodexConvoTracker', () => {
       convoId: `parent-uuid:codex:${RUN_1}`,
       opts: {
         parentConvoId: 'parent-uuid',
+        agentKind: 'codex',
         sessionState: CHILD_STATE_RUNNING,
         title: 'Plan [REDACTED:test] review',
       },
@@ -87,6 +88,7 @@ describe('createCodexConvoTracker', () => {
       convoId: `parent-uuid:codex:${RUN_1}`,
       opts: {
         parentConvoId: 'parent-uuid',
+        agentKind: 'codex',
         sessionState: CHILD_STATE_FINISHED,
         sessionOutcome: 'interrupted',
       },
@@ -184,6 +186,7 @@ describe('createCodexConvoTracker', () => {
       convoId: `parent-uuid:codex:${RUN_2}`,
       opts: {
         parentConvoId: 'parent-uuid',
+        agentKind: 'codex',
         sessionState: CHILD_STATE_FINISHED,
         sessionOutcome: 'failed',
       },
@@ -261,6 +264,7 @@ describe('createCodexConvoTracker', () => {
       convoId: `parent-uuid:codex:${RUN_1}`,
       opts: {
         parentConvoId: 'parent-uuid',
+        agentKind: 'codex',
         sessionState: CHILD_STATE_FINISHED,
         sessionOutcome: 'completed',
       },
@@ -311,7 +315,7 @@ describe('reconnect repair carries the parent', () => {
       publisher: { upsertConvoBestEffort: (convoId, opts) => upserts.push({ convoId, opts }) },
     });
     expect(upserts).toEqual([
-      { convoId: child, opts: { parentConvoId: parent, sessionState: CHILD_STATE_FINISHED, sessionOutcome: 'completed' } },
+      { convoId: child, opts: { agentKind: 'codex', parentConvoId: parent, sessionState: CHILD_STATE_FINISHED, sessionOutcome: 'completed' } },
     ]);
   });
 });
