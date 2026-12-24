@@ -9,7 +9,7 @@ import {
   resolveQueueReleaseTap,
 } from '../lib/busy-queue.js';
 import { attachQueuedCleanup, runQueuedCleanup } from '../lib/queue-flush.js';
-import { compactBatchSize } from '../lib/compact-priority.js';
+import { compactBatchSize, isCompactEntry } from '../lib/compact-priority.js';
 import { createQueuedReleaseRetry } from '../lib/queued-release-retry.js';
 
 // Busy-queue magic words, notifications and queue-release taps
@@ -1599,7 +1599,7 @@ describe('index.js queued-send finalizer', () => {
     const flushQueue = runInNewContext(
       `(() => { ${src.slice(start, end)}; return flushQueue; })()`,
       {
-        AGENT_CODEX: 'codex', CLAUDE_STEER_ENABLED: false,
+        AGENT_CODEX: 'codex', CLAUDE_STEER_ENABLED: false, isCompactEntry,
         console: { log: vi.fn() },
         runQueuedCleanup,
         plain: () => undefined,

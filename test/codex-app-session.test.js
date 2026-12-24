@@ -374,3 +374,38 @@ describe('DeepSeek provider selection (ensureThread)', () => {
     h.complete(); h.session.kill();
   });
 });
+
+describe('restricted models (ensureThread)', () => {
+  it('routes a restricted model to its provider for an ordinary session', async () => {
+    const h = setup({ model: 'arlen-1' });
+    h.send(); await settle();
+    const [, params] = h.clients[0].request.mock.calls.find(([m]) => m === 'thread/start');
+    expect(params.model).toBe('arlen-1');
+    expect(params.config.model_provider).toBe('abliteration');
+    h.complete(); h.session.kill();
+  });
+
+  it('fails a Coordinator turn on a restricted model before any thread starts', async () => {
+    const h = setup({ model: 'arlen-1', coordinator: true });
+    h.send(); await settle();
+    expect(h.clients[0].request.mock.calls.some(([m]) => m === 'thread/start' || m === 'turn/start')).toBe(false);
+    expect(h.session.busy).toBe(false);
+    expect(h.session.lastError?.message || String(h.session.lastError)).toMatch(/Coordinator/);
+    h.session.kill();
+  });
+
+  it('refuses a turn another person starts on a restricted model, without building a thread', async () => {
+    const h = setup({ model: 'arlen-1' });
+    const refused = [];
+    h.session.on('guest-refused', reason => refused.push(reason));
+    const guest = { build: vi.fn(() => ({ config: {}, developerInstructions: '' })), verify: vi.fn(async () => null), gate: {} };
+    expect(h.session.send([{ type: 'text', text: 'hello' }], { guest })).toBe(true);
+    await settle();
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toMatch(/another person/);
+    expect(guest.verify).not.toHaveBeenCalled();
+    expect(h.clients.flatMap(c => c.request.mock.calls).some(([m]) => m === 'thread/start' || m === 'turn/start')).toBe(false);
+    expect(h.session.busy).toBe(false);
+    h.session.kill();
+  });
+});

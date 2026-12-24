@@ -122,32 +122,24 @@ describe('buildCodexSpawnEnv', () => {
     journalProxyHeaderFile: '/tmp/matron-journal-proxy-x/header', ...overrides,
   });
 
-  it('strips HMAC_SECRET on both transports', () => {
-    expect('HMAC_SECRET' in codex({ appServer: true })).toBe(false);
-    expect('HMAC_SECRET' in codex({ appServer: false })).toBe(false);
+  it('strips HMAC_SECRET', () => {
+    expect('HMAC_SECRET' in codex()).toBe(false);
   });
 
-  it('app-server: strips the journal token (MCP tools for writes, read proxy for search)', () => {
-    const env = codex({ appServer: true });
-    expect('JOURNAL_TOKEN' in env).toBe(false);
-    expect('JOURNAL_TOKEN_FILE' in env).toBe(false);
-  });
-
-  it('legacy exec: keeps the journal token for the /items HTTP fallback', () => {
-    const env = codex({ appServer: false });
-    expect(env.JOURNAL_TOKEN).toBe('agent-token');
-    expect(env.JOURNAL_TOKEN_FILE).toBe('/etc/matron/agent-token');
-  });
-
-  it('fails safe: an unspecified transport is treated as app-server', () => {
+  it('strips the journal token on either transport: MCP tools or the loopback routes for the tracker, the read proxy for search', () => {
     const env = codex();
     expect('JOURNAL_TOKEN' in env).toBe(false);
     expect('JOURNAL_TOKEN_FILE' in env).toBe(false);
+    // A caller still naming the old transport flag gets the same answer.
+    const legacy = codex({ appServer: false });
+    expect('JOURNAL_TOKEN' in legacy).toBe(false);
+    expect('JOURNAL_TOKEN_FILE' in legacy).toBe(false);
   });
 
-  it('passes the read-proxy header file on both transports', () => {
-    expect(codex({ appServer: true }).MATRON_JOURNAL_PROXY_HEADER_FILE).toBe('/tmp/matron-journal-proxy-x/header');
-    expect(codex({ appServer: false }).MATRON_JOURNAL_PROXY_HEADER_FILE).toBe('/tmp/matron-journal-proxy-x/header');
+  it('passes the read-proxy and loopback API header files', () => {
+    const env = codex({ apiHeaderFile: '/tmp/matron-api-x/room.header' });
+    expect(env.MATRON_JOURNAL_PROXY_HEADER_FILE).toBe('/tmp/matron-journal-proxy-x/header');
+    expect(env.MATRON_BRIDGE_API_HEADER_FILE).toBe('/tmp/matron-api-x/room.header');
   });
 
   it('sets the bridge wiring keys and passes the rest through', () => {

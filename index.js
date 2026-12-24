@@ -313,7 +313,7 @@ import {
   beginSteerHold, endSteerHold, steerPendingTurn, takeUnstartedSteers, takeFailedSteer, resetClaudeSteer, claudeSteerEnabled,
   steerableEntryText, claudeItemSteerEnabled, steerCauseKinds, steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
 } from './lib/claude-steer.js';
-import { isCompactCommand, compactBatchSize, hasQueuedCompact, batchDeferralReason } from './lib/compact-priority.js';
+import { isCompactCommand, isCompactEntry, compactBatchSize, hasQueuedCompact, batchDeferralReason } from './lib/compact-priority.js';
 import { attachPendingMediaMirror, pendingMediaMirror } from './lib/media-mirror.js';
 import { seedJournalTitle, applyFallbackTitle, withSessionShort, titleMarkerFor, recordTitleEarned } from './lib/journal-title-seed.js';
 import { createSummaryModel, parseSummaryProviders } from './lib/summary-model.js';
@@ -370,7 +370,7 @@ import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, valida
 import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
-import { deepseekKeyEnv } from './lib/deepseek-provider.js';
+import { withCodexProviderKeys, restrictedModelRefusal, startableCodexModel } from './lib/codex-providers.js';
 import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
 import { noteAssistantUsage, takeTurnUsage, codexModelUsage } from './lib/usage-tokens.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
@@ -614,6 +614,8 @@ const CLAUDE_CHAT_STEER_ENABLED = claudeSteerEnabled(process.env);
 const CLAUDE_ITEM_STEER_ENABLED = claudeItemSteerEnabled(process.env);
 const CLAUDE_STEER_ENABLED = CLAUDE_CHAT_STEER_ENABLED || CLAUDE_ITEM_STEER_ENABLED;
 const CLAUDE_STEER_CAUSE_KINDS = steerCauseKinds({ chat: CLAUDE_CHAT_STEER_ENABLED, items: CLAUDE_ITEM_STEER_ENABLED });
+// Both switches also cover a running Codex app-server turn, which takes input
+// mid-turn too (tryCodexSteerEntry).
 // The ~/.claude-matrix-* state file names below are historical; renaming them
 // would need a migration.
 const SESSIONS_FILE = path.join(os.homedir(), '.claude-matrix-sessions.json');
@@ -1099,9 +1101,8 @@ const memoryClient = createMemoryClient({
 });
 
 // Journal READ proxy (lib/journal-read-proxy.js): the loopback API forwards
-// the journal search routes under the bridge's own token, so Claude sessions
-// and app-server Codex sessions are spawned without JOURNAL_TOKEN /
-// JOURNAL_TOKEN_FILE (lib/spawn-env.js).
+// the journal search routes under the bridge's own token, so no session is
+// spawned with JOURNAL_TOKEN / JOURNAL_TOKEN_FILE (lib/spawn-env.js).
 //
 // The loopback port is open to every local user, so the proxy is gated by a
 // per-boot capability token. Children get it as a 0600 header FILE, never as
@@ -3326,7 +3327,7 @@ function onCrashRestart(session, restarted, exitCode, signal = null) {
       // process table taken now shows what else was running. Same portable
       // command the idle reaper uses; a failure only degrades the log line.
       const { file, args } = processTableCommand();
-      execFile(file, args, { timeout: 5000, maxBuffer: 1 << 20 }, (err, out) => {
+      execFile(file, args, { timeout: 5000, maxBuffer: 1 << 20, env: stripJournalCreds(), windowsHide: true }, (err, out) => {
         console.error(`[crash-restart] process snapshot at burst:\n${err ? `unavailable: ${err.message}` : truncateSnapshot(out)}`);
       });
       // One notice: the Coordinator's chat, or without a Coordinator the chat
@@ -3960,9 +3961,15 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   // model / effort (when Codex is its default agent); a resume keeps what
   // it ran on.
   const fresh = !resumeSessionId;
-  const model = options.model === null
+  const chosenModel = options.model === null
     ? undefined
     : (options.model ?? persistedCodexState.model ?? (fresh ? codexDefaultModelNow() : null) ?? undefined);
+  // A model with its refusals removed never starts the Coordinator, or a
+  // session on the exec transport (which cannot select its provider): a
+  // named, persisted or box-default pick of one falls back to the config
+  // default. The app-server adapter checks the resolved model again per turn.
+  const model = startableCodexModel(chosenModel, { coordinator: options.coordinator === true, appServer: CODEX_APP_SERVER });
+  if (model !== chosenModel) console.warn(`[model] Codex model ${chosenModel} is restricted and cannot start this session; using the config default.`);
   const pickedEffort = typeof options.effort === 'string' && options.effort !== 'default' ? options.effort : null;
   const effort = pickedEffort || persistedCodexState.effort || (fresh && options.effort !== 'default' ? codexDefaultEffortNow() : null) || null;
   const mcpExtras = options.mcpExtras ?? persistedCodexState.mcpExtras ?? persisted?.mcpExtras ?? [];
@@ -3996,22 +4003,21 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     effort,
     sandbox: codexCoord.sandbox,
     networkAccess: CODEX_NETWORK_ACCESS,
-    developerInstructions: codexCoord.developerInstructions + (CODEX_APP_SERVER ? '' : '\nLegacy exec transport: native approvals, native questions, and Matron MCP tools are unavailable. If blocked, explain it in your final response.'),
-    // Journal token stripped on app-server, kept on legacy exec for its /items
-    // HTTP fallback (see buildCodexSpawnEnv).
-    // DEEPINFRA_API_KEY is placed whenever a key is configured on the box (not
-    // gated on this session's model), so a later switch onto a DeepSeek model
-    // can authenticate — the app-server child's env is fixed when it spawns. The
+    developerInstructions: codexCoord.developerInstructions + (CODEX_APP_SERVER ? '' : '\nLegacy exec transport: native approvals, native questions, and Matron MCP tools are unavailable; reach the tracker through the loopback routes under "Tracker tools without MCP". If blocked, explain it in your final response.'),
+    // No journal token on either transport (see buildCodexSpawnEnv).
+    // A provider key (lib/codex-providers.js) is placed whenever one is
+    // configured on the box (not gated on this session's model), so a later
+    // switch onto one of that provider's models can authenticate — the app-server child's env is fixed when it spawns. The
     // provider itself is selected per-thread from the current model, in
     // CodexAppServerSession.ensureThread (lib/codex-app-session.js).
-    env: { ...buildCodexSpawnEnv({
+    env: withCodexProviderKeys(buildCodexSpawnEnv({
       roomId,
       convoId: codexJournalConvoId,
       apiPort: API_PORT,
-      appServer: CODEX_APP_SERVER,
       journalProxyHeaderFile: JOURNAL_PROXY_HEADER_FILE,
       apiHeaderFile: apiHeaderFileFor(roomId),
-    }), ...deepseekKeyEnv(process.env) },
+    }), { coordinator: options.coordinator === true, appServer: CODEX_APP_SERVER }),
+    coordinator: options.coordinator === true,
     config: codexMcp.config,
   });
   codex.planMode = CODEX_APP_SERVER && persisted?.codexPlanMode === true;
@@ -7961,10 +7967,16 @@ function finalizeSentQueue(convoId, flushedSnapshot, action = 'send') {
   }
 }
 
+// Put a batch back on the queue, ahead of what queued since. A /compact that
+// queued meanwhile keeps index 0: it only runs from there, and anywhere else
+// it would be merged into the text (lib/compact-priority.js). Returns the
+// index the batch went to.
 function restoreQueuedBatch(session, queued) {
   const pending = session.queuedMessages || [];
-  if (pending === queued) return;
-  session.queuedMessages = [...queued, ...pending];
+  if (pending === queued) return 0;
+  const at = pending.length && isCompactEntry(pending[0]) && !isCompactEntry(queued?.[0]) ? 1 : 0;
+  session.queuedMessages = [...pending.slice(0, at), ...queued, ...pending.slice(at)];
+  return at;
 }
 
 // The plain text of a batch made only of single text blocks and the user's
@@ -8108,12 +8120,12 @@ function codexSteerEligible(session, queued, { logRefusal = false } = {}) {
     if (logRefusal) console.log(`[steer] not steered, room ${session?.roomId}: ${reason}`);
     return false;
   };
-  if (!CLAUDE_CHAT_STEER_ENABLED) return refuse('steer-disabled');
+  if (!CLAUDE_STEER_ENABLED) return refuse('steer-disabled');
   if (hasQueuedCompact(queued)) return refuse('compact');
   const text = steerableBatchText(queued);
   if (text === null) return refuse('not-steerable-text');
   const verdict = canSteerCodex(session, {
-    enabled: CLAUDE_CHAT_STEER_ENABLED, origin: steerOriginFromCauses(queued), text,
+    enabled: CLAUDE_STEER_ENABLED, origin: steerOriginFromCauses(queued, CLAUDE_STEER_CAUSE_KINDS), text,
     media: queued.some((entry) => entry?.queuedMedia), batch: queued,
   });
   if (verdict.ok) return true;
@@ -8172,12 +8184,13 @@ function notifyUnconfirmedSteer(session, steerPending, count) {
 function flushQueue(session, queued, releaseSnapshot = null) {
   const snapshot = releaseSnapshot || snapshotQueuedReleaseBatch(session, queued);
   const restore = () => {
-    restoreQueuedBatch(session, queued);
+    const at = restoreQueuedBatch(session, queued);
     // A separately submitted async answer has no queue card yet. Preserve the
     // queue/notification alignment if it must join the queue for a retry.
     if (snapshot.notifications) {
       const current = session.queueNotifications || [];
-      session.queueNotifications = [...snapshot.notifications.filter(n => !current.includes(n)), ...current];
+      const missing = snapshot.notifications.filter(n => !current.includes(n));
+      session.queueNotifications = [...current.slice(0, at), ...missing, ...current.slice(at)];
     }
   };
   // A parked restart must keep the queue for the replacement, including
@@ -8248,6 +8261,14 @@ function flushQueue(session, queued, releaseSnapshot = null) {
         for (const entry of queued) for (const payload of pendingMediaMirror(entry)) journalMirrorUserMedia(session, payload);
         finalizeSentQueue(snapshot.convoId, snapshot.entries);
         session.queueNotifications = (session.queueNotifications || []).filter(n => !notifications.includes(n));
+        // An item reply that went straight in never had a queued card: tell
+        // the journal Codex has it, so the item stops saying the reply waits.
+        if (steerPending.auto) for (const entry of queued) {
+          const src = entry?.steerSource;
+          if (typeof src?.item_id === 'string' && typeof src?.comment_id === 'string') {
+            journalPublisher.itemTaken?.(snapshot.convoId, src.item_id, src.comment_id);
+          }
+        }
         turnEndFlush();
         return;
       }
@@ -11174,12 +11195,12 @@ const itemTurnRouter = createItemTurnRouter({
   injectBlocks: (session, blocks, { causes = null } = {}) => sendToSession(session, blocks, { skipJournalMirror: true, causes }),
   // Item replies are the user's own words, same as chat; the thread is the
   // record. Steered through the same flushQueue seam, carrying the reply's cause.
-  steerText: (session, { text, cause = null, source = null }) => {
+  steerText: (session, { text, cause = null, source = null, preview = null }) => {
     const entry = tagCauses(markJournalOrigin([{ type: 'text', text }]), cause);
     entry.steerSource = source;
-    const preview = text.length > 40 ? text.slice(0, 37) + '…' : text;
+    const cardPreview = preview ?? (text.length > 40 ? text.slice(0, 37) + '…' : text);
     return trySteerEntry(session, entry, {
-      preview, fullText: text, source,
+      preview: cardPreview, fullText: text, source,
       editMode: source?.item_id && source?.comment_id ? 'resend' : null,
     });
   },
@@ -16547,6 +16568,11 @@ function applyModelSwitch(roomId, session, arg, { sendReply, explicit = true, of
       return false;
     }
     const model = requested.toLowerCase() === 'default' ? null : requested;
+    const refusal = restrictedModelRefusal(model, { coordinator: session.coordinator === true, appServer: CODEX_APP_SERVER });
+    if (refusal) {
+      sendReply(refusal);
+      return false;
+    }
     session.currentModel = model;
     session.codex.model = model;
     session._codexObservedModel = null;

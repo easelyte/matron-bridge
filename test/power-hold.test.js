@@ -75,7 +75,8 @@ describe('createPowerHold', () => {
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(children[0].file).toBe(CAFFEINATE);
     expect(children[0].args).toEqual(['-i', '-w', '4242']);
-    expect(children[0].opts).toEqual({ stdio: 'ignore' });
+    expect(children[0].opts.stdio).toBe('ignore');
+    expect('JOURNAL_TOKEN' in children[0].opts.env).toBe(false);
     expect(hold.held()).toBe('-i');
   });
 

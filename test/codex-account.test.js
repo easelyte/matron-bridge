@@ -196,6 +196,20 @@ describe('Codex account metadata', () => {
     expect(switchEffortInSession).toHaveBeenCalledTimes(1);
   });
 
+  it('offers restricted models with a key configured, but never to the Coordinator', () => {
+    const prev = process.env.ABLITERATION_API_KEY;
+    try {
+      process.env.ABLITERATION_API_KEY = 'ak-test';
+      const base = { agent: 'codex', codex: { model: 'gpt-test', transport: 'app-server' }, _codexMetadata: { models } };
+      expect(codexSessionOptions(base).modelOptions.map(o => o.value)).toContain('arlen-1');
+      // The legacy exec adapter has no transport marker and cannot select a provider.
+      expect(codexSessionOptions({ ...base, codex: { model: 'gpt-test' } }).modelOptions.map(o => o.value)).not.toContain('arlen-1');
+      expect(codexSessionOptions({ ...base, coordinator: true }).modelOptions.map(o => o.value)).not.toContain('arlen-1');
+    } finally {
+      if (prev === undefined) delete process.env.ABLITERATION_API_KEY; else process.env.ABLITERATION_API_KEY = prev;
+    }
+  });
+
   it('adds DeepSeek models to the picker only when a DeepInfra key is configured', () => {
     const session = { agent: 'codex', codex: { model: 'gpt-test' }, _codexMetadata: { models } };
     const prev = process.env.DEEPINFRA_API_KEY;

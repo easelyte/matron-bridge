@@ -17,6 +17,7 @@ function flushHarness({ dispatchMergedFlush }) {
     AGENT_CODEX: 'codex',
     claudeSteerEligible: () => false,
     hasQueuedCompact: () => false,
+    isCompactEntry: () => false,
     runQueuedCleanup: vi.fn(),
     finalizeSentQueue: vi.fn(),
     journalPublishNotice: vi.fn(),
