@@ -313,7 +313,7 @@ import {
   beginSteerHold, endSteerHold, steerPendingTurn, takeUnstartedSteers, takeFailedSteer, resetClaudeSteer, claudeSteerEnabled,
   steerableEntryText, claudeItemSteerEnabled, steerCauseKinds, steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
 } from './lib/claude-steer.js';
-import { isCompactCommand, compactBatchSize, hasQueuedCompact, batchDeferralReason } from './lib/compact-priority.js';
+import { isCompactCommand, isCompactEntry, compactBatchSize, hasQueuedCompact, batchDeferralReason } from './lib/compact-priority.js';
 import { attachPendingMediaMirror, pendingMediaMirror } from './lib/media-mirror.js';
 import { seedJournalTitle, applyFallbackTitle, withSessionShort, titleMarkerFor, recordTitleEarned } from './lib/journal-title-seed.js';
 import { createSummaryModel, parseSummaryProviders } from './lib/summary-model.js';
@@ -7967,10 +7967,16 @@ function finalizeSentQueue(convoId, flushedSnapshot, action = 'send') {
   }
 }
 
+// Put a batch back on the queue, ahead of what queued since. A /compact that
+// queued meanwhile keeps index 0: it only runs from there, and anywhere else
+// it would be merged into the text (lib/compact-priority.js). Returns the
+// index the batch went to.
 function restoreQueuedBatch(session, queued) {
   const pending = session.queuedMessages || [];
-  if (pending === queued) return;
-  session.queuedMessages = [...queued, ...pending];
+  if (pending === queued) return 0;
+  const at = pending.length && isCompactEntry(pending[0]) && !isCompactEntry(queued?.[0]) ? 1 : 0;
+  session.queuedMessages = [...pending.slice(0, at), ...queued, ...pending.slice(at)];
+  return at;
 }
 
 // The plain text of a batch made only of single text blocks and the user's
@@ -8178,12 +8184,13 @@ function notifyUnconfirmedSteer(session, steerPending, count) {
 function flushQueue(session, queued, releaseSnapshot = null) {
   const snapshot = releaseSnapshot || snapshotQueuedReleaseBatch(session, queued);
   const restore = () => {
-    restoreQueuedBatch(session, queued);
+    const at = restoreQueuedBatch(session, queued);
     // A separately submitted async answer has no queue card yet. Preserve the
     // queue/notification alignment if it must join the queue for a retry.
     if (snapshot.notifications) {
       const current = session.queueNotifications || [];
-      session.queueNotifications = [...snapshot.notifications.filter(n => !current.includes(n)), ...current];
+      const missing = snapshot.notifications.filter(n => !current.includes(n));
+      session.queueNotifications = [...current.slice(0, at), ...missing, ...current.slice(at)];
     }
   };
   // A parked restart must keep the queue for the replacement, including

@@ -4,6 +4,7 @@ import {
   claudeSteerEnabled, claudeItemSteerEnabled, steerCauseKinds, endSteerHold, noteSteerWritten, takeUnstartedSteers, resetClaudeSteer, steerOriginFromCauses, steerPendingTurn,
 } from '../lib/claude-steer.js';
 import { markBridgeOrigin } from '../lib/queue-flush.js';
+import { holdEntry, releaseEntry } from '../lib/queue-edit-hold.js';
 import { plainCause, tagCauses } from '../lib/turn-cause.js';
 
 function steerable(overrides = {}) {
@@ -101,6 +102,15 @@ describe('queueBlocksSteer', () => {
     expect(queueBlocksSteer({ queuedMessages: [bridge('reminder'), mine] }, null, { passQueuedText: true })).toBe(false);
     expect(queueBlocksSteer({ queuedMessages: [bridge('reminder'), mine] })).toBe(true);
     expect(queueBlocksSteer({ queuedMessages: [mine, reply] }, null, { passQueuedText: true })).toBe(true);
+  });
+
+  it('never passes a message open for editing, even typed text behind a reminder', () => {
+    const mine = tagCauses(typed('earlier'), plainCause('user_message'));
+    const queuedMessages = [bridge('reminder'), mine];
+    holdEntry(mine);
+    expect(queueBlocksSteer({ queuedMessages }, null, { passQueuedText: true })).toBe(true);
+    releaseEntry(mine);
+    expect(queueBlocksSteer({ queuedMessages }, null, { passQueuedText: true })).toBe(false);
   });
 
   it('is false for an empty queue and for the batch being flushed', () => {

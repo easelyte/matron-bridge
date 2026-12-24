@@ -10,7 +10,7 @@ import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { sendPrintInterrupt, applyInterruptAck } from '../lib/print-interrupt.js';
 import { markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, planQueueFlush } from '../lib/queue-flush.js';
 import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginOrJoinTurn } from '../lib/turn-cause.js';
-import { hasQueuedCompact, isCompactCommand } from '../lib/compact-priority.js';
+import { hasQueuedCompact, isCompactCommand, isCompactEntry, compactBatchSize } from '../lib/compact-priority.js';
 import { handleBusyQueueMagicWord, notifyQueuedMessage as realNotifyQueuedMessage } from '../lib/busy-queue.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
@@ -62,7 +62,7 @@ function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steer
     randomUUID: (() => { let n = 0; return () => `steer-uuid-${++n}`; })(),
     sessions: new Map(),
     journalMediaRouter: { hasInflightMedia: () => false },
-    markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, hasQueuedCompact, isCompactCommand, planQueueFlush, queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginOrJoinTurn,
+    markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, hasQueuedCompact, isCompactCommand, isCompactEntry, planQueueFlush, queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginOrJoinTurn,
     pendingMediaMirror: () => [],
     contextFullToNative: () => null,
     AGENT_CLAUDE: 'claude',
@@ -1609,6 +1609,24 @@ describe('auto-steer into a running Codex app-server turn', () => {
     pending.resolve(false);
     await settle();
     expect(h.context.journalPublishNotice).toHaveBeenCalledWith('convo', '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.');
+  });
+
+  it.each([
+    ['refused', (h, p) => p.resolve(false)],
+    ['cut off by a restart', (h) => h.context.killSession(h.session, 'SIGTERM', { preserveQueue: true })],
+  ])('a steer %s goes back behind a /compact queued meanwhile, which still runs alone', async (_label, finish) => {
+    const h = codexSetup();
+    const pending = heldSteer(h);
+    expect(h.context.trySteerEntry(h.session, userEntry('first'))).toBe(true);
+    h.session.queuedMessages = [userEntry('/compact')];
+    h.session.queueNotifications = ['compact-card'];
+    finish(h, pending);
+    await settle();
+    expect(h.session.queuedMessages.map((e) => e[0].text)).toEqual(['/compact', 'first']);
+    expect(compactBatchSize(h.session.queuedMessages)).toBe(1);
+    expect(h.session.queueNotifications).toHaveLength(2);
+    expect(h.session.queueNotifications[0]).toBe('compact-card');
+    expect(h.session.queueNotifications[1].plain).toContain('first');
   });
 
   it('a restart mid-steer keeps the message queued, with a card, for the replacement', () => {
