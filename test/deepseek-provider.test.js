@@ -14,6 +14,7 @@ import {
   DEEPINFRA_ENV_KEY,
   DEEPINFRA_KEY_FILE_ENV,
 } from '../lib/deepseek-provider.js';
+import { withCodexProviderKeys, codexProviderOverrides } from '../lib/codex-providers.js';
 
 describe('isDeepseekModel', () => {
   it('is true for a known DeepSeek id', () => {
@@ -103,9 +104,11 @@ describe('wiring (source inspection)', () => {
   const indexSrc = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
   const sessionSrc = readFileSync(new URL('../lib/codex-app-session.js', import.meta.url), 'utf8');
   it('places the DeepInfra key in every Codex session env (so a mid-session switch works)', () => {
-    expect(indexSrc).toContain('...deepseekKeyEnv(process.env) }');
+    expect(indexSrc).toContain('env: withCodexProviderKeys(buildCodexSpawnEnv({');
+    expect(withCodexProviderKeys({}, { coordinator: true, baseEnv: { [DEEPINFRA_ENV_KEY]: 'sk' } })).toEqual({ [DEEPINFRA_ENV_KEY]: 'sk' });
   });
   it('selects the DeepInfra provider per-thread from the current model in ensureThread', () => {
-    expect(sessionSrc).toContain('...deepseekConfigOverrides(model),');
+    expect(sessionSrc).toContain('...codexProviderOverrides(model),');
+    expect(codexProviderOverrides('deepseek-ai/DeepSeek-V4-Pro')).toEqual(deepseekConfigOverrides('deepseek-ai/DeepSeek-V4-Pro'));
   });
 });

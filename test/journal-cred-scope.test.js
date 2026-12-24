@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  stripJournalCreds, stripBridgeOnlySecrets,
+  stripJournalCreds,
   JOURNAL_CHILD_STRIPPED_KEYS, BRIDGE_ONLY_SECRET_KEYS, PROVIDER_API_KEYS,
   childEnv, childEnvAllows, setBridgeConfigKeys, CHILD_ENV_PASS_VAR,
 } from '../lib/journal-cred-scope.js';
@@ -40,30 +40,20 @@ function withProcessEnv(vars, fn) {
   }
 }
 
-describe('stripBridgeOnlySecrets', () => {
-  it('removes HMAC_SECRET and keeps everything else, journal token included', () => {
-    const out = stripBridgeOnlySecrets(SECRET_ENV);
-    expect('HMAC_SECRET' in out).toBe(false);
-    expect(out.JOURNAL_TOKEN).toBe('agent-token');
-    expect(out.OPENAI_API_KEY).toBe('sk-summary');
-    expect(out.JOURNAL_TOKEN_FILE).toBe('/etc/matron/agent-token');
+describe('bridge-only secrets', () => {
+  it('stripJournalCreds removes them, the journal token and the summary keys, and keeps the rest', () => {
+    const out = stripJournalCreds(SECRET_ENV);
+    for (const key of ['HMAC_SECRET', 'SUMMARY_ANTHROPIC_API_KEY', 'JOURNAL_TOKEN', 'JOURNAL_TOKEN_FILE', 'OPENAI_API_KEY', 'GEMINI_API_KEY']) {
+      expect(key in out, key).toBe(false);
+    }
     expect(out.PATH).toBe('/usr/bin');
+    expect(out.MATRON_BRIDGE_API_PORT).toBe('9812');
   });
 
-  it('returns a copy and never mutates the caller', () => {
-    const env = { ...SECRET_ENV };
-    const out = stripBridgeOnlySecrets(env);
-    expect(out).not.toBe(env);
-    expect(env).toEqual(SECRET_ENV);
-  });
-
-  it('fails safe on a missing arg and rejects non-objects', () => {
-    withProcessEnv({ HMAC_SECRET: 'boot-secret' }, () => {
-      expect('HMAC_SECRET' in stripBridgeOnlySecrets()).toBe(false);
-      expect(process.env.HMAC_SECRET).toBe('boot-secret');
-    });
-    expect(stripBridgeOnlySecrets(null)).toEqual({});
-    expect(() => stripBridgeOnlySecrets('nope')).toThrow(TypeError);
+  it('nothing exported keeps the journal token any more', async () => {
+    const mod = await import('../lib/journal-cred-scope.js');
+    expect(mod).not.toHaveProperty('stripBridgeOnlySecrets');
+    expect(childEnv({}, { baseEnv: SECRET_ENV, keepJournalToken: true })).not.toHaveProperty('JOURNAL_TOKEN');
   });
 
   it('targets exactly the bridge-only secrets', () => {
@@ -178,7 +168,7 @@ describe('index.js child spawns are scoped', () => {
   });
 
   it('passes an explicit env to every direct spawn (none inherits process.env)', () => {
-    const sites = [...indexSrc.matchAll(/\b(spawn|execFileSync)\(/g)].map(m => m.index);
+    const sites = [...indexSrc.matchAll(/(?<![.\w])(spawn|spawnSync|execFile|execFileSync)\(/g)].map(m => m.index);
     expect(sites.length).toBeGreaterThan(0);
     for (const at of sites) {
       // Walk to the matching close paren and require an env key in between.
@@ -200,7 +190,8 @@ describe('index.js child spawns are scoped', () => {
     }
     const codex = indexSrc.match(/buildCodexSpawnEnv\(\{([^}]*)\}\)/);
     expect(codex).not.toBeNull();
-    expect(codex[1]).toMatch(/appServer: CODEX_APP_SERVER/);
+    expect(codex[1]).not.toMatch(/appServer/);
+    expect(codex[1]).toMatch(/apiHeaderFile: apiHeaderFileFor\(roomId\)/);
     expect(codex[1]).toMatch(/journalProxyHeaderFile: JOURNAL_PROXY_HEADER_FILE/);
   });
 
@@ -273,10 +264,10 @@ describe('child env allowlist for bridge configuration', () => {
     expect(out).not.toHaveProperty(CHILD_ENV_PASS_VAR);
   });
 
-  it('the legacy exec Codex transport keeps the journal token and URL, and nothing else from .env', () => {
-    const out = stripBridgeOnlySecrets(BRIDGE_ENV, { configKeys: CONFIG_KEYS });
-    expect(out.JOURNAL_TOKEN).toBe('agent-token');
-    expect(out.JOURNAL_WS_URL).toBe('wss://journal.example/ws');
+  it('the journal token and URL from .env reach no child', () => {
+    const out = stripJournalCreds(BRIDGE_ENV, { keepProviderKeys: true, configKeys: CONFIG_KEYS });
+    expect(out).not.toHaveProperty('JOURNAL_TOKEN');
+    expect(out).not.toHaveProperty('JOURNAL_WS_URL');
     expect(out).not.toHaveProperty('HMAC_SECRET');
     expect(out).not.toHaveProperty('MATRON_WAKE_TOKEN');
     expect(out).not.toHaveProperty('VIEWER_BASE_URL');
@@ -300,7 +291,6 @@ describe('child env allowlist for bridge configuration', () => {
     expect(out.BRIDGE_ROOM_ID).toBe('r1');
     expect(out).not.toHaveProperty('HMAC_SECRET');
     expect(out).not.toHaveProperty('OPENAI_API_KEY');
-    expect(childEnv({}, { baseEnv: BRIDGE_ENV, configKeys: CONFIG_KEYS, keepJournalToken: true }).JOURNAL_TOKEN).toBe('agent-token');
   });
 
   it('the registered .env keys apply to the session env builders', () => {
@@ -317,9 +307,6 @@ describe('child env allowlist for bridge configuration', () => {
       expect(codex).not.toHaveProperty('VIEWER_BASE_URL');
       expect(codex).not.toHaveProperty('JOURNAL_TOKEN');
       expect(codex.CODEX_HOME).toBe('/srv/codex');
-      const legacy = buildCodexSpawnEnv({ baseEnv: BRIDGE_ENV, roomId: 'r', convoId: 'c', apiPort: 9802, appServer: false });
-      expect(legacy.JOURNAL_TOKEN).toBe('agent-token');
-      expect(legacy).not.toHaveProperty('VIEWER_BASE_URL');
     } finally {
       setBridgeConfigKeys([]);
     }

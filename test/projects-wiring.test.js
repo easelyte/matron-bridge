@@ -245,18 +245,13 @@ describe('projects wiring', () => {
       }
     });
 
-    it('Codex fallbacks: leave, conversation missions, named milestone, project filing, project routes', () => {
+    it('Codex fallbacks: leave and the project tools, with their loopback routes', () => {
       const section = codexMd.slice(codexMd.indexOf('## Missions & milestones'));
       expect(section).toContain('`mission_leave`');
       expect(section).toContain('`project_list`, `project_get`, `project_create`, `project_update`, `project_status`');
-      expect(section).toContain('`POST $BASE/missions/:num/leave` `{"convo_id":"<id>"}`');
-      expect(section).toContain('`GET $BASE/conversations/<id>/missions`');
-      expect(section).toContain('409 `not_linked`');
-      expect(section).toContain('`{"project":"#P"}`');
-      expect(section).toContain('`GET $BASE/projects?state=open`');
-      expect(section).toContain('every project in one reply: the route has no paging and no `live` or `brief` filter');
-      expect(section).toContain('`POST $BASE/projects` `{"title":"...","body":"...","convo_id":"<id>"}`');
-      expect(section).toContain('`PATCH $BASE/projects/:num`');
+      const fallback = codexMd.slice(codexMd.indexOf('### Tracker tools without MCP'), codexMd.indexOf('## Messages the user'));
+      expect(fallback).toContain('`/missions/join`, `/missions/leave`');
+      expect(fallback).toContain('`project_list` is `/projects/list`; likewise `/projects/get`, `/projects/create`, `/projects/update` and `/projects/status`');
     });
 
     it('the Coordinator brief: projects are goals, filed without asking, never private work, closes still asked', () => {

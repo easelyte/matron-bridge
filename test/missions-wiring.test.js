@@ -80,7 +80,7 @@ describe('missions wiring', () => {
     expect(claudeMd).toMatch(/kind: "user_input"/);
     expect(claudeMd).toMatch(/refused until the conversation has a mission/);
     expect(codexMd).toMatch(/^## Missions & milestones/m);
-    expect(codexMd).toMatch(/POST \$BASE\/milestones/);
+    expect(codexMd).toMatch(/`milestone_post` is `\/missions\/post`/);
   });
 
   it('the prompts promise only the inheritance the journal actually wires, and idempotency-key REUSE', () => {
@@ -89,14 +89,12 @@ describe('missions wiring', () => {
     expect(claudeMd).toContain("Sub-chats and subagents inherit this conversation's mission automatically; a session you start on another box with `agent_session_start` does not, unless you pass `mission: N` — then it is on mission #N from its first turn.");
     expect(claudeMd).not.toMatch(/A spawned session inherits its parent's mission/);
     expect(codexMd).toMatch(/Sub-chats and subagents inherit this conversation's mission automatically; a session you start on another box with `agent_session_start` does not/);
-    // A fresh uuid per attempt defeats the whole point of the header.
-    // Scoped to the missions section — the items section above it has its own
-    // (older) idempotency wording that this branch does not touch.
-    const missionsSection = codexMd.slice(codexMd.indexOf('## Missions & milestones'));
-    expect(missionsSection).toMatch(/REUSE the same key when you retry the same request/);
-    expect(missionsSection).not.toMatch(/Idempotency-Key: \$\(uuidgen\)/);
-    expect(missionsSection).toMatch(/KEY=\$\(uuidgen\)/);
-    expect(missionsSection).toMatch(/Idempotency-Key: \$KEY/);
+    // A fresh key per attempt defeats the whole point of the key: the exec
+    // fallback makes one per intent and reuses it on a retry.
+    const fallback = codexMd.slice(codexMd.indexOf('### Tracker tools without MCP'), codexMd.indexOf('## Messages the user'));
+    expect(fallback).toMatch(/`\/missions\/post` and `\/projects\/create` take an `"idem_key"`: any string unique to that intent, reused unchanged when you retry the same request/);
+    expect(fallback).toMatch(/KEY=\$\(uuidgen\) {3}# one key per intent; reuse it if you retry this exact request/);
+    expect(fallback).toMatch(/"idem_key":"\$KEY"/);
   });
 
   it('mission_create sends an idem_key and renders through formatCreateAck', () => {
@@ -112,7 +110,7 @@ describe('missions wiring', () => {
     expect(claudeMd).toMatch(/`agent_session_start` .*`mission: N`/);
     expect(codexMd).toMatch(/`mission_create`/);
     expect(codexMd).toMatch(/`mission: N`/);
-    expect(codexMd).toMatch(/"attach":false/);
+    expect(codexMd).toMatch(/`mission_create` is `\/missions\/create`/);
   });
 
   // M3 (final-review, 2026-09-30): `mission_start` returns the current
@@ -157,8 +155,7 @@ describe('missions wiring', () => {
       expect(section, name).toMatch(/one status, overwritten, not a second milestone log/);
     }
     expect(codexMd).toMatch(/`mission_close`, `milestone_post`, `mission_status`, `mission_list`, `item_move`/);
-    expect(codexMd).toContain('`{"status":"...","convo_id":"<id>"}` sets the status');
-    expect(codexMd).toContain('`GET $BASE/missions?state=open`');
+    expect(codexMd).toContain('`mission_status` is `/missions/status`');
     // Fix round 1 (#2): "Close it" read as closing the status, not the mission.
     expect(codexMd).toContain('Close the mission when the work is done, not when the session ends.');
   });

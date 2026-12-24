@@ -388,6 +388,7 @@ describe('createItemTurnRouter', () => {
     expect(steerText).toHaveBeenCalledWith(session, {
       text: formatItemTurn(payload, { username: 'alice', body: 'fetched body', convoId: 'c1' }),
       cause: expect.objectContaining({ kind: action === 'tap' ? 'item_tap' : 'item_reply' }),
+      preview: `📌 #${base.num} ${base.title}`,
       source: { item_id: base.item_id, comment_id: 'ic' },
     });
     expect(deps.queueText).not.toHaveBeenCalled();
@@ -422,7 +423,7 @@ describe('createItemTurnRouter', () => {
     expect(deps.injectBlocks).not.toHaveBeenCalled();
   });
 
-  it.each(['image/png', 'application/pdf', 'audio/mp4'])('queues a busy reply with a %s attachment without steering', async (mime) => {
+  it.each(['image/png', 'application/pdf'])('queues a busy reply with a %s attachment without steering', async (mime) => {
     const steerText = vi.fn(() => true);
     const { deps, route } = fixture({ steerText });
     const session = { busy: true, journalConvoId: 'c1' };
@@ -441,6 +442,44 @@ describe('createItemTurnRouter', () => {
     }));
     expect(deps.injectBlocks).not.toHaveBeenCalled();
     expect(deps.publishNotice).not.toHaveBeenCalled();
+  });
+
+  it('steers a busy voice-note reply like a typed one: its words are already text', async () => {
+    const steerText = vi.fn(() => true);
+    const { deps, route } = fixture({ steerText });
+    const session = { busy: true, journalConvoId: 'c1' };
+    const payload = { ...base, action: 'commented', comment: {
+      id: 'ic', body: '', attachments: [{ blob_ref: 'blob', mime: 'audio/mp4', name: 'voice-note.m4a', transcript: 'ship it on Monday' }],
+    } };
+    await route(session, { payload }, { username: 'user' });
+    expect(steerText).toHaveBeenCalledTimes(1);
+    expect(steerText.mock.calls[0][1].text).toContain('ship it on Monday');
+    expect(deps.queueText).not.toHaveBeenCalled();
+    expect(deps.publishNotice).toHaveBeenCalledWith('c1', STEER_NOTICE);
+  });
+
+  it('queues a busy reply that carries a voice note and a file', async () => {
+    const steerText = vi.fn(() => true);
+    const { deps, route } = fixture({ steerText });
+    const session = { busy: true, journalConvoId: 'c1' };
+    const payload = { ...base, action: 'commented', comment: {
+      id: 'ic', body: '', attachments: [
+        { blob_ref: 'a', mime: 'audio/mp4', name: 'voice-note.m4a', transcript: 'see the picture' },
+        { blob_ref: 'b', mime: 'image/png', name: 'shot.png' },
+      ],
+    } };
+    await route(session, { payload }, { username: 'user' });
+    expect(steerText).not.toHaveBeenCalled();
+    expect(deps.queueText.mock.calls[0][1].noSteer).toBe(true);
+  });
+
+  it('posts the notice the steering seam names', async () => {
+    const steerText = vi.fn(() => 'sent into the other agent');
+    const { deps, route } = fixture({ steerText });
+    const session = { busy: true, journalConvoId: 'c1' };
+    await route(session, { payload: { ...base, action: 'commented', comment: { id: 'ic', body: 'go' } } }, { username: 'user' });
+    expect(deps.publishNotice).toHaveBeenCalledWith('c1', 'sent into the other agent');
+    expect(deps.queueText).not.toHaveBeenCalled();
   });
 
   it('injects an idle reply without calling the steering seam', async () => {

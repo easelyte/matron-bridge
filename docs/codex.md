@@ -155,6 +155,8 @@ The Codex-specific `.env` settings are:
 | `MATRON_CODEX_FOREIGN_TURNS` | `1` lets a Codex session take turns another person starts (see below). Anything else: such turns are refused, as before | unset (off) |
 | `DEEPINFRA_API_KEY` | DeepInfra API key that enables the DeepSeek models (see below). Unset hides them | unset |
 | `DEEPINFRA_API_KEY_FILE` | Path to a file holding the DeepInfra key, used when `DEEPINFRA_API_KEY` is not set | unset |
+| `ABLITERATION_API_KEY` | abliteration.ai API key that enables its models (see below). Unset hides them | unset |
+| `ABLITERATION_API_KEY_FILE` | Path to a file holding that key, used when `ABLITERATION_API_KEY` is not set | unset |
 
 Example:
 
@@ -174,6 +176,21 @@ Codex still loads its normal configuration for the bridge user's account. Put mo
 DeepSeek runs through the Codex agent pointed at [DeepInfra](https://deepinfra.com)'s OpenAI-compatible endpoint, which hosts the DeepSeek models. There is no separate agent: a session whose model is a DeepSeek id runs on DeepSeek with the same sandboxing, tools and tracker as any Codex session.
 
 To enable it on a box, give the bridge a DeepInfra key — either `DEEPINFRA_API_KEY=<key>` in the bridge `.env`, or `DEEPINFRA_API_KEY_FILE=/path/to/keyfile` pointing at a file that holds only the key. Restart the bridge. The DeepSeek models then appear in the Codex model picker (`/model` and the apps), and a session that selects one authenticates to DeepInfra with that key. With no key configured the models are hidden, so the option only shows where it would work. `lib/deepseek-provider.js` holds the model list, the provider config and the key resolution; Codex reaches DeepInfra over the Responses API.
+
+### Abliterated models (via abliteration.ai)
+
+[abliteration.ai](https://abliteration.ai) serves open-weight models with their refusals removed, over an OpenAI-compatible API. They run through the Codex agent in the same way as DeepSeek: give the bridge a key (`ABLITERATION_API_KEY=<key>` in the bridge `.env`, or `ABLITERATION_API_KEY_FILE=/path/to/keyfile`), restart it, and the models appear in the Codex model picker on that box. `lib/abliteration-provider.js` holds the model list and the provider config. Codex's hosted web search is switched off for these models: the provider refuses requests that carry it unless web search is enabled on the account.
+
+**Read this before enabling them.** Much of what keeps an agent session safe is the model's own judgement: declining a harmful request, and treating text it reads in a web page, an issue or an email as information, not as orders. These models are built to comply. By default a Codex session has no sandbox and no approval prompts, so such a session can do anything the box's credentials allow. So:
+
+- Put the key only on a box that holds no production credentials and no data you would not send to the provider. The key is per box; a box without one never shows or runs these models. This is the main control.
+- The bridge refuses these models for the Coordinator: they are not in its picker, `/model` to one is refused, a Coordinator turn that would run one fails before it starts, and the key is taken out of the Coordinator process's environment.
+- The bridge refuses a turn another person starts (see below) while the session's model is one of these. The other person's message stays in the room or on the item; the user is told why.
+- Set a spend limit on the key at the provider. As with any provider key, the session's process can read it.
+
+These models need the app-server transport; on the legacy exec transport they are not offered and a switch to one is refused.
+
+The checks are on the model ids the bridge offers. A model you add to your own Codex configuration under another provider is not covered.
 
 ## Turns started by another person
 
