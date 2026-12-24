@@ -153,12 +153,16 @@ describe('Codex journal publication', () => {
   });
   it('keeps child output out of the parent and records terminal outcomes', () => {
     const h = setup(); h.codex.emit('child-discovered', { id: 'child', item: { prompt: 'Review' } });
-    expect(h.publisher.upsertConvo).toHaveBeenCalledWith('convo:sub:codex-child', expect.objectContaining({ parentConvoId: 'convo' }));
+    expect(h.publisher.upsertConvo).toHaveBeenCalledWith('convo:sub:codex-child', expect.objectContaining({ parentConvoId: 'convo', agentKind: 'codex' }));
     h.codex.emit('child-event', { method: 'item/completed', params: { threadId: 'child', turnId: 't', item: { id: 'm', type: 'agentMessage', text: 'Child result' } } });
     expect(h.publisher.publishText).toHaveBeenCalledWith('convo:sub:codex-child', expect.objectContaining({ body: 'Child result' }));
     expect(h.publishText).not.toHaveBeenCalled();
+    h.codex.emit('children-state', { agentsStates: { child: { status: 'running' } } });
+    expect(h.publisher.upsertConvo).toHaveBeenLastCalledWith('convo:sub:codex-child', {
+      sessionState: 'running', parentConvoId: 'convo', agentKind: 'codex',
+    });
     h.codex.emit('children-state', { agentsStates: { child: { status: 'completed' } } });
-    expect(h.publisher.upsertConvo).toHaveBeenLastCalledWith('convo:sub:codex-child', { sessionState: 'done', sessionOutcome: 'completed', parentConvoId: 'convo' });
+    expect(h.publisher.upsertConvo).toHaveBeenLastCalledWith('convo:sub:codex-child', { sessionState: 'done', sessionOutcome: 'completed', parentConvoId: 'convo', agentKind: 'codex' });
   });
   it('attributes child prose to its own reported model, not the parent pick', async () => {
     const h = setup();
@@ -196,7 +200,7 @@ describe('Codex journal publication', () => {
     expect(h.codex.childThreads.has('child')).toBe(false);
     expect(h.notice).toHaveBeenCalledWith(h.session, expect.stringContaining('reconnected'));
     h.codex.emit('child-discovered', { id: 'child', item: {} });
-    expect(h.publisher.upsertConvo).toHaveBeenLastCalledWith('convo:sub:codex-child', expect.objectContaining({ sessionState: 'running', parentConvoId: 'convo' }));
+    expect(h.publisher.upsertConvo).toHaveBeenLastCalledWith('convo:sub:codex-child', expect.objectContaining({ sessionState: 'running', parentConvoId: 'convo', agentKind: 'codex' }));
   });
   it('prunes completed children so more than 64 lifetime children can be displayed', () => {
     const h = setup();

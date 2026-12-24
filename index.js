@@ -5844,7 +5844,11 @@ function reconcileStrandedSubagents(reason = 'startup') {
       // server-side.
       journalPublisher.upsertConvoBestEffort(
         childConvoId,
-        { sessionState: 'done', parentConvoId },
+        {
+          sessionState: 'done',
+          parentConvoId,
+          agentKind: childConvoId.startsWith(`${parentConvoId}:sub:codex-`) ? 'codex' : 'claude',
+        },
         { onDelivered: () => {
           // A child resumed after this repair was queued has a newer record
           // (add with incarnation: true); the older repair must not erase it.
