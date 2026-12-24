@@ -310,3 +310,49 @@ describe('backgroundIds', () => {
     expect(marker.backgroundIds()).toEqual([]);
   });
 });
+
+describe('turnMarkers / clearTurn', () => {
+  it('lists this boot\'s turn markers with their start time, and nothing else', () => {
+    const { marker } = harness({
+      initial: { old: { roomId: 'r', bootId: 'boot-1', kind: 'turn', startedAt: 5, touchedAt: 5 } },
+    });
+    marker.noteTurnStart('alice', 'room-a');
+    marker.noteTurnStart('bob', 'room-b');
+    marker.noteTurnEnd('bob', { hasWork: true });
+    expect(marker.turnMarkers()).toEqual([{ convoId: 'alice', startedAt: 1_000_000 }]);
+  });
+
+  it('drops a turn marker from memory as well as from disk, so a later write does not bring it back', () => {
+    const { marker, state } = harness();
+    marker.noteTurnStart('alice', 'room-a');
+    marker.clearTurn('alice', 1_000_000);
+    expect(state.data).toEqual({});
+    marker.noteTurnStart('bob', 'room-b');
+    marker.noteTurnEnd('bob');
+    expect(state.data).toEqual({});
+  });
+
+  it('leaves a turn that started again since the marker was listed', () => {
+    const { marker, state, advance } = harness();
+    marker.noteTurnStart('alice', 'room-a');
+    const [listed] = marker.turnMarkers();
+    advance(5_000);
+    marker.noteTurnStart('alice', 'room-a');
+    marker.clearTurn(listed.convoId, listed.startedAt);
+    expect(state.data.alice?.startedAt).toBe(1_005_000);
+  });
+
+  it('never touches a background marker or a previous boot\'s marker', () => {
+    const { marker, state, save } = harness({
+      initial: { old: { roomId: 'r', bootId: 'boot-1', kind: 'turn', startedAt: 5, touchedAt: 5 } },
+    });
+    marker.noteTurnStart('alice', 'room-a');
+    marker.noteTurnEnd('alice', { hasWork: true });
+    save.mockClear();
+    marker.clearTurn('alice', 1_000_000);
+    marker.clearTurn('old', 5);
+    marker.clearTurn('nobody', 1);
+    expect(save).not.toHaveBeenCalled();
+    expect(Object.keys(state.data).sort()).toEqual(['alice', 'old']);
+  });
+});
