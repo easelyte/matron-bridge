@@ -293,10 +293,11 @@ describe('background work markers in the bridge', () => {
     expect(src.slice(src.indexOf('function sessionHasBackgroundWork'), src.indexOf('function dropBackgroundMarkerWhenNoWork'))).not.toMatch(/execFileSync|readProcessTable\(/);
   });
 
-  function sweepHarness({ ids, sessions, hasWork = () => true, shuttingDown = false, flagged = () => false, journal = true }) {
+  function sweepHarness({ ids = [], turns = [], sessions, hasWork = () => true, shuttingDown = false, flagged = () => false, journal = true }) {
     let tick;
     const refreshBackground = vi.fn();
     const clearBackground = vi.fn();
+    const clearTurn = vi.fn();
     const backgroundScanner = { apply: vi.fn(), begin: (s) => ({ gen: s.statusGeneration || 0, seq: 1 }) };
     const readProcessTableAsync = vi.fn(async () => []);
     const { startBackgroundMarkerMaintenance } = load(['startBackgroundMarkerMaintenance'], {
@@ -306,12 +307,12 @@ describe('background work markers in the bridge', () => {
       backgroundScanEligible: (s) => !!s.alive && !s._autoStopped && !s.busy && !s.currentTurn,
       setInterval: (fn) => { tick = fn; return { unref() {} }; },
       sessions: new Map(sessions.map((s, i) => [`r${i}`, s])), SESSION_IDLE_CHECK_MS: 1000, readProcessTableAsync,
-      journalConvoIdFor: (s) => s.id, handoffIdleSince: () => 0, shuttingDown,
+      journalConvoIdFor: (s) => s.id, handoffIdleSince: () => 0, shuttingDown, Date: { now: () => 1_000 },
       sessionHasBackgroundWork: (s) => hasWork(s),
-      inflightMarker: { backgroundIds: () => ids, refreshBackground, clearBackground },
+      inflightMarker: { backgroundIds: () => ids, turnMarkers: () => turns, refreshBackground, clearBackground, clearTurn },
     });
     startBackgroundMarkerMaintenance();
-    return { tick: async () => { await tick(); }, refreshBackground, clearBackground, backgroundScanner, readProcessTableAsync };
+    return { tick: async () => { await tick(); }, refreshBackground, clearBackground, clearTurn, backgroundScanner, readProcessTableAsync };
   }
 
   it('renews the journal lease of idle leased or marked sessions on the one table', async () => {
@@ -336,6 +337,128 @@ describe('background work markers in the bridge', () => {
     await h.tick();
     expect(h.readProcessTableAsync).not.toHaveBeenCalled();
     expect(h.backgroundScanner.apply).not.toHaveBeenCalled();
+  });
+
+  // A turn marker is written at turn start and deleted at the turn-end seam.
+  // A turn that never reaches that seam while the bridge keeps running (the
+  // agent process is reaped, killed, replaced or exits) used to keep its
+  // marker for the life of the bridge, and anything that reads the marker file
+  // to ask "is this box mid-turn?" was told yes for good.
+  it('drops the turn marker of a conversation with no live session: reaped mid-turn, killed, archived or exited', async () => {
+    const h = sweepHarness({
+      turns: [{ convoId: 'reaped', startedAt: 100 }, { convoId: 'dead', startedAt: 100 }, { convoId: 'archived', startedAt: 100 }, { convoId: 'running', startedAt: 100 }],
+      sessions: [
+        { alive: true, _autoStopped: true, busy: true, startedAt: 50, id: 'reaped' },
+        { alive: false, busy: true, startedAt: 50, id: 'dead' },
+        { alive: true, busy: true, startedAt: 50, id: 'running' },
+      ],
+    });
+    await h.tick();
+    expect(h.clearTurn.mock.calls.sort()).toEqual([['archived', 100], ['dead', 100], ['reaped', 100]]);
+    // Turn markers need no process table.
+    expect(h.readProcessTableAsync).not.toHaveBeenCalled();
+  });
+
+  it('drops the turn marker when the session that ran the turn was replaced and the new one is idle', async () => {
+    const h = sweepHarness({
+      turns: [{ convoId: 'replaced', startedAt: 100 }, { convoId: 'replaced-busy', startedAt: 100 }, { convoId: 'same-session', startedAt: 100 }, { convoId: 'crash-restarted', startedAt: 100 }, { convoId: 'recovery-never-ran', startedAt: 100 }, { convoId: 'recovery-held', startedAt: 100 }, { convoId: 'crashed-idle', startedAt: 100 }],
+      sessions: [
+        { alive: true, busy: false, startedAt: 200, id: 'replaced' },
+        // The replacement is mid-turn: its own turn start rewrites the marker.
+        { alive: true, busy: true, startedAt: 200, id: 'replaced-busy' },
+        // Same process, busy cleared while a prompt waits or after an
+        // interrupt that got no answer: the turn may still be running.
+        { alive: true, busy: false, startedAt: 50, id: 'same-session' },
+        // The replacement of a session that crashed mid-turn, before its
+        // recovery turn has started: the marker is the only record of the
+        // interrupted turn.
+        { alive: true, busy: false, startedAt: 200, restartCount: 1, _crashRecoveryPendingUntil: 1_001, id: 'crash-restarted' },
+        // The same, but the recovery turn never started (refused, or never
+        // delivered): the wait is bounded.
+        { alive: true, busy: false, startedAt: 200, restartCount: 1, _crashRecoveryPendingUntil: 1_000, id: 'recovery-never-ran' },
+        // Past the deadline but still in its resume hold: the recovery text
+        // is held until the session is ready for input.
+        { alive: true, busy: false, startedAt: 200, restartCount: 1, _crashRecoveryPendingUntil: 1_000, _awaitingInputReady: true, id: 'recovery-held' },
+        // A crash while no turn was running (a prompt was waiting) schedules
+        // no recovery turn, so nothing would ever rewrite this marker.
+        { alive: true, busy: false, startedAt: 200, restartCount: 1, id: 'crashed-idle' },
+      ],
+    });
+    await h.tick();
+    expect(h.clearTurn.mock.calls).toEqual([['replaced', 100], ['recovery-never-ran', 100], ['crashed-idle', 100]]);
+  });
+
+  it('marks the replacement of a session that crashed mid-turn, and only that one, as waiting for its recovery turn', () => {
+    const start = src.indexOf('function onCrashRestart(');
+    const body = src.slice(start, src.indexOf('\n}\n', start));
+    const busyBranch = body.indexOf('if (wasBusy) {');
+    expect(busyBranch).toBeGreaterThan(-1);
+    expect(body.indexOf('restarted._crashRecoveryPendingUntil = Date.now() + CRASH_RECOVERY_MARKER_GRACE_MS;')).toBeGreaterThan(busyBranch);
+    expect(src.split('_crashRecoveryPendingUntil = ').length - 1).toBe(1);
+  });
+
+  it('the marker file stops saying a conversation is mid-turn once its session has gone, and later writes do not bring it back', async () => {
+    let tick;
+    let file = {};
+    const marker = createInflightMarker({ load: () => file, save: (d) => { file = JSON.parse(JSON.stringify(d)); }, now: () => 1_000, bootId: 'boot' });
+    const sessions = new Map([['r0', { alive: true, busy: true, startedAt: 500, id: 'gone' }]]);
+    const { startBackgroundMarkerMaintenance } = load(['startBackgroundMarkerMaintenance'], {
+      setInterval: (fn) => { tick = fn; return { unref() {} }; },
+      sessions, SESSION_IDLE_CHECK_MS: 1000, readProcessTableAsync: async () => [],
+      journalConvoIdFor: (s) => s.id, handoffIdleSince: () => 0, shuttingDown: false, Date,
+      sessionHasBackgroundWork: () => false, inflightMarker: marker,
+      JOURNAL_ENABLED: false, backgroundScanEligible: () => false, sessionStateLatch: {}, backgroundScanner: {},
+    });
+    startBackgroundMarkerMaintenance();
+    marker.noteTurnStart('gone', 'room');
+    await tick();
+    expect(Object.keys(file)).toEqual(['gone']);
+    // The agent process exits mid-turn; the bridge keeps running.
+    sessions.get('r0').alive = false;
+    sessions.delete('r0');
+    await tick();
+    expect(file).toEqual({});
+    marker.noteTurnStart('other', 'room-2');
+    marker.noteTurnEnd('other');
+    expect(file).toEqual({});
+  });
+
+  it('leaves turn markers alone while the bridge is shutting down', async () => {
+    const h = sweepHarness({ turns: [{ convoId: 'a', startedAt: 100 }], sessions: [], shuttingDown: true });
+    await h.tick();
+    expect(h.clearTurn).not.toHaveBeenCalled();
+  });
+
+  it('reaping a session drops its marker, turn or background, before the kill', () => {
+    const body = src.slice(src.indexOf('session._autoStopped = true;'), src.indexOf('session._autoStopped = true;') + 600);
+    expect(body.indexOf('inflightMarker.noteTurnEnd(journalConvoIdFor(session))')).toBeGreaterThan(-1);
+    expect(body.indexOf('inflightMarker.noteTurnEnd')).toBeLessThan(body.indexOf('killSession(session'));
+  });
+
+  it('the reaper reaps nothing once a shutdown has begun while it read the process table', () => {
+    const body = src.slice(src.indexOf('function startIdleReaper()'), src.indexOf('session._autoStopped = true;'));
+    const read = body.indexOf('table = await readProcessTableAsync();');
+    const guard = body.indexOf('if (shuttingDown) return;', read);
+    expect(read).toBeGreaterThan(-1);
+    expect(guard).toBeGreaterThan(read);
+    expect(guard).toBeLessThan(body.indexOf('for (const [roomId, session] of sessions)'));
+  });
+
+  it('a session that ends while the bridge keeps running takes its marker with it', () => {
+    // Both exit seams (print mode 'close', interactive 'exit') clear the
+    // marker next to the "[Session ended]" notice. That branch is never
+    // reached during a shutdown, so a restart still finds its markers.
+    const ended = src.split("session.sendCallback(plain('sessionEnded', { exitCode }) ?? `[Session ended (exit ${exitCode})]`);").slice(1);
+    expect(ended).toHaveLength(2);
+    for (const after of ended) {
+      const branch = after.slice(0, after.indexOf('journalEvictConvoInput(session);'));
+      expect(branch).toContain('inflightMarker.noteTurnEnd(journalConvoIdFor(session));');
+    }
+    for (const seam of ["proc.on('close', (exitCode) => {", "iv.on('exit', exitCode => {"]) {
+      const body = src.slice(src.indexOf(seam));
+      const shutdownBranch = body.slice(body.indexOf('} else if (shuttingDown) {'), body.indexOf('} else if (shouldAutoRestart('));
+      expect(shutdownBranch).not.toContain('inflightMarker.');
+    }
   });
 
   it('sweeps background markers: refresh while work runs, drop when it is gone', async () => {
@@ -383,12 +506,6 @@ describe('background work markers in the bridge', () => {
     const now = Date.now();
     expect(sessionHasBackgroundWork({ pid: 10 }, child, now - 60_000)).toBe(true);
     expect(sessionHasBackgroundWork({ pid: 10 }, child, now - 9 * 3600_000)).toBe(false);
-  });
-
-  it('reaping an idle session drops its background marker before the kill', () => {
-    const body = src.slice(src.indexOf('session._autoStopped = true;'), src.indexOf('session._autoStopped = true;') + 400);
-    expect(body.indexOf('inflightMarker.clearBackground(journalConvoIdFor(session))')).toBeGreaterThan(-1);
-    expect(body.indexOf('inflightMarker.clearBackground')).toBeLessThan(body.indexOf('killSession(session'));
   });
 
   it('starts the sweep at boot whether or not the idle reaper is on', () => {
