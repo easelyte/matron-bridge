@@ -17428,12 +17428,15 @@ function sessionHasBackgroundWork(session, table, idleSince = Date.now()) {
 // marker (inflightMarker.noteTurnEnd with hasWork: true, so nothing is lost if
 // the check is slow); this checks without blocking whether anything outlives
 // the turn and drops the marker when nothing does. clearBackground only touches
-// a background marker, so a turn that has already started again is left alone.
+// this turn's background marker, so a later turn, running or already ended, is
+// left alone.
 function dropBackgroundMarkerWhenNoWork(session) {
   const convoId = journalConvoIdFor(session);
+  const marker = inflightMarker.backgroundMarkers().find(m => m.convoId === convoId);
+  if (!marker) return;
   void readProcessTableAsync().then((table) => {
     if (shuttingDown) return;
-    if (!sessionHasBackgroundWork(session, table)) inflightMarker.clearBackground(convoId);
+    if (!sessionHasBackgroundWork(session, table)) inflightMarker.clearBackground(convoId, marker.endedAt);
   });
   backgroundScanner.schedule(session, BACKGROUND_SETTLE_MS);
 }
@@ -17478,9 +17481,9 @@ function dropBackgroundMarkerWhenNoWork(session) {
 function startBackgroundMarkerMaintenance() {
   setInterval(async () => {
     if (shuttingDown) return;
-    const ids = inflightMarker.backgroundIds();
+    const background = inflightMarker.backgroundMarkers();
     const turns = inflightMarker.turnMarkers();
-    const marked = new Set(ids);
+    const marked = new Set(background.map(m => m.convoId));
     const live = new Map();
     const leases = [];
     for (const session of sessions.values()) {
@@ -17500,15 +17503,15 @@ function startBackgroundMarkerMaintenance() {
         || !!(session?._crashRecoveryPendingUntil && session._awaitingInputReady);
       if (!session || (!session.busy && !awaitingRecovery && session.startedAt > startedAt)) inflightMarker.clearTurn(convoId, startedAt);
     }
-    if (!ids.length && !leases.length) return;
+    if (!background.length && !leases.length) return;
     const table = await readProcessTableAsync();
     if (shuttingDown) return;
-    for (const convoId of ids) {
+    for (const { convoId, endedAt } of background) {
       const session = live.get(convoId);
-      if (!session) { inflightMarker.clearBackground(convoId); continue; }
+      if (!session) { inflightMarker.clearBackground(convoId, endedAt); continue; }
       if (session.busy) continue;
       if (sessionHasBackgroundWork(session, table, handoffIdleSince(session))) inflightMarker.refreshBackground(convoId);
-      else inflightMarker.clearBackground(convoId);
+      else inflightMarker.clearBackground(convoId, endedAt);
     }
     for (const [session, ticket] of leases) backgroundScanner.apply(session, ticket, table);
   }, SESSION_IDLE_CHECK_MS).unref();
