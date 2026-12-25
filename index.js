@@ -5322,7 +5322,7 @@ function maybeResolveInteractivePrompt(session, userText) {
   // consume the reply, so it is neither typed nor sent on as a message.
   if (permissionDialogHidden(session)) {
     if (/^!(esc|escape|stop)$/i.test((userText || '').trim())) return false;
-    session.sendCallback?.(PROMPT_ANSWER_BLOCKED_NOTICE);
+    session.sendCallback?.(permissionDialogNotice(session, 'Send your answer again after that.'));
     return 'blocked';
   }
   const trimmed = (userText || '').trim().toLowerCase();
@@ -7389,7 +7389,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   // Typing now would land in that dialog, so refuse before anything changes:
   // the turn the dialog belongs to is still running and stays as it is.
   if (session.iv && permissionDialogHidden(session)) {
-    return reportSessionSendFailure(session, `${PERMISSION_CARD_WAITING_NOTICE} Send your message again after that.`);
+    return reportSessionSendFailure(session, permissionDialogNotice(session, 'Send your message again after that.'));
   }
 
   // Resume-hold gate: while a just-resumed iv session isn't input-ready yet,
@@ -10889,7 +10889,7 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
       const ctx = journalSessionCommandCtx(session);
       if (rescue === 'enter') {
         if (permissionDialogHidden(session)) {
-          ctx.sendReply(PERMISSION_CARD_WAITING_NOTICE);
+          ctx.sendReply(permissionDialogNotice(session));
           return;
         }
         if (session.pendingInteractivePrompt?.questionComplete === false || session.pendingUnclassifiedPrompt) {
@@ -11827,7 +11827,7 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId }) {
   const causes = seq != null && replyConvoId ? [userMessageCause(replyConvoId, seq)] : null;
   // Same refusal as a typed reply (maybeResolveInteractivePrompt).
   if (session.iv && session.pendingInteractivePrompt && permissionDialogHidden(session)) {
-    journalPublishNotice(journalConvoIdFor(session), PROMPT_ANSWER_BLOCKED_NOTICE);
+    journalPublishNotice(journalConvoIdFor(session), permissionDialogNotice(session, 'Send your answer again after that.'));
     return;
   }
   let label;
@@ -14680,7 +14680,14 @@ function permissionDialogHidden(session) {
   });
 }
 const PERMISSION_CARD_WAITING_NOTICE = 'Claude is waiting on a permission card in this chat. Answer the card first: nothing is typed into its screen until then.';
-const PROMPT_ANSWER_BLOCKED_NOTICE = `${PERMISSION_CARD_WAITING_NOTICE} Send your answer again after that.`;
+const PERMISSION_ANSWER_PENDING_NOTICE = 'Claude is still picking up your answer to the permission card, so nothing was typed. Try again in a few seconds.';
+// Why nothing may be typed right now. Once every card is answered, the guard
+// only waits for the hook to collect the answer: "answer the card" would be
+// wrong then.
+function permissionDialogNotice(session, next = '') {
+  const answered = session._permHeldPrompt == null && permissionRegistry.pendingFor(session.roomId) === 0;
+  return answered ? PERMISSION_ANSWER_PENDING_NOTICE : `${PERMISSION_CARD_WAITING_NOTICE} ${next}`.trim();
+}
 
 // An interactive session's PermissionRequest hook has just called the bridge
 // (its POST, or a poll while its card is open): Claude's own copy of the
