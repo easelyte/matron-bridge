@@ -2966,7 +2966,14 @@ function refreshUsageLimitsAfterStall(cwd) {
   const earlier = usageLimitsCache.inflight;
   const refresh = refreshUsageLimits(cwd, { force: true });
   if (!earlier || !refresh) return refresh;
-  return earlier.then(async (updated) => (await refreshUsageLimits(cwd, { force: true })) || updated);
+  return earlier.then(async (updated) => {
+    // A read started now could outlive the bridge.
+    if (shuttingDown) return updated;
+    if (await refreshUsageLimits(cwd, { force: true })) return true;
+    // Unless the login changed meanwhile: it was another account's reading.
+    syncClaudeIdentity();
+    return updated && !!usageLimitsCache.lines;
+  });
 }
 
 // The heartbeat's Claude read (see claudeLimitsHeartbeatDue): only while a
