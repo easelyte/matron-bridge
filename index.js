@@ -17859,7 +17859,9 @@ function publishRestartCarryOnCards() {
         if (!remember()) { publishCard(rec); return; }
         const was = rec.kind === 'background' ? 'had background work running' : 'was mid-turn';
         const notice = plain('restartAutoResumeOperator') ?? `🔄 The bridge stopped unexpectedly while this chat ${was} (interrupted ${formatInterruptedAgo(rec.ageMs)}) and has started again — resuming it to carry on automatically.`;
-        void carryOnConvo(rec.convoId, null, null, restartAutoCarryOnText(rec, frameSafeBody), notice).then((sent) => {
+        // A turn that carries the note names what a delivered note would.
+        const causes = rec.note ? mergeCauses([bridgeCause('restart_note'), rec.noteCauses]) : null;
+        void carryOnConvo(rec.convoId, null, null, restartAutoCarryOnText(rec, frameSafeBody), notice, { causes }).then((sent) => {
           if (!sent && rec.kind === 'background') publishCard(rec);
         });
       }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS + i * RESTART_AUTO_CARRY_ON_STAGGER_MS);
