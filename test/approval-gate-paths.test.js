@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { mkdtempSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createApprovalGate } from '../lib/approval-gate.js';
 import { createApprovalPaths, subjectValue, startParamsCanonical, startParamsSha256 } from '../lib/approval-paths.js';
@@ -184,6 +184,17 @@ describe('start params hash', () => {
     expect(startParamsCanonical(params)).toBe('{"agent":"claude","browser":true,"mission_num":7,"model":"opus","room_id":"r1"}');
     expect(startParamsCanonical({ model: null })).toBe('{}');
     expect(startParamsSha256({ room_id: 'r1', model: 'opus' })).toBe(sha256Hex('{"model":"opus","room_id":"r1"}'));
+  });
+
+  // The journal's test/fixtures/start-params-vectors.json, byte for byte:
+  // what the journal and the apps sign must be what this box computes.
+  it('matches the vectors shared with the signers', () => {
+    const fx = JSON.parse(readFileSync(new URL('./fixtures/start-params-vectors.json', import.meta.url), 'utf8'));
+    expect(fx.vectors.length).toBeGreaterThanOrEqual(10);
+    for (const v of fx.vectors) {
+      expect(startParamsCanonical(v.params), v.note).toBe(v.canonical);
+      expect(startParamsSha256(v.params), v.note).toBe(v.sha256);
+    }
   });
 });
 

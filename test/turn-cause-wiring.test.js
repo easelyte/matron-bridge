@@ -112,9 +112,10 @@ describe('a running turn only ever gains causes', () => {
     // The five dispatch failures after the turn starts pass the flag (the
     // fifth: a turn another person started that has no Codex guest thread to
     // run in, refused after the turn began); the validation rejects before it
-    // pass nothing, so they never end a turn.
+    // pass nothing, so they never end a turn (one of them: a message refused
+    // while an interactive permission dialog waits on its card).
     expect(send.match(/\{ restoreJournalState: true, beganTurn(, preserveRunningTurn: steering)? \}/g)).toHaveLength(5);
-    expect(send.match(/reportSessionSendFailure\(/g)).toHaveLength(9);
+    expect(send.match(/reportSessionSendFailure\(/g)).toHaveLength(10);
   });
 
   it('agent output, or the CLI opening a turn (system/init), with no turn on the session begins one of unknown origin', () => {

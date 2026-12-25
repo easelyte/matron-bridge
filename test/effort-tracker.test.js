@@ -314,7 +314,9 @@ describe('index.js effort-tracking wiring', () => {
   const src = readFileSync(fileURLToPath(new URL('../index.js', import.meta.url)), 'utf-8');
 
   it('arms the confirmation BEFORE the prompt handler publishes idle activity', () => {
-    const start = src.indexOf("iv.on('prompt', prompt => {");
+    // The detector's prompts reach this body through routeIvPrompt
+    // (lib/permission-hook-cover.js).
+    const start = src.indexOf('const surfaceIvPrompt = (prompt) => {');
     expect(start).toBeGreaterThan(-1);
     const body = src.slice(start, src.indexOf("iv.on('parseError'", start));
     const armed = body.indexOf('noteEffortConfirmationPrompt(session, prompt)');
@@ -395,7 +397,9 @@ describe('index.js effort-tracking wiring', () => {
   });
 
   it('accepts an armed confirmation before the prompt is surfaced', () => {
-    const start = src.indexOf("iv.on('prompt', prompt => {");
+    // The detector's prompts reach this body through routeIvPrompt
+    // (lib/permission-hook-cover.js).
+    const start = src.indexOf('const surfaceIvPrompt = (prompt) => {');
     const body = src.slice(start, src.indexOf("iv.on('parseError'", start));
     const auto = body.indexOf('effortAutoConfirmResponse(session, prompt)');
     expect(auto).toBeGreaterThan(body.indexOf('noteEffortConfirmationPrompt(session, prompt)'));
