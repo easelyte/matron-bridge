@@ -8,6 +8,8 @@ import { InteractiveSession } from '../lib/interactive-session.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, INCOMPLETE_PROMPT_NOTICE } from '../lib/prompt-buttons.js';
 import { parseOptionReply } from '../lib/prompt-reply.js';
 import { sendDelayedPromptAnswer } from '../lib/prompt-answer-delivery.js';
+import { joinHeldTurn } from '../lib/turn-cause.js';
+import { createWakeHandler } from '../lib/wake-route.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 function sourceOf(name) {
@@ -385,17 +387,93 @@ describe('answers that need more than one digit, or no Enter', () => {
     expect(writes).toEqual(['\r']);
   });
 
-  it('says so when the digit only moved the cursor to its option', () => {
-    const { iv, writes, draw, pty, claude } = makeTerminal(rawOf('numbered'));
-    const notTaken = vi.fn();
-    iv.on('answer-not-taken', notTaken);
-    claude.reacts = false;
-    iv.respondToPrompt({ kind: 'numbered', key: '2' });
-    draw('\r\x1b[2C\x1b[1B\x1b[38;5;153m❯\x1b[4G2. Second\x1b[39m', 5000);
-    expect(writes).toEqual(['2']);
+  // A menu where the digit only moves the cursor to its option.
+  const MOVED = '\r\x1b[2C \x1b[5GFirst\r\x1b[1B\x1b[38;5;153m❯\x1b[5GSecond\x1b[39m';
+  const moving = () => {
+    const h = makeTerminal(rawOf('numbered'));
+    h.claude.reacts = false;
+    h.notTaken = vi.fn();
+    h.iv.on('answer-not-taken', h.notTaken);
+    h.answer = () => h.iv.respondToPrompt({ kind: 'numbered', key: '2' });
+    return h;
+  };
+
+  it('presses Enter when the digit only moved the cursor to its option', () => {
+    const { iv, writes, draw, pty, notTaken, answer } = moving();
+    answer();
+    draw(MOVED, 2100);
+    expect(writes).toEqual(['2', '\r']);
+    draw('\x1b[2K\x1b[1A● Answered', 5000);
+    expect(writes).toEqual(['2', '\r']);
+    expect(notTaken).not.toHaveBeenCalled();
+    expect(iv.answerState).toBe('done');
+    expect(pty.resize).toHaveBeenCalled();
+  });
+
+  it('says so when that Enter did nothing either', () => {
+    const { writes, draw, pty, notTaken, answer } = moving();
+    answer();
+    draw(MOVED, 9000);
+    expect(writes).toEqual(['2', '\r']);
     expect(notTaken).toHaveBeenCalledOnce();
     // The notice's handler has Claude draw its screen again (index.js).
     expect(pty.resize).not.toHaveBeenCalled();
+  });
+
+  it('presses no such Enter while the guard is up, the screen moves, or anything else was drawn', () => {
+    const guarded = moving();
+    guarded.answer();
+    guarded.iv.inputGuard = () => true;
+    guarded.draw(MOVED, 9000);
+    expect(guarded.writes).toEqual(['2']);
+    expect(guarded.notTaken).toHaveBeenCalledOnce();
+
+    const busy = moving();
+    busy.answer();
+    busy.draw(MOVED, 100);
+    for (let i = 0; i < 120; i++) busy.draw('\x1b[?25l', 100);
+    expect(busy.writes).toEqual(['2']);
+
+    const other = moving();
+    other.answer();
+    other.draw(`Which runner?${MOVED}`, 9000);
+    expect(other.writes).toEqual(['2']);
+    expect(other.notTaken).toHaveBeenCalledOnce();
+
+    const elsewhere = moving();
+    elsewhere.answer();
+    elsewhere.draw('\r❯\x1b[5GFirst', 9000);
+    expect(elsewhere.writes).toEqual(['2']);
+  });
+
+  it('answers with Enter alone the second time, when the cursor is on the option already', () => {
+    const h = moving();
+    h.iv.inputGuard = () => h.guard === true;
+    h.answer();
+    h.guard = true;
+    h.draw(MOVED, 3000);
+    expect(h.writes).toEqual(['2']);
+    h.guard = false;
+    h.iv.redraw();
+    h.draw('\x1b[2J\x1b[HWhich one?\r\n  1. First\r\n\x1b[36m❯ 2. Second\x1b[39m\r\n');
+    expect(h.answer()).toBe(true);
+    vi.advanceTimersByTime(500);
+    expect(h.writes).toEqual(['2', '\r']);
+    // Another option of the same menu still takes its digit first.
+    h.iv.redraw();
+    h.draw('\x1b[2J\x1b[HWhich one?\r\n  1. First\r\n\x1b[36m❯ 2. Second\x1b[39m\r\n');
+    h.iv.respondToPrompt({ kind: 'numbered', key: '1' });
+    expect(h.writes).toEqual(['2', '\r', '1']);
+  });
+
+  it('types no message into a menu whose answer still waits for its Enter', () => {
+    const { iv, writes } = makeTerminal(rawOf('arrow menu'));
+    iv.respondToPrompt({ kind: 'arrow-menu', key: '1' });
+    expect(iv.sendText('and then run the tests')).toBe(false);
+    expect(iv.sendKeystroke('enter')).toBe(false);
+    vi.advanceTimersByTime(1000);
+    expect(writes).toEqual([DOWN, '\r']);
+    expect(iv.sendText('and then run the tests')).toBe(true);
   });
 
   it('does not say so for a free-text option, which the digit only has to reach', () => {
@@ -752,5 +830,123 @@ describe('text and Enter while a permission dialog has just been drawn', () => {
     t.draw(out, 1000);
     expect(t.writes).toEqual(sent);
     expect(t.withheld).not.toHaveBeenCalled();
+  });
+});
+
+// Enter was held back, so the user is told and sees the question again. What
+// the first try left behind must not stand in the way of the second.
+describe('a second answer after the Enter of the first was held back', () => {
+  const FREE = 'Which one?\r\n❯ First\r\n  Type something else\r\n';
+  const start = (raw = rawOf('arrow menu')) => {
+    const h = setup(null);
+    h.dialog.hidden = false;
+    h.context.joinHeldTurn = joinHeldTurn;
+    h.context.sendDelayedPromptAnswer = sendDelayedPromptAnswer;
+    h.session.currentTurn = { causes: [{ kind: 'user_message', ref: 'convo:1' }] };
+    // As index.js wires them.
+    h.iv = h.session.iv;
+    h.asked = [];
+    h.iv.on('prompt', (p) => { h.session.pendingInteractivePrompt = p; h.session.busy = false; h.asked.push(p.id); });
+    h.notTaken = vi.fn(() => h.iv.redraw());
+    h.iv.on('answer-not-taken', h.notTaken);
+    h.draw(raw);
+    // The keys go in, then the hook's card holds the Enter back.
+    h.holdBack = () => {
+      h.dialog.hidden = true;
+      vi.advanceTimersByTime(2500);
+      expect(h.writes).toEqual([DOWN]);
+      expect(h.notTaken).toHaveBeenCalledOnce();
+      h.dialog.hidden = false;
+      h.claude.row = 0;
+      h.draw(`\x1b[2J\x1b[H${raw}`);
+      expect(h.asked).toHaveLength(2);
+      expect(h.asked[0]).not.toBe(h.asked[1]);
+    };
+    return h;
+  };
+  const taken = [DOWN, DOWN, '\r'];
+
+  it('takes it typed', async () => {
+    const h = start();
+    const causes = [{ kind: 'user_message', ref: 'convo:2' }];
+    await h.context.journalRouteTextToSession(h.session, '2', { causes });
+    h.holdBack();
+    await h.context.journalRouteTextToSession(h.session, '2', { causes: [{ kind: 'user_message', ref: 'convo:3' }] });
+    vi.advanceTimersByTime(3000);
+    expect(h.writes).toEqual(taken);
+    expect(h.session.pendingInteractivePrompt).toBeNull();
+    expect(h.session.currentTurn.causes.map((c) => c.ref)).toContain('convo:3');
+  });
+
+  it('takes it tapped, and refuses a tap on the first card', () => {
+    const h = start();
+    const tap = (seq) => ({ choice: promptButtons(h.session.pendingInteractivePrompt).buttons[1].value, seq });
+    const first = tap(1);
+    h.context.journalOnPromptReply(h.session, first, { seq: 2, convoId: 'convo' });
+    h.holdBack();
+    h.context.journalOnPromptReply(h.session, first, { seq: 3, convoId: 'convo' });
+    expect(h.writes).toEqual([DOWN]);
+    h.context.journalOnPromptReply(h.session, tap(4), { seq: 5, convoId: 'convo' });
+    vi.advanceTimersByTime(3000);
+    expect(h.writes).toEqual(taken);
+  });
+
+  it('takes free text', async () => {
+    const h = start(FREE);
+    await h.context.journalRouteTextToSession(h.session, 'use both');
+    h.holdBack();
+    expect(h.session._pendingPromptAnswerDelivery).toBeNull();
+    await h.context.journalRouteTextToSession(h.session, 'use both');
+    vi.advanceTimersByTime(4000);
+    expect(h.writes).toEqual([...taken, expect.stringContaining('use both'), '\r']);
+    expect(h.context.recordUserAnswer.mock.calls.map((c) => c[1])).toEqual(['use both']);
+  });
+
+  it('takes the same /wake again, well inside its duplicate window', async () => {
+    const h = start();
+    const wake = createWakeHandler({
+      convoId: 'convo', text: '2', findSession: () => h.session, resumeConvo: () => null, publishNotice() {},
+      routeText: (session, text) => h.context.journalRouteTextToSession(session, text, { bridgeOrigin: true }),
+      isPending: (session) => !!(session.busy || session.queuedMessages?.length || session._resumeOutbox?.length),
+    });
+    expect((await wake()).body).toEqual({ ok: true, resumed: false });
+    h.holdBack();
+    expect((await wake()).body).toEqual({ ok: true, resumed: false });
+    vi.advanceTimersByTime(3000);
+    expect(h.writes).toEqual(taken);
+  });
+});
+
+describe('the log line for an answer that was refused', () => {
+  it('says how much was drawn and how often, never what', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const h = setup(numbered);
+      h.dialog.hidden = false;
+      for (let i = 0; i < 2; i++) {
+        h.session.pendingInteractivePrompt = h.prompt;
+        h.draw('\rtokens: 1234', 400);
+        await h.context.journalRouteTextToSession(h.session, '2');
+        vi.advanceTimersByTime(100);
+      }
+      expect(h.writes).toEqual([]);
+      expect(log.mock.calls.map((c) => c[0])).toEqual([
+        '[iv] room: answer refused (11 characters drawn since the prompt was read; 1 in this session)',
+        '[iv] room: answer refused (22 characters drawn since the prompt was read; 2 in this session)',
+      ]);
+      log.mockClear();
+      const direct = makeTerminal(rawOf('arrow menu'));
+      direct.claude.reacts = false;
+      direct.iv.respondToPrompt({ kind: 'arrow-menu', key: '1' });
+      direct.draw('secret words', 3000);
+      direct.draw('more', 400);
+      expect(direct.iv.respondToPrompt({ kind: 'arrow-menu', key: '1' })).toBe(false);
+      expect(log.mock.calls.map((c) => c[0])).toEqual([
+        expect.stringMatching(/^\[iv\] room: Enter withheld \(\d+ characters drawn .*; 1 in this session\)$/),
+        expect.stringMatching(/^\[iv\] room: answer refused \(\d+ characters drawn .*; 2 in this session\)$/),
+      ]);
+    } finally {
+      log.mockRestore();
+    }
   });
 });
