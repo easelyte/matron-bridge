@@ -319,6 +319,21 @@ describe('Claude limits heartbeat schedule', () => {
     expect(claudeLimitsHeartbeatDue({ cache: { ...cache, attemptedAt: now - 10 * MIN }, now, liveSessions: 1, ...base })).toBe(false);
   });
 
+  it('re-reads a per-model week every 30 minutes even while the stream is fresh', () => {
+    const far = now + 3 * 24 * 60 * MIN;
+    const all = { ...week(far), id: 'week_all' };
+    const fable = { ...week(far), id: 'week_fable' };
+    const busy = { lines: [all, fable], streamAt: now - MIN, attemptedAt: now - 31 * MIN, okAt: now - 31 * MIN, inflight: null };
+    expect(claudeLimitsHeartbeatDue({ cache: busy, now, liveSessions: 1, ...base })).toBe(true);
+    // A failed read does not count as a reading: try again past the floor.
+    expect(claudeLimitsHeartbeatDue({ cache: { ...busy, attemptedAt: now - 6 * MIN }, now, liveSessions: 1, ...base })).toBe(true);
+    expect(claudeLimitsHeartbeatDue({ cache: { ...busy, attemptedAt: now - 3 * MIN }, now, liveSessions: 1, ...base })).toBe(false);
+    // A recent read, no per-model row, or an idle box: nothing to do.
+    expect(claudeLimitsHeartbeatDue({ cache: { ...busy, attemptedAt: now - 29 * MIN, okAt: now - 29 * MIN }, now, liveSessions: 1, ...base })).toBe(false);
+    expect(claudeLimitsHeartbeatDue({ cache: { ...busy, lines: [all] }, now, liveSessions: 1, ...base })).toBe(false);
+    expect(claudeLimitsHeartbeatDue({ cache: busy, now, liveSessions: 0, ...base })).toBe(false);
+  });
+
   it('reads just before a weekly reset only on a box used in the last hour', () => {
     const cache = { lines: [week(now + 25 * MIN)], attemptedAt: now - 5 * MIN, inflight: null };
     expect(PRE_RESET_RECENT_ACTIVITY_MS).toBe(60 * MIN);
