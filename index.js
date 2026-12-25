@@ -69,6 +69,7 @@ import { pinSessionRoots } from './lib/session-roots.js';
 import v8 from 'node:v8';
 import { createHeapGuard, parsePct as parseHeapPct, DEFAULT_SOFT_PCT as HEAP_SOFT_DEFAULT_PCT, DEFAULT_HARD_PCT as HEAP_HARD_DEFAULT_PCT, DEFAULT_SAMPLE_MS as HEAP_SAMPLE_MS } from './lib/heap-guard.js';
 import { startStallWatchdog, parseStallMs } from './lib/stall-watchdog.js';
+import { keepFetchOnHttp1 } from './lib/fetch-http1.js';
 import { writePrivateHeapSnapshot } from './lib/heap-snapshot.js';
 import { utf8ChunkDecoder } from './lib/utf8-chunks.js';
 import { createShortLinkWriter, shortenViewerUrl, shortLinksEnabled, shortLinksFile } from './lib/short-links.js';
@@ -1705,6 +1706,14 @@ function publishBoxVitals() {
   const sent = journalPublisher.sendRoomOp({ op: 'box_status', vitals });
   if (sent) lastBoxVitalsSent = { cpu_pct: vitals.cpu_pct, ram_pct: vitals.ram_pct, at: now };
   return sent;
+}
+
+// Before the first request, a plugin's included: Node 26's HTTP/2 can hang the
+// bridge for good (lib/fetch-http1.js).
+try {
+  if (keepFetchOnHttp1() === 'set') console.log('[fetch] using HTTP/1.1 (HTTP/2 switched off)');
+} catch (e) {
+  try { console.warn(`[fetch] could not switch HTTP/2 off: ${e?.message ?? e}`); } catch { /* logging must never throw */ }
 }
 
 // Operator plugins (MATRON_BRIDGE_PLUGINS, off unless set; see docs/plugins.md).
