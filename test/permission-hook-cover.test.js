@@ -75,7 +75,7 @@ describe('permissionDialogMayBeOnScreen', () => {
   it('blocks typing while the hook polls for an unanswered card', () => {
     expect(permissionDialogMayBeOnScreen({ gated: true, held: false, pending: 1, lastHookAt: now - 400, now })).toBe(true);
   });
-  it('lets typing through once the card is answered, the hook has stopped, or the session is bypassed', () => {
+  it('lets typing through once the hook has its answer, the hook has stopped, or the session is bypassed', () => {
     expect(permissionDialogMayBeOnScreen({ gated: true, held: false, pending: 0, lastHookAt: now - 400, now })).toBe(false);
     expect(permissionDialogMayBeOnScreen({ gated: true, held: false, pending: 1, lastHookAt: now - PERMISSION_HOOK_GRACE_MS, now })).toBe(false);
     expect(permissionDialogMayBeOnScreen({ gated: false, held: true, pending: 1, lastHookAt: now, now })).toBe(false);
@@ -151,17 +151,31 @@ describe('screenPermissionPrompt', () => {
   });
 });
 
-describe('registry pendingFor', () => {
-  it('counts only a room\'s unanswered cards', () => {
+describe('registry waitingFor', () => {
+  it('counts only a room\'s cards whose answer the hook has not collected', () => {
     let n = 0;
     const reg = createPermissionRegistry({ setTimeout: () => 0, clearTimeout: () => {}, mintId: () => `id-${++n}` });
     const a = reg.create({ roomId: 'room-1', toolName: 'Bash' }).id;
     reg.create({ roomId: 'room-1', toolName: 'Edit' });
     reg.create({ roomId: 'room-2', toolName: 'Bash' });
-    expect(reg.pendingFor('room-1')).toBe(2);
+    expect(reg.waitingFor('room-1')).toBe(2);
     reg.answer(a, 'deny', 'room-1');
-    expect(reg.pendingFor('room-1')).toBe(1);
-    expect(reg.pendingFor('room-3')).toBe(0);
+    expect(reg.waitingFor('room-1')).toBe(2);
+    reg.read(a);
+    expect(reg.waitingFor('room-1')).toBe(1);
+    expect(reg.waitingFor('room-3')).toBe(0);
+  });
+
+  // Claude's dialog, with Yes highlighted, is still up between the tap on
+  // Deny and the hook's next poll: an Enter then would approve the call.
+  it('keeps the screen guarded after a Deny until the hook has collected it', () => {
+    const reg = createPermissionRegistry({ setTimeout: () => 0, clearTimeout: () => {}, mintId: () => 'card' });
+    const guarded = () => permissionDialogMayBeOnScreen({ gated: true, held: false, pending: reg.waitingFor('room-1'), lastHookAt: 9_600, now: 10_000 });
+    reg.create({ roomId: 'room-1', toolName: 'Bash' });
+    reg.answer('card', 'deny', 'room-1');
+    expect(guarded()).toBe(true);
+    expect(reg.read('card').behavior).toBe('deny');
+    expect(guarded()).toBe(false);
   });
 });
 
@@ -222,7 +236,7 @@ describe('index.js wiring', () => {
 
   it('keeps keystrokes out of the screen while a hidden dialog may be up', () => {
     expect(iv).toContain('iv.inputGuard = () => permissionDialogHidden(session);');
-    expect(index).toMatch(/function permissionDialogHidden\(session\) \{\s*return permissionDialogMayBeOnScreen\(\{\s*gated: session\?\.permissionGated,\s*held: session\?\._permHeldPrompt != null,\s*pending: session\?\.roomId \? permissionRegistry\.pendingFor\(session\.roomId\) : 0,/);
+    expect(index).toMatch(/function permissionDialogHidden\(session\) \{\s*return permissionDialogMayBeOnScreen\(\{\s*gated: session\?\.permissionGated,\s*held: session\?\._permHeldPrompt != null,\s*pending: session\?\.roomId \? permissionRegistry\.waitingFor\(session\.roomId\) : 0,/);
     // The rescue Enter and a typed message say why instead of failing quietly.
     expect(index).toMatch(/if \(rescue === 'enter'\) \{\s*if \(permissionDialogHidden\(session\)\) \{\s*ctx\.sendReply\(PERMISSION_CARD_WAITING_NOTICE\);/);
     // A typed message is refused before it starts or joins a turn.
