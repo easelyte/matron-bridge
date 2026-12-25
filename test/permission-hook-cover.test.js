@@ -8,11 +8,14 @@ import {
   routeInteractivePrompt,
   screenPermissionPrompt,
   screenShowsPermissionQuestion,
+  PERMISSION_GUARD_GRACE_MS,
+  PERMISSION_HOOK_FORGET_MS,
   PERMISSION_HOOK_GRACE_MS,
 } from '../lib/permission-hook-cover.js';
 import { PromptDetector } from '../lib/prompt-detector.js';
 import { InteractiveSession } from '../lib/interactive-session.js';
 import { createPermissionRegistry } from '../lib/permission-prompt.js';
+import { PERMISSION_REQUEST_FETCH_TIMEOUT_MS, PERMISSION_REQUEST_POLL_MS } from '../lib/permission-request-hook.js';
 
 const opts = (...labels) => labels.map((label, i) => ({ key: String(i + 1), label }));
 // As read off a live Claude Code 2.1 screen in auto mode.
@@ -68,16 +71,27 @@ describe('screenShowsPermissionQuestion', () => {
 });
 
 describe('permissionDialogMayBeOnScreen', () => {
-  const now = 10_000;
+  const now = 100_000;
   it('blocks typing while a screen copy waits for the hook', () => {
     expect(permissionDialogMayBeOnScreen({ gated: true, held: true, pending: 0, lastHookAt: 0, now })).toBe(true);
   });
   it('blocks typing while the hook polls for an unanswered card', () => {
     expect(permissionDialogMayBeOnScreen({ gated: true, held: false, pending: 1, lastHookAt: now - 400, now })).toBe(true);
   });
+  it('outlasts one poll that takes its whole timeout', () => {
+    const sinceLastPoll = PERMISSION_REQUEST_FETCH_TIMEOUT_MS + PERMISSION_REQUEST_POLL_MS;
+    expect(sinceLastPoll).toBeGreaterThan(PERMISSION_HOOK_GRACE_MS);
+    expect(permissionDialogMayBeOnScreen({ gated: true, held: false, pending: 1, lastHookAt: now - sinceLastPoll, now })).toBe(true);
+  });
+  it('blocks typing until Claude has closed the dialog on a collected answer', () => {
+    const after = (ms) => permissionDialogMayBeOnScreen({ gated: true, held: false, pending: 0, lastHookAt: now - ms, answeredAt: now - ms, now });
+    expect(after(0)).toBe(true);
+    expect(after(PERMISSION_HOOK_FORGET_MS - 1)).toBe(true);
+    expect(after(PERMISSION_HOOK_FORGET_MS)).toBe(false);
+  });
   it('lets typing through once the hook has its answer, the hook has stopped, or the session is bypassed', () => {
     expect(permissionDialogMayBeOnScreen({ gated: true, held: false, pending: 0, lastHookAt: now - 400, now })).toBe(false);
-    expect(permissionDialogMayBeOnScreen({ gated: true, held: false, pending: 1, lastHookAt: now - PERMISSION_HOOK_GRACE_MS, now })).toBe(false);
+    expect(permissionDialogMayBeOnScreen({ gated: true, held: false, pending: 1, lastHookAt: now - PERMISSION_GUARD_GRACE_MS, now })).toBe(false);
     expect(permissionDialogMayBeOnScreen({ gated: false, held: true, pending: 1, lastHookAt: now, now })).toBe(false);
   });
 });
@@ -169,14 +183,21 @@ describe('registry waitingFor', () => {
 
   // Claude's dialog, with Yes highlighted, is still up between the tap on
   // Deny and the hook's next poll: an Enter then would approve the call.
-  it('keeps the screen guarded after a Deny until the hook has collected it', () => {
+  it('keeps the screen guarded after a Deny until Claude has closed the dialog', () => {
     const reg = createPermissionRegistry({ setTimeout: () => 0, clearTimeout: () => {}, mintId: () => 'card' });
-    const guarded = () => permissionDialogMayBeOnScreen({ gated: true, held: false, pending: reg.waitingFor('room-1'), lastHookAt: 9_600, now: 10_000 });
+    let answeredAt;
+    const guarded = (now = 10_000) => permissionDialogMayBeOnScreen({ gated: true, held: false, pending: reg.waitingFor('room-1'), lastHookAt: 9_600, answeredAt, now });
     reg.create({ roomId: 'room-1', toolName: 'Bash' });
     reg.answer('card', 'deny', 'room-1');
     expect(guarded()).toBe(true);
     expect(reg.read('card').behavior).toBe('deny');
-    expect(guarded()).toBe(false);
+    answeredAt = 10_000;
+    expect(guarded()).toBe(true);
+    // The reply was lost: the next poll gets the same Deny and guards again.
+    expect(reg.read('card').behavior).toBe('deny');
+    answeredAt = 10_500;
+    expect(guarded(11_999)).toBe(true);
+    expect(guarded(12_000)).toBe(false);
   });
 
   it('lifts by itself when the hook dies without collecting the answer', () => {
@@ -186,9 +207,9 @@ describe('registry waitingFor', () => {
     const guarded = (sinceLastPoll) => permissionDialogMayBeOnScreen({
       gated: true, held: false, pending: reg.waitingFor('room-1'), lastHookAt: 10_000, now: 10_000 + sinceLastPoll,
     });
-    expect(guarded(PERMISSION_HOOK_GRACE_MS - 1)).toBe(true);
+    expect(guarded(PERMISSION_GUARD_GRACE_MS - 1)).toBe(true);
     expect(reg.waitingFor('room-1')).toBe(1);
-    expect(guarded(PERMISSION_HOOK_GRACE_MS)).toBe(false);
+    expect(guarded(PERMISSION_GUARD_GRACE_MS)).toBe(false);
   });
 });
 
@@ -238,20 +259,25 @@ describe('index.js wiring', () => {
 
   it('notes the hook\'s calls on both permission routes, for interactive sessions only', () => {
     const note = index.slice(index.indexOf('function notePermissionHook('), index.indexOf('const permissionRegistry = createPermissionRegistry('));
-    expect(note).toMatch(/if \(!s\?\.iv\) return;\s*s\._permHookSeenAt = Date\.now\(\);/);
+    expect(note).toMatch(/if \(!s\?\.iv\) return;\s*s\._permHookSeenAt = Date\.now\(\);\s*if \(answered && polled\) s\._permAnsweredAt = s\._permHookSeenAt;/);
     // Forgets the hidden copy shortly after the answer, or once the hook goes quiet.
     expect(note).toMatch(/!s\._permScreenHidden\) return;\s*s\._permScreenHidden = false;\s*s\.iv\.detector\.forgetPrompt\(\);\s*\}, answered \? PERMISSION_HOOK_FORGET_MS : PERMISSION_HOOK_GRACE_MS\);/);
-    expect(index).toMatch(/const pollRoom = permissionRegistry\.roomOf\(permId\);\s*const entry = permissionRegistry\.read\(permId\);\s*notePermissionHook\(pollRoom, \{ answered: entry\?\.answered === true \}\);/);
+    expect(index).toMatch(/const pollRoom = permissionRegistry\.roomOf\(permId\);\s*const entry = permissionRegistry\.read\(permId\);\s*notePermissionHook\(pollRoom, \{ answered: entry\?\.answered === true, polled: true \}\);/);
     const post = index.slice(index.indexOf("url.pathname === '/permission-request'"), index.indexOf("url.pathname === '/send-attachment'"));
     expect(post).toMatch(/notePermissionHook\(roomId, \{ answered: outcome\.kind === 'allow' \|\| outcome\.kind === 'deny' \}\);\s*if \(outcome\.kind === 'allow'\)/);
     expect([...post.matchAll(/notePermissionHook\(roomId, \{ answered: true \}\);/g)]).toHaveLength(2);
   });
 
   it('keeps keystrokes out of the screen while a hidden dialog may be up', () => {
-    expect(iv).toContain('iv.inputGuard = () => permissionDialogHidden(session);');
-    expect(index).toMatch(/function permissionDialogHidden\(session\) \{\s*return permissionDialogMayBeOnScreen\(\{\s*gated: session\?\.permissionGated,\s*held: session\?\._permHeldPrompt != null,\s*pending: session\?\.roomId \? permissionRegistry\.waitingFor\(session\.roomId\) : 0,/);
+    expect(iv).toContain('iv.inputGuard = () => permissionDialogHidden(session);\n  iv.permissionDialogs = session.permissionGated === true;');
+    expect(index).toMatch(/lastHookAt: session\?\._permHookSeenAt,\s*answeredAt: session\?\._permAnsweredAt,/);
+    expect(index).toMatch(/function permissionDialogHidden\(session\) \{\s*return session\?\.iv\?\.dialogJustDrawn\?\.\(\) === true \|\| permissionDialogMayBeOnScreen\(\{\s*gated: session\?\.permissionGated,\s*held: session\?\._permHeldPrompt != null,\s*pending: session\?\.roomId \? permissionRegistry\.waitingFor\(session\.roomId\) : 0,/);
     // The rescue Enter and a typed message say why instead of failing quietly.
     expect(index).toMatch(/if \(rescue === 'enter'\) \{\s*if \(permissionDialogHidden\(session\)\) \{\s*ctx\.sendReply\(permissionDialogNotice\(session\)\);/);
+    expect(index).toMatch(/if \(session\.iv\.sendKeystroke\('enter'\) !== true\) \{\s*ctx\.sendReply\(permissionDialogNotice\(session\)\);\s*return;/);
+    // An Enter held back later is reported too.
+    expect(iv).toContain("iv.on('enter-withheld', () => session.sendCallback?.(MESSAGE_NOT_SUBMITTED_NOTICE));");
+    expect(iv).toMatch(/iv\.on\('answer-not-taken', \(\) => \{\s*iv\.redraw\(\);\s*session\.sendCallback\?\.\(ANSWER_NOT_TAKEN_NOTICE\);/);
     // A typed message is refused before it starts or joins a turn.
     const send = index.slice(index.indexOf('function sendToSession('), index.indexOf('const beganTurn = beginOrJoinTurn(session, causes);'));
     expect(send).toMatch(/if \(session\.iv && permissionDialogHidden\(session\)\) \{\s*return reportSessionSendFailure\(session, permissionDialogNotice\(session, 'Send your message again after that\.'\)\);/);

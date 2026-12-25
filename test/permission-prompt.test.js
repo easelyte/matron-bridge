@@ -347,15 +347,18 @@ describe('createPermissionRegistry', () => {
     return { reg, t };
   };
 
-  it('create → allow answer → consumed read', () => {
-    const { reg } = mkReg();
+  it('create → allow answer → the same answer on every read, until the grace window ends', () => {
+    const { reg, t } = mkReg();
     const { id } = reg.create({ roomId: 'room-1', toolName: 'Bash' });
     expect(reg.read(id)).toEqual({ answered: false });
     expect(reg.answer(id, 'allow')).toEqual({
       roomId: 'room-1', toolName: 'Bash', verdict: 'allow', behavior: 'allow',
     });
     expect(reg.read(id)).toEqual({ answered: true, behavior: 'allow', message: null });
-    // consumed on answered read
+    // The reply that carried it may be lost: a repeat poll gets it again.
+    expect(reg.read(id)).toEqual({ answered: true, behavior: 'allow', message: null });
+    expect(reg.answer(id, 'deny')).toBeNull();
+    t.fire(t.handles()[0]);
     expect(reg.read(id)).toBeNull();
     expect(reg.size()).toBe(0);
   });
@@ -399,12 +402,12 @@ describe('createPermissionRegistry', () => {
     expect(reg.size()).toBe(0);
   });
 
-  it('answered read clears the TTL timer', () => {
+  it('answered read keeps only the grace timer', () => {
     const { reg, t } = mkReg();
     const { id } = reg.create({ roomId: 'r', toolName: 'Bash' });
     reg.answer(id, 'allow');
     reg.read(id);
-    expect(t.count()).toBe(0);
+    expect(t.count()).toBe(1);
   });
 
   it('wrong-room answer is refused without consuming the entry', () => {

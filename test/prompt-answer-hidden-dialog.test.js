@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InteractiveSession } from '../lib/interactive-session.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, INCOMPLETE_PROMPT_NOTICE } from '../lib/prompt-buttons.js';
 import { parseOptionReply } from '../lib/prompt-reply.js';
+import { sendDelayedPromptAnswer } from '../lib/prompt-answer-delivery.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 function sourceOf(name) {
@@ -14,7 +15,7 @@ function sourceOf(name) {
   if (start === -1) throw new Error(`function ${name} not found in index.js`);
   return source.slice(start, source.indexOf('\n}\n', start) + 2);
 }
-const notices = source.match(/^const PERMISSION_(CARD_WAITING|ANSWER_PENDING)_NOTICE = .*$/gm).join('\n');
+const notices = source.match(/^const (PERMISSION_(CARD_WAITING|ANSWER_PENDING|JUST_ASKED)|PROMPT_(OFF_SCREEN|SCREEN_CHANGING)|ANSWER_NOT_TAKEN|MESSAGE_NOT_SUBMITTED)_NOTICE = .*$/gm).join('\n');
 
 const numbered = {
   id: 'older', kind: 'numbered', question: 'Which one?', questionComplete: true,
@@ -26,21 +27,48 @@ const yesNo = {
   options: [{ key: 'y', label: 'Yes' }, { key: 'n', label: 'No' }],
 };
 const DOWN = '\x1b[B';
+// The same prompts as Claude draws them, and the keys that pick the second
+// option. A digit alone is the whole answer; the others need an Enter.
+const MENUS = [
+  ['numbered', 'Which one?\r\n\x1b[36m❯ 1. First\x1b[39m\r\n  2. Second\r\n', '2', ['2']],
+  ['arrow menu', 'Which one?\r\n\x1b[36m❯ First\x1b[39m\r\n  Second\r\n', '2', [DOWN, '\r']],
+  ['yes-no', 'Carry on? [y/N] ', 'yes', ['y', '\r']],
+];
+const rawOf = (kind) => MENUS.find(([k]) => k === kind)[1];
 
-function makeTerminal() {
+// A terminal whose Claude reacts to keys the way the real one does: Down moves
+// the cursor and redraws the two rows it touches, 'y' is echoed, a digit closes
+// the menu. Only what changed is drawn.
+function makeTerminal(raw = null) {
   const writes = [];
   const tail = new EventEmitter();
   tail.stop = () => Promise.resolve();
-  const pty = { onData() {}, onExit() {}, write: (d) => writes.push(d) };
+  let feed;
+  const claude = { row: 0, reacts: true };
+  const pty = {
+    cols: 120, rows: 40, resize: vi.fn(),
+    onData(cb) { feed = cb; }, onExit() {},
+    write(d) {
+      writes.push(d);
+      if (!claude.reacts) return;
+      const labels = (iv.detector.shown?.options || []).map((o) => o.label);
+      if (d === DOWN) claude.row += 1;
+      const { row } = claude;
+      const drawn = d === DOWN ? `\r\x1b[2C${labels[row - 1]}\r\x1b[1B\x1b[38;5;153m❯\x1b[4G${labels[row]}\x1b[39m`
+        : d === 'y' ? 'y' : !/^\d$/.test(d) ? null
+          : /^type/i.test(labels[d - 1]) ? `\r\x1b[2C❯\x1b[8G${labels[d - 1]}` : '\x1b[2K\x1b[1A● Answered';
+      if (drawn) setTimeout(() => feed(drawn), 10);
+    },
+  };
   const iv = new InteractiveSession({ roomId: 'room', workdir: '/tmp', sessionId: 'session', ptyHandle: pty, tail });
-  iv.alive = true;
-  iv.pty = pty;
-  iv.detector.reset = vi.fn();
-  return { iv, writes };
+  const draw = (out, settle = 300) => { feed(out); vi.advanceTimersByTime(settle); };
+  if (raw) draw(raw);
+  return { iv, writes, draw, pty, claude };
 }
 
 function setup(prompt) {
-  const { iv, writes } = makeTerminal();
+  const { iv, writes, draw, pty, claude } = makeTerminal(prompt && rawOf({ numbered: 'numbered', 'arrow-menu': 'arrow menu', 'yes-no': 'yes-no' }[prompt.kind]));
+  if (prompt) prompt = iv.detector.shown;
   const dialog = { hidden: true, unanswered: 1 };
   iv.inputGuard = () => dialog.hidden;
   const session = { alive: true, roomId: 'room', iv, pendingInteractivePrompt: prompt, sendCallback: vi.fn() };
@@ -48,7 +76,7 @@ function setup(prompt) {
     console: { log() {}, warn() {} },
     promptButtons, promptResponseForButton, resolveInteractivePromptChoice, parseOptionReply, INCOMPLETE_PROMPT_NOTICE,
     permissionDialogHidden: () => dialog.hidden,
-    permissionRegistry: { pendingFor: () => dialog.unanswered },
+    permissionRegistry: { pendingFor: () => dialog.unanswered, waitingFor: () => dialog.unanswered },
     dispatchJournalBridgeCommand: async () => false,
     dispatchPlanBuild: async () => false,
     dispatchJournalRescueKeystroke: async () => false,
@@ -60,7 +88,7 @@ function setup(prompt) {
     journalPublisher: { flushCursor: vi.fn() },
     journalInputConsumer: { queueRelease: { classifyBySeq: () => ({ state: 'unknown' }) } },
   };
-  const lifted = ['permissionDialogNotice', 'journalRouteTextToSession', 'maybeResolveInteractivePrompt', 'journalRoutePromptReply', 'journalOnPromptReply']
+  const lifted = ['permissionDialogNotice', 'promptLeftScreen', 'refusePromptOffScreen', 'journalRouteTextToSession', 'maybeResolveInteractivePrompt', 'journalRoutePromptReply', 'journalOnPromptReply']
     .map(sourceOf).join('\n');
   const context = { ...explicit };
   for (const [, name] of lifted.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
@@ -71,7 +99,7 @@ function setup(prompt) {
   vm.runInContext(`${notices}\n${lifted}`, context);
   const told = () => [...session.sendCallback.mock.calls, ...context.journalPublishNotice.mock.calls.map((c) => c.slice(1))]
     .map((c) => String(c[0]));
-  return { session, context, writes, dialog, told };
+  return { session, context, writes, dialog, told, draw, pty, claude, prompt };
 }
 
 beforeEach(() => vi.useFakeTimers());
@@ -79,7 +107,7 @@ afterEach(() => vi.useRealTimers());
 
 describe('an older prompt answered while a hidden permission dialog is up', () => {
   it.each([
-    ['numbered', numbered, '2', ['2', '\r']],
+    ['numbered', numbered, '2', ['2']],
     ['arrow menu', arrowMenu, '2', [DOWN, '\r']],
     ['yes-no', yesNo, 'yes', ['y', '\r']],
   ])('keeps a typed reply to a %s prompt off the terminal, then accepts it', async (_, prompt, reply, keys) => {
@@ -87,7 +115,7 @@ describe('an older prompt answered while a hidden permission dialog is up', () =
     expect(await h.context.journalRouteTextToSession(h.session, reply)).toBe(false);
     vi.runAllTimers();
     expect(h.writes).toEqual([]);
-    expect(h.session.pendingInteractivePrompt).toBe(prompt);
+    expect(h.session.pendingInteractivePrompt).toBe(h.prompt);
     expect(h.context.sendTextToSession).not.toHaveBeenCalled();
     expect(h.told()).toEqual([expect.stringContaining('Answer the card first')]);
 
@@ -101,7 +129,7 @@ describe('an older prompt answered while a hidden permission dialog is up', () =
   it('neither drops the prompt nor forwards a reply that names no option', async () => {
     const h = setup(yesNo);
     await h.context.journalRouteTextToSession(h.session, 'what does this do?');
-    expect(h.session.pendingInteractivePrompt).toBe(yesNo);
+    expect(h.session.pendingInteractivePrompt).toBe(h.prompt);
     expect(h.context.sendTextToSession).not.toHaveBeenCalled();
     expect(h.told()).toEqual([expect.stringContaining('Answer the card first')]);
   });
@@ -110,10 +138,10 @@ describe('an older prompt answered while a hidden permission dialog is up', () =
     const h = setup(numbered);
     h.dialog.unanswered = 0;
     await h.context.journalRouteTextToSession(h.session, '2');
-    h.context.journalOnPromptReply(h.session, { choice: promptButtons(numbered).buttons[1].value }, { seq: 1, convoId: 'convo' });
+    h.context.journalOnPromptReply(h.session, { choice: promptButtons(h.prompt).buttons[1].value }, { seq: 1, convoId: 'convo' });
     vi.runAllTimers();
     expect(h.writes).toEqual([]);
-    expect(h.session.pendingInteractivePrompt).toBe(numbered);
+    expect(h.session.pendingInteractivePrompt).toBe(h.prompt);
     expect(h.told()).toHaveLength(2);
     for (const text of h.told()) {
       expect(text).toContain('Try again in a few seconds');
@@ -140,16 +168,16 @@ describe('an older prompt answered while a hidden permission dialog is up', () =
   it('still lets !esc through to the rescue keystrokes', () => {
     const h = setup(numbered);
     expect(h.context.maybeResolveInteractivePrompt(h.session, '!esc')).toBe(false);
-    expect(h.session.pendingInteractivePrompt).toBe(numbered);
+    expect(h.session.pendingInteractivePrompt).toBe(h.prompt);
   });
 
   it('does not accept a tapped button, then accepts it once the card is answered', () => {
     const h = setup(numbered);
-    const tap = { choice: promptButtons(numbered).buttons[1].value };
+    const tap = { choice: promptButtons(h.prompt).buttons[1].value };
     h.context.journalOnPromptReply(h.session, tap, { seq: 1, convoId: 'convo' });
     vi.runAllTimers();
     expect(h.writes).toEqual([]);
-    expect(h.session.pendingInteractivePrompt).toBe(numbered);
+    expect(h.session.pendingInteractivePrompt).toBe(h.prompt);
     expect(h.context.recordUserAnswer).not.toHaveBeenCalled();
     expect(h.context.joinHeldTurn).not.toHaveBeenCalled();
     expect(h.told()).toEqual([expect.stringContaining('Answer the card first')]);
@@ -157,34 +185,534 @@ describe('an older prompt answered while a hidden permission dialog is up', () =
     h.dialog.hidden = false;
     h.context.journalOnPromptReply(h.session, tap, { seq: 2, convoId: 'convo' });
     vi.runAllTimers();
-    expect(h.writes).toEqual(['2', '\r']);
+    expect(h.writes).toEqual(['2']);
     expect(h.context.recordUserAnswer).toHaveBeenCalledWith(h.session, 'Second');
   });
 });
 
-describe('InteractiveSession.respondToPrompt and the input guard', () => {
-  it.each([
-    ['numbered', { kind: 'numbered', key: '12' }, ['1', '2']],
-    ['arrow-menu', { kind: 'arrow-menu', key: '2' }, [DOWN, DOWN]],
-  ])('types nothing for a %s answer while the guard is up', (_, response) => {
-    const { iv, writes } = makeTerminal();
-    iv.inputGuard = () => true;
+// Claude's real dialog for a Bash command. The second label is too long for the
+// detector to read as an option, so this never becomes a prompt of its own.
+const HALF_DRAWN = '\x1b[2J\x1b[HBash command\r\n\r\n  rm -rf build\r\n\r\nDo\x1b[1Cyou\x1b[1Cwant\x1b[1Cto\x1b[1Cproceed?\r\n';
+const DIALOG = `${HALF_DRAWN}\x1b[36m❯ 1. Yes\x1b[39m\r\n  2. Yes, and always allow access to /home/someone/projects/a-rather-long-name/build/output from this project\r\n  3. No\r\n`;
+const SHORT_DIALOG = `${HALF_DRAWN}\x1b[36m❯ 1. Yes\x1b[39m\r\n  2. No\r\n`;
+// The second question of a set, drawn over the first: only what differs.
+const NEXT_QUESTION = '\r\x1b[2C\x1b[3A\x1b[38;5;153mVitest\x1b[39m\r\x1b[2C\x1b[1BJest';
+
+// A digit alone picks an option in Claude's menus ("2" may allow more than one
+// call), so an answer goes in only while the screen shows the prompt it is for.
+describe.each(MENUS)('answering a %s prompt', (kind, raw, reply, keys) => {
+  function shown({ gated = true } = {}) {
+    const h = setup(null);
+    h.dialog.hidden = false;
+    h.session.iv.permissionDialogs = gated;
+    h.session.iv.detector.on('prompt', (p) => { h.session.pendingInteractivePrompt = p; });
+    h.draw(raw);
+    expect(h.session.pendingInteractivePrompt?.kind).toBe(kind.replace(' ', '-'));
+    return h;
+  }
+  const ways = [
+    ['typed', (h) => h.context.journalRouteTextToSession(h.session, reply)],
+    ...(kind === 'yes-no' ? [] : [['tapped', (h) => h.context.journalOnPromptReply(h.session,
+      { choice: promptButtons(h.session.pendingInteractivePrompt).buttons[1].value }, { seq: 1, convoId: 'convo' })]]),
+  ];
+
+  describe.each(ways)('%s', (_, answer) => {
+    it('types it on a quiet, unchanged screen', async () => {
+      const h = shown();
+      await answer(h);
+      vi.advanceTimersByTime(5000);
+      expect(h.writes).toEqual(keys);
+      expect(h.context.recordUserAnswer).toHaveBeenCalledOnce();
+    });
+
+    it.each([['half-drawn', HALF_DRAWN], ['whole', DIALOG], ['only changed cells', NEXT_QUESTION], ['nothing readable yet', '\x1b[2J\x1b[H']])(
+      'refuses while something new is being drawn (%s)', async (_name, out) => {
+        for (const gated of [true, false]) {
+          const h = shown({ gated });
+          const asked = h.session.pendingInteractivePrompt;
+          h.draw(out, 10);
+          // A transcript update resets the detector meanwhile.
+          h.session.iv.detector.reset();
+          await answer(h);
+          vi.advanceTimersByTime(200);
+          expect(h.writes).toEqual([]);
+          expect(h.context.recordUserAnswer).not.toHaveBeenCalled();
+          expect(h.context.sendTextToSession).not.toHaveBeenCalled();
+          expect(h.told()).toEqual([expect.stringMatching(/not typed. Try again/)]);
+          expect(h.session.pendingInteractivePrompt).toBe(asked);
+        }
+      });
+
+    it.each([
+      ['another question', '\x1b[2J\x1b[HWhich two?\r\n❯ 1. First\r\n  2. Second\r\n'],
+      ['other options', '\x1b[2J\x1b[HWhich one?\r\n❯ 1. First\r\n  2. Third\r\n'],
+      ['a permission dialog', SHORT_DIALOG],
+      ['a permission dialog the detector cannot read', DIALOG],
+      ['the next question, drawn as changes only', NEXT_QUESTION],
+    ])('refuses once the screen shows %s', async (_name, out) => {
+      const h = shown();
+      const older = h.session.pendingInteractivePrompt;
+      h.draw(out, 4000);
+      h.session.pendingInteractivePrompt = older;
+      await answer(h);
+      vi.advanceTimersByTime(5000);
+      expect(h.writes).toEqual([]);
+      expect(h.context.recordUserAnswer).not.toHaveBeenCalled();
+      expect(h.context.sendTextToSession).not.toHaveBeenCalled();
+      expect(h.told()).toEqual([expect.stringContaining('was not typed')]);
+    });
+  });
+
+  it('refuses inside respondToPrompt too, whoever calls it', () => {
+    const { iv, writes, draw } = makeTerminal(raw);
+    const response = { kind: kind.replace(' ', '-'), key: keys[0] === DOWN ? '1' : keys[0] };
+    draw(NEXT_QUESTION, 10);
     expect(iv.respondToPrompt(response)).toBe(false);
     vi.runAllTimers();
+    expect(iv.respondToPrompt(response)).toBe(false);
     expect(writes).toEqual([]);
-    expect(iv.detector.reset).not.toHaveBeenCalled();
+  });
+
+  it.each([['a permission dialog', DIALOG], ['one it cannot tell yet', HALF_DRAWN], ['the next question', NEXT_QUESTION]])(
+    'presses no Enter when %s is drawn right after the keys', async (_, out) => {
+      const h = shown();
+      const notTaken = vi.fn();
+      h.session.iv.on('answer-not-taken', notTaken);
+      await ways[0][1](h);
+      vi.advanceTimersByTime(20);
+      h.draw(out, 5000);
+      expect(h.writes).toEqual([keys[0]]);
+      // A digit was the whole answer; the others were left without their Enter.
+      expect(notTaken).toHaveBeenCalledTimes(kind === 'numbered' ? 0 : 1);
+    });
+
+  it('presses no Enter while something is still being drawn after the keys', async () => {
+    const h = shown();
+    await ways[0][1](h);
+    vi.advanceTimersByTime(20);
+    h.draw('\x1b[2J\x1b[H', 100);
+    h.draw(DIALOG, 5000);
+    expect(h.writes).toEqual([keys[0]]);
+  });
+
+  it('presses no Enter when the guard comes up after the keys', async () => {
+    const h = shown();
+    await ways[0][1](h);
+    h.dialog.hidden = true;
+    vi.advanceTimersByTime(5000);
+    expect(h.writes).toEqual([keys[0]]);
+  });
+
+  it('asks again when Claude draws the question again, and then takes the answer', async () => {
+    const h = shown();
+    const older = h.session.pendingInteractivePrompt;
+    h.draw(NEXT_QUESTION);
+    await ways[0][1](h);
+    expect(h.session.pendingInteractivePrompt).toBeNull();
+    // A new terminal size makes Claude draw its whole screen.
+    vi.advanceTimersByTime(100);
+    expect(h.pty.resize.mock.calls).toEqual([[119, 40], [120, 40]]);
+    h.draw(`\x1b[2J\x1b[H${raw}`);
+    expect(h.session.pendingInteractivePrompt.id).not.toBe(older.id);
+    await ways[0][1](h);
+    vi.advanceTimersByTime(5000);
+    expect(h.writes).toEqual(keys);
+  });
+
+  it('is not put off by a repaint of the same question, or by output that draws nothing', async () => {
+    const h = shown();
+    h.draw(`\x1b[2J\x1b[H${raw}`);
+    h.draw('\x1b]0;◑ Working on it\x07');
+    h.draw('\x1b(B\x0f\x1b[?2004h');
+    await ways[0][1](h);
+    vi.advanceTimersByTime(5000);
+    expect(h.writes).toEqual(keys);
+  });
+
+  it('is not fooled by its own menu being repainted before the screen moves on', async () => {
+    const h = shown();
+    h.draw(`\x1b[2J\x1b[H${raw}`);
+    h.draw(NEXT_QUESTION);
+    await ways[0][1](h);
+    expect(h.writes).toEqual([]);
+
+    const same = shown();
+    same.draw(`\x1b[2J\x1b[H${raw}\r\n${HALF_DRAWN}`);
+    await ways[0][1](same);
+    expect(same.writes).toEqual([]);
+
+    // The next question drawn over the repaint before either was read.
+    const over = shown();
+    const older = over.session.pendingInteractivePrompt;
+    over.draw(`\x1b[2J\x1b[H${raw}${NEXT_QUESTION}`, 4000);
+    over.session.pendingInteractivePrompt = older;
+    await ways[0][1](over);
+    expect(over.writes).toEqual([]);
+  });
+});
+
+describe('answers that need more than one digit, or no Enter', () => {
+  const TWELVE = `Pick a model:\r\n${Array.from({ length: 12 }, (_, i) => `${i ? ' ' : '❯'} ${i + 1}. Model ${'ABCDEFGHIJKL'[i]}`).join('\r\n')}\r\n`;
+
+  it('moves down to option 10 instead of typing a 1, which would pick option 1', () => {
+    const { iv, writes } = makeTerminal(TWELVE);
+    expect(iv.respondToPrompt({ kind: 'numbered', key: '10' })).toBe(true);
+    vi.advanceTimersByTime(5000);
+    expect(writes).toEqual([...Array(9).fill(DOWN), '\r']);
+  });
+
+  it('presses no Enter when the cursor did not end up on the chosen option', () => {
+    const { iv, writes, claude } = makeTerminal(TWELVE);
+    const notTaken = vi.fn();
+    iv.on('answer-not-taken', notTaken);
+    claude.row = 1;
+    iv.respondToPrompt({ kind: 'numbered', key: '10' });
+    vi.advanceTimersByTime(5000);
+    expect(writes).toEqual(Array(9).fill(DOWN));
+    expect(notTaken).toHaveBeenCalledOnce();
+  });
+
+  it('refuses an option the prompt does not have', () => {
+    const { iv, writes } = makeTerminal(TWELVE);
+    expect(iv.respondToPrompt({ kind: 'numbered', key: '13' })).toBe(false);
+    expect(writes).toEqual([]);
+  });
+
+  it('picks the first option of an arrow menu with Enter alone', () => {
+    const { iv, writes } = makeTerminal(rawOf('arrow menu'));
+    iv.respondToPrompt({ kind: 'arrow-menu', key: '0' });
+    vi.advanceTimersByTime(5000);
+    expect(writes).toEqual(['\r']);
+  });
+
+  it('says so when the digit only moved the cursor to its option', () => {
+    const { iv, writes, draw, pty, claude } = makeTerminal(rawOf('numbered'));
+    const notTaken = vi.fn();
+    iv.on('answer-not-taken', notTaken);
+    claude.reacts = false;
+    iv.respondToPrompt({ kind: 'numbered', key: '2' });
+    draw('\r\x1b[2C\x1b[1B\x1b[38;5;153m❯\x1b[4G2. Second\x1b[39m', 5000);
+    expect(writes).toEqual(['2']);
+    expect(notTaken).toHaveBeenCalledOnce();
+    // The notice's handler has Claude draw its screen again (index.js).
+    expect(pty.resize).not.toHaveBeenCalled();
+  });
+
+  it('does not say so for a free-text option, which the digit only has to reach', () => {
+    const { iv, writes } = makeTerminal('Which one?\r\n❯ 1. First\r\n  2. Type something else\r\n');
+    const notTaken = vi.fn();
+    iv.on('answer-not-taken', notTaken);
+    iv.respondToPrompt({ kind: 'numbered', key: '2' });
+    vi.advanceTimersByTime(5000);
+    expect(writes).toEqual(['2']);
+    expect(notTaken).not.toHaveBeenCalled();
+  });
+
+  it('nor when the option was taken after its row was highlighted', () => {
+    const { iv, draw, claude } = makeTerminal(rawOf('numbered'));
+    const notTaken = vi.fn();
+    iv.on('answer-not-taken', notTaken);
+    claude.reacts = false;
+    iv.respondToPrompt({ kind: 'numbered', key: '2' });
+    draw('\r\x1b[2C\x1b[1B❯\x1b[4GSecond', 5);
+    draw('\x1b[2K\x1b[1A● Answered', 5000);
+    expect(notTaken).not.toHaveBeenCalled();
+  });
+
+  // Exactly what Claude Code 2.1.355 drew after the keys.
+  it.each([
+    ["a question, one down", "numbered", "SQLite|Postgres|MySQL|Type something else", 1, "\x1b[2D\x1b[9B\r\x1b[2C\x1b[9A \x1b[8GSQLite\r\x1b[2C\x1b[2B\x1b[38;5;153m❯\x1b[8GPostgres\x1b[39m\r\r\n\r\n\r\n\r\n\r\n\r\n\r\n\x1b[2C\x1b[7A"],
+    ["a question, two downs at once", "numbered", "SQLite|Postgres|MySQL|Type something else", 2, "\x1b[2D\x1b[9B\r\x1b[2C\x1b[9A \x1b[8GSQLite\r\x1b[2C\x1b[4B\x1b[38;5;153m❯\x1b[8GMySQL\x1b[39m\r\r\n"],
+    ["the trust menu", "arrow-menu", "No, exit|Yes, I trust this repository", 1, "\x1b[1D\x1b[4B\r\x1b[1C\x1b[4A \x1b[4GNo, exit\r\x1b[1C\x1b[1B\x1b[38;5;153m❯\x1b[4GYes, I trust this repository\x1b[39m\r\r\n\r\n\r\n\x1b[1C\x1b[3A"],
+    ["the free-text option of a question", "numbered", "SQLite|Postgres|MySQL|Type something else", 3, "\x1b[2D\x1b[9B\r\x1b[2C\x1b[9A \x1b[8GSQLite\r\x1b[2C\x1b[6B\x1b[38;5;153m❯\x1b[8G\x1b[39m\x1b[2mType something else\r\x1b[30C\x1b[2B\x1b[22m\x1b[38;5;248mubmi\x1b[39Gctrl+g\x1b[46Gto edit in Vim · esc to cancel\x1b[39m\r"],
+    ["the free-text option of a plan", "numbered", "Yes, and use auto mode|Yes, manually approve edits|Tell Claude what to change", 2, "\x1b[1D\x1b[6B\r\x1b[1C\x1b[6A \x1b[7GYes, and use auto mode\r\x1b[1C\x1b[2B\x1b[38;5;153m❯\x1b[7G\x1b[39m\x1b[2mTell Claude what to change\x1b[22m\r\r\n\r\n\r\n\r\n\x1b[6C\x1b[4A\x1b[?25h"],
+  ])('knows the cursor when Claude draws it: %s', (_, kind, labels, picked, drawn) => {
+    const options = labels.split('|');
+    const menu = options.map((o, i) => `${i ? ' ' : '❯'} ${kind === 'numbered' ? `${i + 1}. ` : ''}${o}`).join('\r\n');
+    for (const option of [picked, 0]) {
+      const { iv, writes, draw, claude } = makeTerminal(`Which one?\r\n${menu}\r\n`);
+      claude.reacts = false;
+      iv.respondToPrompt({ kind, key: kind === 'numbered' ? String(option + 1) : String(option) });
+      draw(drawn, 1000);
+      expect(iv.chosenOptionFocused()).toBe(option === picked);
+      if (kind === 'arrow-menu') expect(writes).toEqual(option === picked ? [DOWN, '\r'] : []);
+    }
+  });
+
+  it('does not take the dialog\'s own No for the end of the question it follows', () => {
+    const { iv, writes, draw } = makeTerminal('Which one?\r\n❯ 1. First\r\n  2. No\r\n');
+    draw(`\x1b[2J\x1b[HWhich one?\r\n❯ 1. First\r\n  2. No\r\n${DIALOG}`, 4000);
+    expect(iv.respondToPrompt({ kind: 'numbered', key: '2' })).toBe(false);
+    expect(writes).toEqual([]);
+  });
+
+  it('notices a dialog drawn in the same burst as the question itself', () => {
+    const { iv, writes } = makeTerminal(`${rawOf('numbered')}${HALF_DRAWN}`);
+    expect(iv.detector.shown.question).toBe('Which one?');
+    expect(iv.respondToPrompt({ kind: 'numbered', key: '2' })).toBe(false);
+    expect(writes).toEqual([]);
+  });
+
+  it('does not answer a permission dialog Claude has just drawn, even one it can read', () => {
+    const { iv, writes, draw } = makeTerminal();
+    iv.permissionDialogs = true;
+    draw(SHORT_DIALOG);
+    expect(iv.promptOnScreen(iv.detector.shown)).toBe(true);
+    expect(iv.respondToPrompt({ kind: 'numbered', key: '1' })).toBe(false);
+    expect(writes).toEqual([]);
+  });
+
+  it('types no free text when another question takes the place of the option', () => {
+    const { iv, writes, draw, claude } = makeTerminal('Which one?\r\n❯ 1. First\r\n  2. Type something else\r\n');
+    claude.reacts = false;
+    const [onDelivered, onError] = [vi.fn(), vi.fn()];
+    sendDelayedPromptAnswer({ iv }, { response: { kind: 'numbered', key: '2' }, text: 'use both', onDelivered, onError });
+    draw(NEXT_QUESTION, 5000);
+    expect(writes).toEqual(['2']);
+    expect(onDelivered).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('types free text as soon as the cursor is on the option, however late that is', () => {
+    const { iv, writes, draw, claude } = makeTerminal('Which one?\r\n❯ 1. First\r\n  2. Type something else\r\n');
+    claude.reacts = false;
+    const onDelivered = vi.fn();
+    sendDelayedPromptAnswer({ iv }, { response: { kind: 'numbered', key: '2' }, text: 'use both', onDelivered });
+    vi.advanceTimersByTime(1000);
+    expect(writes).toEqual(['2']);
+    draw('\r\x1b[2C❯\x1b[8GType something else', 1500);
+    expect(writes).toEqual(['2', expect.stringContaining('use both'), '\r']);
+    expect(onDelivered).toHaveBeenCalledOnce();
+  });
+
+  it('says so when a menu ignores the digit', () => {
+    const { iv, writes, claude } = makeTerminal(rawOf('numbered'));
+    const notTaken = vi.fn();
+    iv.on('answer-not-taken', notTaken);
+    claude.reacts = false;
+    expect(iv.respondToPrompt({ kind: 'numbered', key: '2' })).toBe(true);
+    vi.advanceTimersByTime(5000);
+    expect(writes).toEqual(['2']);
+    expect(notTaken).toHaveBeenCalledOnce();
+  });
+
+  it('has the next question drawn in full when Claude stops on one it cannot read', () => {
+    const { iv, draw, pty } = makeTerminal(rawOf('numbered'));
+    const prompts = [];
+    iv.on('prompt', (p) => prompts.push(p.question));
+    iv.respondToPrompt({ kind: 'numbered', key: '1' });
+    vi.advanceTimersByTime(20);
+    draw(NEXT_QUESTION, 2100);
+    expect(prompts).toEqual([]);
+    expect(pty.resize.mock.calls).toEqual([[119, 40], [120, 40]]);
+    draw('\x1b[2J\x1b[HWhich runner?\r\n❯ 1. Vitest\r\n  2. Jest\r\n');
+    expect(prompts).toEqual(['Which runner?']);
+  });
+
+  it('also when that question comes late', () => {
+    const { iv, draw, pty } = makeTerminal(rawOf('numbered'));
+    iv.respondToPrompt({ kind: 'numbered', key: '1' });
+    vi.advanceTimersByTime(1850);
+    draw(NEXT_QUESTION, 1000);
+    expect(pty.resize).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves the screen alone while Claude works on the answer', () => {
+    const { iv, draw, pty } = makeTerminal(rawOf('numbered'));
+    iv.respondToPrompt({ kind: 'numbered', key: '1' });
+    for (let i = 0; i < 25; i++) draw('\r✻ Working…', 100);
+    expect(pty.resize).not.toHaveBeenCalled();
+  });
+
+  it('types free text only once the option has had its Enter', () => {
+    for (const drawn of [null, NEXT_QUESTION]) {
+      const h = makeTerminal('Which one?\r\n❯ First\r\n  Type something else\r\n');
+      const [onDelivered, onError] = [vi.fn(), vi.fn()];
+      sendDelayedPromptAnswer({ iv: h.iv }, { response: { kind: 'arrow-menu', key: '1' }, text: 'use both', onDelivered, onError });
+      vi.advanceTimersByTime(20);
+      if (drawn) h.draw(drawn, 20);
+      vi.advanceTimersByTime(5000);
+      expect(h.writes).toEqual(drawn ? [DOWN] : [DOWN, '\r', expect.stringContaining('use both'), '\r']);
+      // 'answer-not-taken' has told the user already when no Enter was sent.
+      expect([onDelivered.mock.calls.length, onError.mock.calls.length]).toEqual(drawn ? [0, 0] : [1, 0]);
+    }
+  });
+
+  const FREE_TEXT = {
+    numbered: ['Which one?\r\n❯ 1. First\r\n  2. Type something else\r\n', '2'],
+    'arrow-menu': ['Which one?\r\n❯ First\r\n  Type something else\r\n', '1'],
+    lettered: ['Which one?\r\n❯ a) First\r\n  b) Type something else\r\n', 'b'],
+  };
+  // A free-text answer on its way to a menu Claude shows, and what came of it.
+  function freeText(kind, { reacts = true } = {}) {
+    const [raw, key] = FREE_TEXT[kind];
+    const h = makeTerminal(raw);
+    expect(h.iv.detector.shown.kind).toBe(kind);
+    h.claude.reacts = reacts;
+    const [notTaken, onDelivered, onError] = [vi.fn(), vi.fn(), vi.fn()];
+    h.iv.on('answer-not-taken', notTaken);
+    const session = { iv: h.iv };
+    sendDelayedPromptAnswer(session, { response: { kind, key }, text: 'use both', onDelivered, onError });
+    return { ...h, session, calls: () => [notTaken, onDelivered, onError].map((f) => f.mock.calls.length) };
+  }
+
+  it.each(['numbered', 'arrow-menu'])('tells the user once when a %s menu never reaches the free-text option', (kind) => {
+    const h = freeText(kind, { reacts: false });
+    vi.advanceTimersByTime(15000);
+    expect(h.writes).toHaveLength(1);
+    expect(h.calls()).toEqual([1, 0, 0]);
+    // Left set, it would refuse to switch agents (lib/agent-handoff.js).
+    expect(h.session._pendingPromptAnswerDelivery).toBeNull();
+  });
+
+  it('types free text when a lettered option is highlighted, and only then', () => {
+    for (const row of ['b) Type something else', 'a) First']) {
+      const h = freeText('lettered', { reacts: false });
+      h.draw(`\r\x1b[2C❯\x1b[4G${row}`, 5000);
+      const reached = row.startsWith('b');
+      expect(h.writes).toEqual(reached ? ['b', '\r', expect.stringContaining('use both'), '\r'] : ['b']);
+      expect(h.calls()).toEqual(reached ? [0, 1, 0] : [1, 0, 0]);
+    }
+  });
+
+  it('types free text into the field that Enter opened, but not into another question', () => {
+    for (const next of ['\x1b[2J\x1b[H❯ ', '\x1b[2J\x1b[HWhich runner?\r\n❯ Vitest\r\n  Jest\r\n']) {
+      const h = freeText('arrow-menu');
+      while (!h.writes.includes('\r')) vi.advanceTimersByTime(10);
+      h.draw(next, 5000);
+      const opened = next.endsWith('❯ ');
+      expect(h.writes).toEqual(opened ? [DOWN, '\r', expect.stringContaining('use both'), '\r'] : [DOWN, '\r']);
+      expect(h.calls()).toEqual(opened ? [0, 1, 0] : [0, 0, 1]);
+    }
+  });
+
+  it('gives Claude a moment after that Enter, and waits while it still draws', () => {
+    const h = freeText('arrow-menu');
+    while (!h.writes.includes('\r')) vi.advanceTimersByTime(10);
+    vi.advanceTimersByTime(290);
+    expect(h.writes).toEqual([DOWN, '\r']);
+    for (let i = 0; i < 10; i++) h.draw('\r✻ Opening…', 100);
+    expect(h.writes).toEqual([DOWN, '\r']);
+    vi.advanceTimersByTime(1500);
+    expect(h.writes).toEqual([DOWN, '\r', expect.stringContaining('use both'), '\r']);
+  });
+
+  it('counts that wait from the Enter, however late the screen let it go', () => {
+    const h = freeText('arrow-menu');
+    for (let i = 0; i < 16; i++) h.draw('\x1b[?25l', 100);
+    expect(h.writes).toEqual([DOWN]);
+    vi.advanceTimersByTime(5000);
+    expect(h.writes).toEqual([DOWN, '\r', expect.stringContaining('use both'), '\r']);
+    expect(h.calls()).toEqual([0, 1, 0]);
   });
 
   it.each([
-    ['numbered', { kind: 'numbered', key: '12' }, ['1', '2']],
-    ['arrow-menu', { kind: 'arrow-menu', key: '2' }, [DOWN, DOWN]],
-  ])('sends no Enter for a %s answer when the guard comes up after the keys', (_, response, keys) => {
-    const { iv, writes } = makeTerminal();
-    let hidden = false;
-    iv.inputGuard = () => hidden;
-    expect(iv.respondToPrompt(response)).toBe(true);
-    hidden = true;
-    vi.runAllTimers();
-    expect(writes).toEqual(keys);
+    ['yes-no', 'yes-no', 'y', 'y'], ['arrow menu', 'arrow-menu', '1', DOWN],
+  ])('sends no Enter after Esc has cancelled the answer to a %s prompt', (menu, kind, key, typed) => {
+    const { iv, writes, draw } = makeTerminal(rawOf(menu));
+    const notTaken = vi.fn();
+    iv.on('answer-not-taken', notTaken);
+    iv.respondToPrompt({ kind, key });
+    vi.advanceTimersByTime(100);
+    expect(iv.sendKeystroke('esc')).toBe(true);
+    // What Claude shows next is read at once, not when the answer gives up.
+    draw('\x1b[2J\x1b[HWhich runner?\r\n❯ 1. Vitest\r\n  2. Jest\r\n', 400);
+    expect(iv.detector.shown.question).toBe('Which runner?');
+    vi.advanceTimersByTime(5000);
+    expect(writes).toEqual([typed, '\x1b']);
+    expect(notTaken).not.toHaveBeenCalled();
+  });
+
+  it('nor when Claude draws nothing for the Esc', () => {
+    const { iv, writes } = makeTerminal(rawOf('yes-no'));
+    iv.respondToPrompt({ kind: 'yes-no', key: 'y' });
+    vi.advanceTimersByTime(100);
+    iv.sendKeystroke('esc');
+    vi.advanceTimersByTime(5000);
+    expect(writes).toEqual(['y', '\x1b']);
+  });
+
+  it('types no free text after Esc, and says so once', () => {
+    for (const kind of ['numbered', 'arrow-menu']) {
+      const h = freeText(kind);
+      vi.advanceTimersByTime(100);
+      h.iv.sendKeystroke('esc');
+      vi.advanceTimersByTime(300);
+      expect(h.calls()).toEqual([0, 0, 1]);
+      vi.advanceTimersByTime(5000);
+      expect(h.writes).toEqual([kind === 'numbered' ? '2' : DOWN, '\x1b']);
+      expect(h.calls()).toEqual([0, 0, 1]);
+      expect(h.session._pendingPromptAnswerDelivery).toBeNull();
+    }
+  });
+});
+
+// Text typed straight into the screen: a message, a slash command, !enter.
+describe('text and Enter while a permission dialog has just been drawn', () => {
+  const session = ({ gated = true } = {}) => {
+    const t = makeTerminal();
+    t.iv.permissionDialogs = gated;
+    t.withheld = vi.fn();
+    t.iv.on('enter-withheld', t.withheld);
+    return t;
+  };
+  const sent = [expect.stringContaining('/compact'), '\r'];
+
+  it.each([['whole', [DIALOG]], ['in two parts', [HALF_DRAWN, DIALOG.slice(HALF_DRAWN.length)]],
+    ['with a lot drawn below it', [DIALOG + 'status '.repeat(300)]]])('types nothing (%s)', (_, parts) => {
+    const t = session();
+    for (const part of parts) t.draw(part, 5);
+    expect(t.iv.sendText('/compact')).toBe(false);
+    expect(t.iv.sendKeystroke('enter')).toBe(false);
+    expect(t.iv.sendKeystroke('esc')).toBe(true);
+    expect(t.writes).toEqual(['\x1b']);
+  });
+
+  it('holds back the Enter of text already typed, and says so', () => {
+    const t = session();
+    expect(t.iv.sendText('/compact')).toBe(true);
+    vi.advanceTimersByTime(450);
+    t.draw(DIALOG, 5000);
+    expect(t.writes).toEqual([sent[0]]);
+    expect(t.withheld).toHaveBeenCalledOnce();
+  });
+
+  it('does not say the permission was answered before there is a card for it', () => {
+    const h = setup(null);
+    h.session.iv.permissionDialogs = true;
+    h.dialog.unanswered = 0;
+    h.draw(DIALOG, 5);
+    expect(h.context.permissionDialogNotice(h.session)).toMatch(/has just asked for a permission.*in a moment\.$/);
+    h.session._permAnsweredAt = Date.now();
+    expect(h.context.permissionDialogNotice(h.session)).toContain('still picking up your answer');
+    h.dialog.unanswered = 1;
+    expect(h.context.permissionDialogNotice(h.session)).toContain('Answer the card first');
+  });
+
+  it('is not held up by a question that reads like a dialog', () => {
+    const t = session();
+    t.draw('Do you want to use the cache?\r\n❯ 1. Yes, use it\r\n  2. Skip this time\r\n');
+    expect(t.iv.respondToPrompt({ kind: 'numbered', key: '2' })).toBe(true);
+    expect(t.writes).toEqual(['2']);
+  });
+
+  it('leaves later dialogs to the hook, which has reported them by then', () => {
+    const t = session();
+    t.draw(DIALOG, 3000);
+    expect(t.iv.inputBlocked()).toBe(false);
+  });
+
+  it.each([
+    ['Claude only wrote "do you want to"', { gated: true }, 'Do you want to keep it?\r\n'],
+    ['Claude is working', { gated: true }, '\x1b[1A✻ Working… (3s)\r\n'],
+    ['the session shows no permission dialogs', { gated: false }, DIALOG],
+  ])('types as before when %s', (_, opts, out) => {
+    const t = session(opts);
+    t.draw(out, 5);
+    expect(t.iv.sendText('/compact')).toBe(true);
+    vi.advanceTimersByTime(450);
+    t.draw(out, 1000);
+    expect(t.writes).toEqual(sent);
+    expect(t.withheld).not.toHaveBeenCalled();
   });
 });
