@@ -80,7 +80,7 @@ describe('code-update self-restart wiring', () => {
   });
 
   it('stamps a FORCED restart with its bootId before exiting, and shrugs off a failed write', () => {
-    expect(fn).toMatch(/if \(info\.forced\) \{\n\s*try \{\n\s*writeSelfRestartStamp\(SELF_RESTART_STAMP_FILE, \{ bootId: BRIDGE_BOOT_ID, sha: info\.sha, busy: info\.busy, carried: carriedForStamp\(autoCarriedThisBoot\) \}\);/);
+    expect(fn).toMatch(/if \(info\.forced\) \{\n\s*try \{\n\s*writeSelfRestartStamp\(SELF_RESTART_STAMP_FILE, \{ bootId: BRIDGE_BOOT_ID, sha: info\.sha, busy: info\.busy \}\);/);
     expect(fn).toMatch(/could not write \$\{SELF_RESTART_STAMP_FILE\}/);
     // The stamp is written BEFORE the shutdown that exits the process.
     expect(fn.indexOf('writeSelfRestartStamp(')).toBeLessThan(fn.indexOf("gracefulShutdown('code-update'"));
@@ -95,7 +95,7 @@ describe('code-update self-restart wiring', () => {
     expect(boot.indexOf('takeNoteDeliveries(')).toBeGreaterThan(-1);
     expect(boot.indexOf('takeNoteDeliveries(')).toBeLessThan(boot.indexOf('selectAutoCarryOn('));
     expect(boot.indexOf('stale = noteResult.stale;')).toBeLessThan(boot.indexOf('selectAutoCarryOn('));
-    expect(boot).toMatch(/selectAutoCarryOn\(stale, stamp, \{ enabled: CODE_UPDATE_AUTO_CARRY_ON, restartEnabled: RESTART_AUTO_CARRY_ON \}\)/);
+    expect(boot).toMatch(/selectAutoCarryOn\(stale, stamp, \{ enabled: CODE_UPDATE_AUTO_CARRY_ON \}\)/);
     // Same two gates as a card: a persisted session to resume, and a convo id a resume can address.
     // A turn another person started never carries on by itself; it gets a card that names them.
     expect(boot).toMatch(/auto\.filter\(rec => !rec\.foreignPerson && resumable\.has\(rec\.convoId\) && isResumeConvoId\(rec\.convoId\)\)/);
@@ -106,24 +106,6 @@ describe('code-update self-restart wiring', () => {
     // The card loop skips what carries on by itself.
     expect(boot).toMatch(/for \(const rec of stale\) \{\n\s*if \(autoSet\.has\(rec\)\) continue;/);
     expect(index).toMatch(/const CODE_UPDATE_AUTO_CARRY_ON = codeUpdateAutoCarryOnEnabled\(process\.env\.MATRON_CODE_UPDATE_AUTO_CARRY_ON\)/);
-  });
-
-  it('MATRON_RESTART_AUTO_CARRY_ON=all stamps a clean shutdown, before any session is killed, never over the self-restart', () => {
-    expect(index).toMatch(/const RESTART_AUTO_CARRY_ON = restartAutoCarryOnMode\(process\.env\.MATRON_RESTART_AUTO_CARRY_ON\) === 'all';/);
-    expect(shutdown).toMatch(/if \(RESTART_AUTO_CARRY_ON && signal !== 'code-update'\) \{\n\s*try \{\n\s*writeSelfRestartStamp\(SELF_RESTART_STAMP_FILE, restartStamp\(\{ bootId: BRIDGE_BOOT_ID, carried: carriedForStamp\(autoCarriedThisBoot\) \}\)\);/);
-    expect(shutdown.indexOf('writeSelfRestartStamp(')).toBeGreaterThan(-1);
-    expect(shutdown.indexOf('writeSelfRestartStamp(')).toBeLessThan(shutdown.indexOf('killSession(session)'));
-    // A failed write only means cards.
-    expect(shutdown).toMatch(/\[restart\] could not write \$\{SELF_RESTART_STAMP_FILE\}/);
-  });
-
-  it('at boot: an operator restart carries on with its own text and notice, and records the run for the next stamp', () => {
-    const boot = index.slice(index.indexOf('function publishRestartCarryOnCards()'), index.indexOf('async function main()'));
-    expect(boot).toMatch(/const operatorRestart = stamp\?\.reason === 'restart';/);
-    expect(boot).toMatch(/autoCarriedThisBoot\.set\(rec\.convoId, \{ at: Date\.now\(\), chain: chain\.get\(rec\.convoId\) \?\? 1 \}\);/);
-    expect(boot).toMatch(/carryOnConvo\(rec\.convoId, null, null, RESTART_AUTO_CARRY_ON_TEXT, notice\)/);
-    // The same filters as the self-restart: never another person's turn, never background work.
-    expect(boot.indexOf('const autoResumable = auto.filter(')).toBeLessThan(boot.indexOf('autoCarriedThisBoot.set('));
   });
 
   it('carryOnConvo still delivers the literal "carry on" for a tap, and the marked text for the automatic path', () => {
