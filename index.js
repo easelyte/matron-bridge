@@ -72,7 +72,7 @@ import { startStallWatchdog, parseStallMs } from './lib/stall-watchdog.js';
 import { keepFetchOnHttp1 } from './lib/fetch-http1.js';
 import {
   restartAutoCarryOnEnabled, planRestartAutoCarryOn, loadHistory as loadRestartAutoCarryOnHistory, saveHistory as saveRestartAutoCarryOnHistory,
-  RESTART_AUTO_CARRY_ON_TEXT, STAGGER_MS as RESTART_AUTO_CARRY_ON_STAGGER_MS,
+  restartAutoCarryOnBackgroundEnabled, restartAutoCarryOnText, STAGGER_MS as RESTART_AUTO_CARRY_ON_STAGGER_MS,
   saveWaiting as saveRestartAutoCarryOnWaiting, takeWaiting as takeRestartAutoCarryOnWaiting, mergeWaiting as mergeRestartAutoCarryOnWaiting,
 } from './lib/restart-auto-carry-on.js';
 import { preferAsOomVictim, parseOomScoreAdj } from './lib/oom-victim.js';
@@ -566,6 +566,8 @@ const SELF_RESTART_STAMP_FILE = path.join(os.homedir(), '.matron-bridge-self-res
 // cards when the bridge keeps dying. MATRON_RESTART_AUTO_CARRY_ON=0 keeps
 // the tap.
 const RESTART_AUTO_CARRY_ON = restartAutoCarryOnEnabled(process.env.MATRON_RESTART_AUTO_CARRY_ON);
+// Chats with only background work running keep the card unless this is on.
+const RESTART_AUTO_CARRY_ON_BACKGROUND = restartAutoCarryOnBackgroundEnabled(process.env.MATRON_RESTART_AUTO_CARRY_ON_BACKGROUND);
 const RESTART_AUTO_CARRY_ON_FILE = path.join(os.homedir(), '.matron-bridge-restart-auto-carry-on.json');
 // Chats waiting for their staggered resume, by conversation id. Anything
 // else that resumes one first (the user writing to it, a reminder) takes it
@@ -589,12 +591,21 @@ function saveRestartAutoCarryOnWaitingNow() {
 // Chats that came back before this boot had read the previous boot's waiting
 // list (a message can arrive first): the list must not bring them back.
 let restartAutoCarryOnBackEarly = new Set();
+// The restart note a waiting chat carried, when something else brought the
+// chat back: shown in it, never sent as a turn.
+function showRestartAutoCarryOnNote(rec) {
+  if (!rec?.note) return;
+  journalPublishNotice(rec.convoId, `📝 This chat was resumed another way, so the note it left before the restart was not sent to it: "${rec.note}"`);
+}
 // Take a chat out of the wait, in memory and on disk. Every way out goes
 // through here, so the file never names a chat that is no longer waiting.
-function dropRestartAutoCarryOn(convoId) {
+// `ownTurn`: its staggered turn has come and deals with the note itself.
+function dropRestartAutoCarryOn(convoId, { ownTurn = false } = {}) {
   if (restartAutoCarryOnBackEarly) restartAutoCarryOnBackEarly.add(convoId);
   pendingRestartAutoCarryOn.delete(convoId);
+  const rec = waitingRestartAutoCarryOn.get(convoId);
   if (waitingRestartAutoCarryOn.delete(convoId) || restartAutoCarryOnWaitingUnsaved) saveRestartAutoCarryOnWaitingNow();
+  if (!ownTurn) showRestartAutoCarryOnNote(rec);
 }
 // Every way a chat comes back registers its session (SessionMap.set), which
 // takes it out the moment anything else brings it back.
@@ -12001,12 +12012,14 @@ async function carryOnConvo(convoId, session, _sendReply, text = 'carry on', res
       // positionally calls carryOnConvo(convoId, session, sendReply) and
       // test/picker-dispatch.test.js pins that three-argument contract.
       journalPublishNotice(convoId, plain('convoGone') ?? '⚠️ That conversation can no longer be found or resumed.');
-      return;
+      return false;
     }
-    await journalRouteTextToSession(target, text, { bridgeOrigin: true, causes, keepRestartBudget });
+    const result = await journalRouteTextToSession(target, text, { bridgeOrigin: true, causes, keepRestartBudget });
+    return result !== false;
   } catch (e) {
     console.warn(`[inflight] carry-on delivery failed for convo=${convoId}: ${e.message}`);
     journalPublishNotice(convoId, plain('carryOnFailed', { error: e.message }) ?? `⚠️ Could not carry on: ${e.message}`);
+    return false;
   }
 }
 
@@ -17727,7 +17740,11 @@ function publishRestartCarryOnCards() {
     const backEarly = restartAutoCarryOnBackEarly;
     restartAutoCarryOnBackEarly = null;
     const waiting = takeRestartAutoCarryOnWaiting(RESTART_AUTO_CARRY_ON_WAITING_FILE, { maxAgeMs: RESTART_CARRY_ON_MAX_AGE_MS })
-      .filter(rec => !backEarly.has(rec.convoId) && !findSessionByClaudeSessionId(rec.convoId)?.alive);
+      .filter(rec => {
+        const back = backEarly.has(rec.convoId) || findSessionByClaudeSessionId(rec.convoId)?.alive;
+        if (back) showRestartAutoCarryOnNote(rec);
+        return !back;
+      });
     stale = mergeRestartAutoCarryOnWaiting(stale, waiting);
   }
   // The stamp is taken (read and removed) whether or not anything is stale,
@@ -17792,20 +17809,27 @@ function publishRestartCarryOnCards() {
   const unplanned = planRestartAutoCarryOn(stale.filter(rec => !autoSet.has(rec) && !(stamp && rec.bootId === stamp.bootId)), {
     enabled: RESTART_AUTO_CARRY_ON && !accountLock.isLocked(),
     history: loadRestartAutoCarryOnHistory(RESTART_AUTO_CARRY_ON_FILE),
-    eligible: rec => !rec.foreignPerson && rec.kind !== 'background' && resumable.has(rec.convoId) && isResumeConvoId(rec.convoId),
+    background: RESTART_AUTO_CARRY_ON_BACKGROUND,
+    eligible: rec => !rec.foreignPerson && resumable.has(rec.convoId) && isResumeConvoId(rec.convoId),
   });
+  const publishCard = (rec) => {
+    const question = plain(rec.foreignPerson ? 'restartCardForeign' : rec.kind === 'background' ? 'restartCardBackground' : 'restartCardTurn',
+      { person: rec.foreignPerson && peerField(rec.foreignPerson, PEER_NAME_MAX), note: rec.note }) ?? (rec.foreignPerson
+      ? `⚠️ The bridge restarted during a turn ${peerField(rec.foreignPerson, PEER_NAME_MAX)} started in this chat — interrupted ${formatInterruptedAgo(rec.ageMs)}. Carry on runs as your own turn, with their request still in it.`
+      : rec.kind === 'background'
+        ? `⚠️ The bridge restarted while this chat had background work running — interrupted ${formatInterruptedAgo(rec.ageMs)}. The background work stopped where it was.${rec.note ? ` Your note for this chat: "${String(rec.note).replace(/\s+/g, ' ').trim().slice(0, 400)}"` : ''}`
+        : `⚠️ The bridge restarted while this chat was mid-turn — interrupted ${formatInterruptedAgo(rec.ageMs)}. The work stopped where it was.`);
+    const published = journalPublishCardForConvo(rec.convoId, {
+      question,
+      options: [{ id: `resume-${rec.convoId}`, label: (rec.foreignPerson ? undefined : plain('restartContinue')) ?? '▶️ Carry on', value: `resume:${rec.convoId}` }],
+    });
+    return published;
+  };
   if (unplanned.held === 'loop') {
     try { console.warn('[inflight] the bridge has restarted under running turns several times in a short while: the interrupted chats get a Carry on card instead of resuming by themselves'); } catch { /* logging must never throw */ }
   }
   if (unplanned.auto.length) {
     try { console.log(`[inflight] ${unplanned.auto.length} chat(s) cut off by an unplanned restart carry on by themselves, ${RESTART_AUTO_CARRY_ON_STAGGER_MS}ms apart, starting in ${CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS}ms`); } catch { /* logging must never throw */ }
-    // The card a chat gets after all when its turn comes and it may not resume.
-    const cardInstead = (rec) => {
-      journalPublishCardForConvo(rec.convoId, {
-        question: plain('restartCardTurn') ?? `⚠️ The bridge restarted while this chat was mid-turn — interrupted ${formatInterruptedAgo(rec.ageMs)}. The work stopped where it was.`,
-        options: [{ id: `resume-${rec.convoId}`, label: plain('restartContinue') ?? '▶️ Carry on', value: `resume:${rec.convoId}` }],
-      });
-    };
     // This boot counts towards the loop guard from its first real resume, not
     // before: a boot whose chats were all back already resumed nothing. A
     // guard that cannot remember is no guard, so a failed write means cards.
@@ -17827,14 +17851,19 @@ function publishRestartCarryOnCards() {
         // Going down again: leave it waiting on disk, where the next boot
         // finds it (and every chat whose turn had not come yet).
         if (shuttingDown) return;
-        dropRestartAutoCarryOn(rec.convoId);
+        dropRestartAutoCarryOn(rec.convoId, { ownTurn: true });
         // Locked since boot: nothing may start, so the chat gets the card it
         // would have had.
-        if (accountLock.isLocked()) { cardInstead(rec); return; }
-        if (findSessionByClaudeSessionId(rec.convoId)?.alive) return;
-        if (!remember()) { cardInstead(rec); return; }
-        const notice = plain('restartAutoResumeOperator') ?? `🔄 The bridge stopped unexpectedly while this chat was mid-turn (interrupted ${formatInterruptedAgo(rec.ageMs)}) and has started again — resuming it to carry on automatically.`;
-        void carryOnConvo(rec.convoId, null, null, RESTART_AUTO_CARRY_ON_TEXT, notice);
+        if (accountLock.isLocked()) { publishCard(rec); return; }
+        if (findSessionByClaudeSessionId(rec.convoId)?.alive) { showRestartAutoCarryOnNote(rec); return; }
+        if (!remember()) { publishCard(rec); return; }
+        const was = rec.kind === 'background' ? 'had background work running' : 'was mid-turn';
+        const notice = plain('restartAutoResumeOperator') ?? `🔄 The bridge stopped unexpectedly while this chat ${was} (interrupted ${formatInterruptedAgo(rec.ageMs)}) and has started again — resuming it to carry on automatically.`;
+        // A turn that carries the note names what a delivered note would.
+        const causes = rec.note ? mergeCauses([bridgeCause('restart_note'), rec.noteCauses]) : null;
+        void carryOnConvo(rec.convoId, null, null, restartAutoCarryOnText(rec, frameSafeBody), notice, { causes }).then((sent) => {
+          if (!sent && rec.kind === 'background') publishCard(rec);
+        });
       }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS + i * RESTART_AUTO_CARRY_ON_STAGGER_MS);
       if (typeof timer.unref === 'function') timer.unref();
       pendingRestartAutoCarryOn.set(rec.convoId, timer);
@@ -17848,7 +17877,7 @@ function publishRestartCarryOnCards() {
         clearTimeout(pendingRestartAutoCarryOn.get(rec.convoId));
         pendingRestartAutoCarryOn.delete(rec.convoId);
         waitingRestartAutoCarryOn.delete(rec.convoId);
-        cardInstead(rec);
+        publishCard(rec);
       }
     }
     // journalResumeConvo is not the only way back (a room message, /resume):
@@ -17885,16 +17914,7 @@ function publishRestartCarryOnCards() {
       try { console.warn(`[inflight] skipping carry-on card for convo=${rec.convoId} — id does not match the resume: picker value shape, so a tap would silently no-op`); } catch { /* logging must never throw */ }
       continue;
     }
-    const question = plain(rec.foreignPerson ? 'restartCardForeign' : rec.kind === 'background' ? 'restartCardBackground' : 'restartCardTurn',
-      { person: rec.foreignPerson && peerField(rec.foreignPerson, PEER_NAME_MAX), note: rec.note }) ?? (rec.foreignPerson
-      ? `⚠️ The bridge restarted during a turn ${peerField(rec.foreignPerson, PEER_NAME_MAX)} started in this chat — interrupted ${formatInterruptedAgo(rec.ageMs)}. Carry on runs as your own turn, with their request still in it.`
-      : rec.kind === 'background'
-        ? `⚠️ The bridge restarted while this chat had background work running — interrupted ${formatInterruptedAgo(rec.ageMs)}. The background work stopped where it was.${rec.note ? ` Your note for this chat: "${String(rec.note).replace(/\s+/g, ' ').trim().slice(0, 400)}"` : ''}`
-        : `⚠️ The bridge restarted while this chat was mid-turn — interrupted ${formatInterruptedAgo(rec.ageMs)}. The work stopped where it was.`);
-    const published = journalPublishCardForConvo(rec.convoId, {
-      question,
-      options: [{ id: `resume-${rec.convoId}`, label: (rec.foreignPerson ? undefined : plain('restartContinue')) ?? '▶️ Carry on', value: `resume:${rec.convoId}` }],
-    });
+    const published = publishCard(rec);
     // The marker for this convo was already cleared by takeStale above, so a
     // false here isn't just "log it wrong" — it means this interruption's
     // card is gone for good; there is no marker left to retry from on a
