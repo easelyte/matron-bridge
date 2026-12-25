@@ -10,14 +10,18 @@ const SYM = Symbol.for('undici.globalDispatcher.2');
 const LIB = pathToFileURL(path.resolve('lib/fetch-http1.js')).href;
 
 describe('keepFetchOnHttp1', () => {
-  it('replaces the dispatcher with one of the same class that has HTTP/2 off', () => {
-    class Proxying { constructor(opts) { this.opts = opts; } }
+  it('keeps the dispatcher in use and asks it not to use HTTP/2 on every request', () => {
+    const seen = [];
+    const inUse = {
+      dispatch: (opts, handler) => { seen.push([opts, handler]); return true; },
+      compose(interceptor) { return { dispatch: interceptor(this.dispatch) }; },
+    };
     const g = {};
     // As in Node: the symbol exists only once undici has been loaded.
-    g.Headers = class { constructor() { g[SYM] ??= new Proxying({ allowH2: true }); } };
+    g.Headers = class { constructor() { g[SYM] ??= inUse; } };
     expect(keepFetchOnHttp1(g)).toBe('set');
-    expect(g[SYM]).toBeInstanceOf(Proxying);
-    expect(g[SYM].opts).toEqual({ allowH2: false });
+    expect(g[SYM].dispatch({ path: '/x', allowH2: true }, 'h')).toBe(true);
+    expect(seen).toEqual([[{ path: '/x', allowH2: false }, 'h']]);
   });
 
   it('leaves a Node whose fetch has no HTTP/2 alone', () => {
@@ -51,5 +55,14 @@ describe('keepFetchOnHttp1', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // index.js cannot be imported in-process, so its call is pinned by source.
+  it('is called at startup before plugins load and the journal connects', () => {
+    const index = fs.readFileSync(path.resolve('index.js'), 'utf8');
+    const at = index.indexOf('\n  if (keepFetchOnHttp1() ===');
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(index.indexOf('await loadBridgePlugins('));
+    expect(at).toBeLessThan(index.indexOf('createJournalPublisher({'));
   });
 });

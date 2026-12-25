@@ -1708,6 +1708,14 @@ function publishBoxVitals() {
   return sent;
 }
 
+// Before the first request, a plugin's included: Node 26's HTTP/2 can hang the
+// bridge for good (lib/fetch-http1.js).
+try {
+  if (keepFetchOnHttp1() === 'set') console.log('[fetch] using HTTP/1.1 (HTTP/2 switched off)');
+} catch (e) {
+  try { console.warn(`[fetch] could not switch HTTP/2 off: ${e?.message ?? e}`); } catch { /* logging must never throw */ }
+}
+
 // Operator plugins (MATRON_BRIDGE_PLUGINS, off unless set; see docs/plugins.md).
 // Loaded before the journal connects, so no callback can run half-initialized. Never loaded from the default folder or a session folder.
 const bridgePlugins = await loadBridgePlugins({
@@ -17625,13 +17633,6 @@ async function main() {
   console.log(stallWatchdog
     ? `[stall-watchdog] kill the bridge after ${STALL_EXIT_MS}ms without JavaScript running: ON`
     : `[stall-watchdog] OFF (${STALL_EXIT_MS > 0 ? 'could not start' : 'MATRON_STALL_EXIT_MS=0'})`);
-  // Before the first request: Node 26's HTTP/2 can hang the bridge for good
-  // (lib/fetch-http1.js).
-  try {
-    if (keepFetchOnHttp1() === 'set') console.log('[fetch] using HTTP/1.1 (HTTP/2 switched off)');
-  } catch (e) {
-    try { console.warn(`[fetch] could not switch HTTP/2 off: ${e?.message ?? e}`); } catch { /* logging must never throw */ }
-  }
   // `kill -USR2 <pid>`: a private heap snapshot for finding what grows the
   // heap (lib/heap-snapshot.js). Windows has no SIGUSR2.
   if (process.platform !== 'win32') {
