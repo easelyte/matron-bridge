@@ -597,6 +597,20 @@ describe('answers that need more than one digit, or no Enter', () => {
     expect(h.writes).toEqual([DOWN, '\r', expect.stringContaining('use both'), '\r']);
   });
 
+  it('has the question drawn again when the text could not go in', () => {
+    const h = freeText('arrow-menu');
+    while (!h.writes.includes('\r')) vi.advanceTimersByTime(10);
+    for (let i = 0; i < 30 && !h.pty.resize.mock.calls.length; i++) h.draw('\r✻ Working…', 100);
+    vi.advanceTimersByTime(50);
+    expect(h.writes).toEqual([DOWN, '\r']);
+    expect(h.calls()).toEqual([0, 0, 1]);
+    expect(h.pty.resize.mock.calls).toEqual([[119, 40], [120, 40]]);
+    const again = vi.fn();
+    h.iv.on('prompt', again);
+    h.draw(`\x1b[2J\x1b[H${FREE_TEXT['arrow-menu'][0]}`);
+    expect(again).toHaveBeenCalledOnce();
+  });
+
   it('counts that wait from the Enter, however late the screen let it go', () => {
     const h = freeText('arrow-menu');
     for (let i = 0; i < 16; i++) h.draw('\x1b[?25l', 100);
@@ -643,6 +657,7 @@ describe('answers that need more than one digit, or no Enter', () => {
       expect(h.writes).toEqual([kind === 'numbered' ? '2' : DOWN, '\x1b']);
       expect(h.calls()).toEqual([0, 0, 1]);
       expect(h.session._pendingPromptAnswerDelivery).toBeNull();
+      expect(h.pty.resize).not.toHaveBeenCalled();
     }
   });
 });
