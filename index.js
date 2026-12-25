@@ -591,12 +591,21 @@ function saveRestartAutoCarryOnWaitingNow() {
 // Chats that came back before this boot had read the previous boot's waiting
 // list (a message can arrive first): the list must not bring them back.
 let restartAutoCarryOnBackEarly = new Set();
+// The restart note a waiting chat carried, when something else brought the
+// chat back: shown in it, never sent as a turn.
+function showRestartAutoCarryOnNote(rec) {
+  if (!rec?.note) return;
+  journalPublishNotice(rec.convoId, `📝 This chat was resumed another way, so the note it left before the restart was not sent to it: "${rec.note}"`);
+}
 // Take a chat out of the wait, in memory and on disk. Every way out goes
 // through here, so the file never names a chat that is no longer waiting.
-function dropRestartAutoCarryOn(convoId) {
+// `ownTurn`: its staggered turn has come and deals with the note itself.
+function dropRestartAutoCarryOn(convoId, { ownTurn = false } = {}) {
   if (restartAutoCarryOnBackEarly) restartAutoCarryOnBackEarly.add(convoId);
   pendingRestartAutoCarryOn.delete(convoId);
+  const rec = waitingRestartAutoCarryOn.get(convoId);
   if (waitingRestartAutoCarryOn.delete(convoId) || restartAutoCarryOnWaitingUnsaved) saveRestartAutoCarryOnWaitingNow();
+  if (!ownTurn) showRestartAutoCarryOnNote(rec);
 }
 // Every way a chat comes back registers its session (SessionMap.set), which
 // takes it out the moment anything else brings it back.
@@ -17731,7 +17740,11 @@ function publishRestartCarryOnCards() {
     const backEarly = restartAutoCarryOnBackEarly;
     restartAutoCarryOnBackEarly = null;
     const waiting = takeRestartAutoCarryOnWaiting(RESTART_AUTO_CARRY_ON_WAITING_FILE, { maxAgeMs: RESTART_CARRY_ON_MAX_AGE_MS })
-      .filter(rec => !backEarly.has(rec.convoId) && !findSessionByClaudeSessionId(rec.convoId)?.alive);
+      .filter(rec => {
+        const back = backEarly.has(rec.convoId) || findSessionByClaudeSessionId(rec.convoId)?.alive;
+        if (back) showRestartAutoCarryOnNote(rec);
+        return !back;
+      });
     stale = mergeRestartAutoCarryOnWaiting(stale, waiting);
   }
   // The stamp is taken (read and removed) whether or not anything is stale,
@@ -17763,18 +17776,7 @@ function publishRestartCarryOnCards() {
     // were not dealt with stay on disk for the next boot.
     halted: () => shuttingDown,
   });
-  // With background resumes on, a note held back for such a chat stays in the
-  // file until the resumed turn or the card has it.
-  const heldIds = new Set(!RESTART_AUTO_CARRY_ON_BACKGROUND ? [] : stale
-    .filter(rec => rec.note && !(stamp && rec.bootId === stamp.bootId))
-    .map(rec => rec.convoId));
-  const heldNotes = taken.filter(n => heldIds.has(n.convoId));
-  const dropHeldNote = (rec) => {
-    try { restartNotes.discard(heldNotes.filter(n => n.convoId === rec.convoId)); } catch (e) {
-      try { console.warn(`[restart-note] could not remove the held note for convo=${rec.convoId}: ${e?.message ?? e}`); } catch { /* logging must never throw */ }
-    }
-  };
-  restartNoteDelivery.start(noteResult.deliveries, taken.filter(n => !heldIds.has(n.convoId)));
+  restartNoteDelivery.start(noteResult.deliveries, taken);
   if (!stale.length) return;
   // The previous process's self-restart onto new code cut these turns off;
   // with the option on they carry on by themselves (lib/code-update-restart.js
@@ -17821,7 +17823,6 @@ function publishRestartCarryOnCards() {
       question,
       options: [{ id: `resume-${rec.convoId}`, label: (rec.foreignPerson ? undefined : plain('restartContinue')) ?? '▶️ Carry on', value: `resume:${rec.convoId}` }],
     });
-    if (published && rec.note) dropHeldNote(rec);
     return published;
   };
   if (unplanned.held === 'loop') {
@@ -17829,13 +17830,6 @@ function publishRestartCarryOnCards() {
   }
   if (unplanned.auto.length) {
     try { console.log(`[inflight] ${unplanned.auto.length} chat(s) cut off by an unplanned restart carry on by themselves, ${RESTART_AUTO_CARRY_ON_STAGGER_MS}ms apart, starting in ${CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS}ms`); } catch { /* logging must never throw */ }
-    // Something else brought the chat back first: its held note is shown in
-    // the chat rather than sent as a turn.
-    const showNote = (rec) => {
-      if (!rec.note) return;
-      journalPublishNotice(rec.convoId, `📝 The chat was resumed another way, so this note from before the restart was not sent to it: "${String(rec.note)}"`);
-      dropHeldNote(rec);
-    };
     // This boot counts towards the loop guard from its first real resume, not
     // before: a boot whose chats were all back already resumed nothing. A
     // guard that cannot remember is no guard, so a failed write means cards.
@@ -17853,21 +17847,20 @@ function publishRestartCarryOnCards() {
         // Superseded (journalResumeConvo cancels the wait when anything else
         // resumes the chat first): whoever did has said what to do, and a
         // chat the user then stopped must stay stopped.
-        if (pendingRestartAutoCarryOn.get(rec.convoId) !== timer) { showNote(rec); return; }
+        if (pendingRestartAutoCarryOn.get(rec.convoId) !== timer) return;
         // Going down again: leave it waiting on disk, where the next boot
         // finds it (and every chat whose turn had not come yet).
         if (shuttingDown) return;
-        dropRestartAutoCarryOn(rec.convoId);
+        dropRestartAutoCarryOn(rec.convoId, { ownTurn: true });
         // Locked since boot: nothing may start, so the chat gets the card it
         // would have had.
         if (accountLock.isLocked()) { publishCard(rec); return; }
-        if (findSessionByClaudeSessionId(rec.convoId)?.alive) { showNote(rec); return; }
+        if (findSessionByClaudeSessionId(rec.convoId)?.alive) { showRestartAutoCarryOnNote(rec); return; }
         if (!remember()) { publishCard(rec); return; }
         const was = rec.kind === 'background' ? 'had background work running' : 'was mid-turn';
         const notice = plain('restartAutoResumeOperator') ?? `🔄 The bridge stopped unexpectedly while this chat ${was} (interrupted ${formatInterruptedAgo(rec.ageMs)}) and has started again — resuming it to carry on automatically.`;
         void carryOnConvo(rec.convoId, null, null, restartAutoCarryOnText(rec, frameSafeBody), notice).then((sent) => {
-          if (sent) { if (rec.note) dropHeldNote(rec); return; }
-          if (rec.kind === 'background') publishCard(rec);
+          if (!sent && rec.kind === 'background') publishCard(rec);
         });
       }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS + i * RESTART_AUTO_CARRY_ON_STAGGER_MS);
       if (typeof timer.unref === 'function') timer.unref();

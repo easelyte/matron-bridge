@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,8 +8,11 @@ import {
   MAX_AGE_MS, LOOP_WINDOW_MS, LOOP_MAX_BOOTS, HISTORY_MAX, RESTART_AUTO_CARRY_ON_TEXT,
   RESTART_AUTO_CARRY_ON_BACKGROUND_TEXT, restartAutoCarryOnBackgroundEnabled, restartAutoCarryOnText,
 } from '../lib/restart-auto-carry-on.js';
+import * as carry from '../lib/restart-auto-carry-on.js';
 import { createInflightMarker } from '../lib/inflight-marker.js';
-import { takeNoteDeliveries } from '../lib/restart-notes.js';
+import { createRestartNotes, takeNoteDeliveries } from '../lib/restart-notes.js';
+import { createNoteDelivery } from '../lib/restart-note-delivery.js';
+import { selectAutoCarryOn, takeSelfRestartStamp } from '../lib/code-update-restart.js';
 
 // Chats cut off by a restart nobody planned carry on by themselves at the
 // next boot, unless the bridge keeps dying (then a person has to look).
@@ -182,18 +185,6 @@ describe('background-only chats: order and a second stop', () => {
     expect(planRestartAutoCarryOn(off, { now: T0, eligible })).toMatchObject({ auto: [], card: off });
   });
 
-  it('after a second stop the held note still rides with the background resume', () => {
-    const f = file();
-    saveWaiting(f, [waiting('bg', 30, { kind: 'background' })]);
-    const note = { convoId: 'bg', text: 'check the build log', writtenAt: T0 - 60_000 };
-    const { deliveries, stale } = takeNoteDeliveries({
-      store: { take: () => [note] }, stale: mergeWaiting([], takeWaiting(f, { now: T0 })), resumable: new Set(['bg']), now: () => T0,
-    });
-    // Not sent as a turn of its own, outside the stagger.
-    expect(deliveries).toEqual([]);
-    const [a] = planRestartAutoCarryOn(stale, { now: T0, eligible, background: true }).auto;
-    expect(restartAutoCarryOnText(a)).toBe(`${RESTART_AUTO_CARRY_ON_BACKGROUND_TEXT} You left yourself this note before the restart: check the build log`);
-  });
 });
 
 describe('history file', () => {
@@ -241,11 +232,11 @@ describe('boot wiring (index.js)', () => {
 
   it('checks, in order: superseded, shutting down, locked, already live, remembered; then resumes', () => {
     const order = [
-      'if (pendingRestartAutoCarryOn.get(rec.convoId) !== timer) { showNote(rec); return; }',
+      'if (pendingRestartAutoCarryOn.get(rec.convoId) !== timer) return;',
       'if (shuttingDown) return;',
-      'dropRestartAutoCarryOn(rec.convoId);',
+      'dropRestartAutoCarryOn(rec.convoId, { ownTurn: true });',
       'if (accountLock.isLocked()) { publishCard(rec); return; }',
-      'if (findSessionByClaudeSessionId(rec.convoId)?.alive) { showNote(rec); return; }',
+      'if (findSessionByClaudeSessionId(rec.convoId)?.alive) { showRestartAutoCarryOnNote(rec); return; }',
       'if (!remember()) { publishCard(rec); return; }',
       'carryOnConvo(rec.convoId, null, null, restartAutoCarryOnText(rec, frameSafeBody), notice)',
       'pendingRestartAutoCarryOn.set(rec.convoId, timer);',
@@ -268,28 +259,17 @@ describe('boot wiring (index.js)', () => {
 
   it('keeps the waiting chats on disk, and the next boot takes them in', () => {
     // Every way out of the wait goes through one function that also rewrites the file.
-    expect(index).toMatch(/function dropRestartAutoCarryOn\(convoId\) \{\s*if \(restartAutoCarryOnBackEarly\) restartAutoCarryOnBackEarly\.add\(convoId\);\s*pendingRestartAutoCarryOn\.delete\(convoId\);\s*if \(waitingRestartAutoCarryOn\.delete\(convoId\) \|\| restartAutoCarryOnWaitingUnsaved\) saveRestartAutoCarryOnWaitingNow\(\);\s*\}/);
+    expect(index).toMatch(/function dropRestartAutoCarryOn\(convoId, \{ ownTurn = false \} = \{\}\) \{\s*if \(restartAutoCarryOnBackEarly\) restartAutoCarryOnBackEarly\.add\(convoId\);\s*pendingRestartAutoCarryOn\.delete\(convoId\);[\s\S]{0,100}?if \(waitingRestartAutoCarryOn\.delete\(convoId\) \|\| restartAutoCarryOnWaitingUnsaved\) saveRestartAutoCarryOnWaitingNow\(\);/);
     // Written once the stagger is planned, before any timer can fire.
     expect(boot).toMatch(/waitingRestartAutoCarryOn\.set\(rec\.convoId, rec\);\s*\}\);[\s\S]{0,300}?if \(!saveRestartAutoCarryOnWaitingNow\(\)\) \{\s*for \(const rec of unplanned\.auto\) \{\s*clearTimeout\(pendingRestartAutoCarryOn\.get\(rec\.convoId\)\);[\s\S]{0,200}?publishCard\(rec\);/);
     // A failed write is tried again.
     expect(index).toMatch(/restartAutoCarryOnWaitingUnsaved = !saved;/);
     // Taken in right after the markers, before notes, the stamp and the plan.
     // Whatever the setting says, and never a chat that is back already.
-    expect(boot).toMatch(/const waiting = takeRestartAutoCarryOnWaiting\(RESTART_AUTO_CARRY_ON_WAITING_FILE, \{ maxAgeMs: RESTART_CARRY_ON_MAX_AGE_MS \}\)\s*\.filter\(rec => !backEarly\.has\(rec\.convoId\) && !findSessionByClaudeSessionId\(rec\.convoId\)\?\.alive\);/);
+    expect(boot).toMatch(/const waiting = takeRestartAutoCarryOnWaiting\(RESTART_AUTO_CARRY_ON_WAITING_FILE, \{ maxAgeMs: RESTART_CARRY_ON_MAX_AGE_MS \}\)\s*\.filter\(rec => \{\s*const back = backEarly\.has\(rec\.convoId\) \|\| findSessionByClaudeSessionId\(rec\.convoId\)\?\.alive;/);
     const take = boot.indexOf('stale = mergeRestartAutoCarryOnWaiting(stale, waiting);');
     expect(take).toBeGreaterThan(boot.indexOf('inflightMarker.takeStale('));
     expect(take).toBeLessThan(boot.indexOf('takeSelfRestartStamp('));
-  });
-
-  it('keeps a held note on disk until the turn, the card or the chat has it', () => {
-    expect(boot).toMatch(/const heldIds = new Set\(!RESTART_AUTO_CARRY_ON_BACKGROUND \? \[\] : stale\s*\.filter\(rec => rec\.note && !\(stamp && rec\.bootId === stamp\.bootId\)\)/);
-    expect(boot).toMatch(/restartNoteDelivery\.start\(noteResult\.deliveries, taken\.filter\(n => !heldIds\.has\(n\.convoId\)\)\);/);
-    expect(boot).toMatch(/if \(published && rec\.note\) dropHeldNote\(rec\);/);
-    expect(boot).toMatch(/journalPublishNotice\(rec\.convoId, `📝[^`]*\$\{String\(rec\.note\)\}"`\);\s*dropHeldNote\(rec\);/);
-    expect(boot).toMatch(/if \(sent\) \{ if \(rec\.note\) dropHeldNote\(rec\); return; \}\s*if \(rec\.kind === 'background'\) publishCard\(rec\);/);
-    expect(boot).toMatch(/const published = publishCard\(rec\);/);
-    // The notice and log say what was cut off.
-    expect(boot).toMatch(/const was = rec\.kind === 'background' \? 'had background work running' : 'was mid-turn';/);
   });
 
   it('a chat that resumes by itself gets no card', () => {
@@ -360,5 +340,187 @@ describe('the waiting list', () => {
     const held = planRestartAutoCarryOn(mergeWaiting([], takeWaiting(file, { now: T0 })), { now: T0, history: [T0 - 120_000, T0 - 60_000] });
     expect(held.held).toBe('loop');
     expect(held.card.map(r => r.convoId)).toEqual(['a']);
+  });
+});
+
+// The boot code itself, run from index.js over real state files. Each boot()
+// is a new bridge process on the same disk.
+describe('restart notes across boots', () => {
+  const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  const source = (name) => {
+    const start = index.indexOf(`function ${name}(`);
+    return start < 0 ? '' : index.slice(start, index.indexOf('\n}\n', start) + 3);
+  };
+  const functions = [
+    'saveRestartAutoCarryOnWaitingNow', 'showRestartAutoCarryOnNote', 'dropRestartAutoCarryOn',
+    'supersedeRestartAutoCarryOn', 'publishRestartCarryOnCards',
+  ].map(source).join('\n');
+  const NOTE = 'check the build log';
+
+  let dir;
+  let markers;
+  let turns;
+  let notices;
+  let cards;
+  let boots;
+  let notes;
+  beforeEach(() => {
+    vi.useFakeTimers({ now: T0 });
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'boot-notes-'));
+    [markers, turns, notices, cards, boots] = [{}, [], [], [], 0];
+    notes = createRestartNotes({ file: path.join(dir, 'notes.json') });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const marker = (bootId) => createInflightMarker({ load: () => markers, save: (r) => { markers = { ...r }; }, now: Date.now, bootId });
+  // A chat idle with background work and a note, when its bridge dies.
+  const dieWithBackgroundWork = () => {
+    const before = marker('boot-0');
+    before.noteTurnStart('a', 'room');
+    before.noteTurnEnd('a', { hasWork: true });
+    notes.put('a', NOTE);
+  };
+  const waitingFile = () => path.join(dir, 'waiting.json');
+  const historyFile = () => path.join(dir, 'history.json');
+
+  function boot({ background = true, cardsPublish = true, sends = true } = {}) {
+    const live = new Set();
+    const deps = {
+      JOURNAL_ENABLED: true,
+      console: { log() {}, warn() {} },
+      inflightMarker: marker(`boot-${++boots}`),
+      RESTART_CARRY_ON_MAX_AGE_MS: MAX_AGE_MS,
+      takeRestartAutoCarryOnWaiting: carry.takeWaiting,
+      saveRestartAutoCarryOnWaiting: carry.saveWaiting,
+      mergeRestartAutoCarryOnWaiting: carry.mergeWaiting,
+      RESTART_AUTO_CARRY_ON_WAITING_FILE: waitingFile(),
+      RESTART_AUTO_CARRY_ON_FILE: historyFile(),
+      loadRestartAutoCarryOnHistory: loadHistory,
+      saveRestartAutoCarryOnHistory: saveHistory,
+      planRestartAutoCarryOn,
+      restartAutoCarryOnText,
+      RESTART_AUTO_CARRY_ON: true,
+      RESTART_AUTO_CARRY_ON_BACKGROUND: background,
+      RESTART_AUTO_CARRY_ON_STAGGER_MS: carry.STAGGER_MS,
+      takeSelfRestartStamp,
+      SELF_RESTART_STAMP_FILE: path.join(dir, 'stamp.json'),
+      selectAutoCarryOn,
+      CODE_UPDATE_AUTO_CARRY_ON: true,
+      CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS: 15_000,
+      CODE_UPDATE_AUTO_CARRY_ON_TEXT: 'updated',
+      restartNotes: notes,
+      takeNoteDeliveries,
+      createNoteDelivery,
+      deliverRestartNote: async (note) => { turns.push(note.text); return true; },
+      publishNoteRecoveryCard: () => true,
+      loadPersistedSessions: () => ({ room: { journalConvoId: 'a' } }),
+      isResumeConvoId: () => true,
+      findSessionByClaudeSessionId: (id) => (live.has(id) ? { alive: true } : null),
+      accountLock: { isLocked: () => false },
+      carryOnConvo: async (_id, _session, _reply, text) => { if (sends) turns.push(text); return sends; },
+      journalPublishNotice: (_id, body) => { notices.push(body); },
+      journalPublishCardForConvo: (_id, card) => { if (cardsPublish) cards.push(card.question); return cardsPublish; },
+      plain: () => null,
+      frameSafeBody: (text) => text,
+      peerField: (text) => text,
+      PEER_NAME_MAX: 40,
+      formatInterruptedAgo: () => 'just now',
+    };
+    const bridge = new Function(...Object.keys(deps), `
+      let shuttingDown = false;
+      let restartAutoCarryOnBackEarly = new Set();
+      let restartAutoCarryOnWaitingUnsaved = false;
+      const pendingRestartAutoCarryOn = new Map();
+      const waitingRestartAutoCarryOn = new Map();
+      ${functions}
+      return { start: publishRestartCarryOnCards, registered: supersedeRestartAutoCarryOn };
+    `)(...Object.values(deps));
+    return {
+      start: () => bridge.start(),
+      // Something else brings the chat back (SessionMap.set), and it is then stopped.
+      resumeByHandAndStop: () => { live.add('a'); bridge.registered({ journalConvoId: 'a' }); live.delete('a'); },
+      run: () => vi.advanceTimersByTimeAsync(5 * 60_000),
+      die: () => vi.clearAllTimers(),
+    };
+  }
+  const shown = () => notices.filter(n => n.includes(NOTE));
+
+  it('a note stays with its chat through a second stop, and goes out once', async () => {
+    dieWithBackgroundWork();
+    const first = boot();
+    first.start();
+    expect(notes.peek()).toEqual([]);
+    expect(JSON.parse(fs.readFileSync(waitingFile(), 'utf8'))[0]).toMatchObject({ convoId: 'a', note: NOTE });
+    expect(fs.statSync(waitingFile()).mode & 0o777).toBe(0o600);
+    first.die();
+    const second = boot();
+    second.start();
+    await second.run();
+    expect(turns).toEqual([`${RESTART_AUTO_CARRY_ON_BACKGROUND_TEXT} You left yourself this note before the restart: ${NOTE}`]);
+    expect(shown()).toEqual([]);
+  });
+
+  it('after a second stop with background resumes off, the note is on the card', async () => {
+    dieWithBackgroundWork();
+    const first = boot();
+    first.start();
+    first.die();
+    const second = boot({ background: false });
+    second.start();
+    await second.run();
+    expect(turns).toEqual([]);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toContain(NOTE);
+  });
+
+  it('a send that fails puts the note on the card', async () => {
+    dieWithBackgroundWork();
+    const bridge = boot({ sends: false });
+    bridge.start();
+    await bridge.run();
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toContain(NOTE);
+  });
+
+  it('with the loop guard tripped and the card refused, a further boot sends no turn', async () => {
+    dieWithBackgroundWork();
+    saveHistory(historyFile(), [T0 - 120_000, T0 - 60_000]);
+    const first = boot({ cardsPublish: false });
+    first.start();
+    await first.run();
+    first.die();
+    const second = boot();
+    second.start();
+    await second.run();
+    expect(turns).toEqual([]);
+  });
+
+  it('a chat resumed by hand and stopped shows its note once, and a further boot sends neither', async () => {
+    dieWithBackgroundWork();
+    const first = boot();
+    first.start();
+    first.resumeByHandAndStop();
+    first.die();
+    const second = boot();
+    second.start();
+    await second.run();
+    expect(turns).toEqual([]);
+    expect(shown()).toHaveLength(1);
+  });
+
+  it('a chat back before the next boot reads the list gets the note as a notice only', async () => {
+    dieWithBackgroundWork();
+    const first = boot();
+    first.start();
+    first.die();
+    const second = boot();
+    second.resumeByHandAndStop();
+    second.start();
+    await second.run();
+    expect(turns).toEqual([]);
+    expect(shown()).toHaveLength(1);
   });
 });
