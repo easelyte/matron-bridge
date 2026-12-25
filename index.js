@@ -5318,6 +5318,13 @@ function maybeResolveInteractivePrompt(session, userText) {
     session.sendCallback?.(INCOMPLETE_PROMPT_NOTICE);
     return 'refused';
   }
+  // A hidden permission dialog owns the screen: keep this prompt for later and
+  // consume the reply, so it is neither typed nor sent on as a message.
+  if (permissionDialogHidden(session)) {
+    if (/^!(esc|escape|stop)$/i.test((userText || '').trim())) return false;
+    session.sendCallback?.(PROMPT_ANSWER_BLOCKED_NOTICE);
+    return 'blocked';
+  }
   const trimmed = (userText || '').trim().toLowerCase();
   const mirrorAnswer = (text) => recordUserAnswer(session, text);
 
@@ -10829,7 +10836,8 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
       session.pendingUnclassifiedPrompt = false;
       joinHeldTurn(session, causes);
     }
-    return;
+    // /wake reads false as "not delivered".
+    return interactiveAnswer === 'blocked' ? false : undefined;
   }
 
   if (session.pendingUnclassifiedPrompt && session.iv && session.iv.alive && !trimmed.startsWith('!')) {
@@ -11817,6 +11825,11 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId }) {
   // user's reply row is what the answer's turn carries on with
   // (lib/turn-cause.js), cited like a typed message.
   const causes = seq != null && replyConvoId ? [userMessageCause(replyConvoId, seq)] : null;
+  // Same refusal as a typed reply (maybeResolveInteractivePrompt).
+  if (session.iv && session.pendingInteractivePrompt && permissionDialogHidden(session)) {
+    journalPublishNotice(journalConvoIdFor(session), PROMPT_ANSWER_BLOCKED_NOTICE);
+    return;
+  }
   let label;
   try {
     label = journalRoutePromptReply(session, answer, { causes });
@@ -14661,12 +14674,13 @@ function permissionDialogHidden(session) {
   return permissionDialogMayBeOnScreen({
     gated: session?.permissionGated,
     held: session?._permHeldPrompt != null,
-    pending: session?.roomId ? permissionRegistry.pendingFor(session.roomId) : 0,
+    pending: session?.roomId ? permissionRegistry.waitingFor(session.roomId) : 0,
     lastHookAt: session?._permHookSeenAt,
     now: Date.now(),
   });
 }
 const PERMISSION_CARD_WAITING_NOTICE = 'Claude is waiting on a permission card in this chat. Answer the card first: nothing is typed into its screen until then.';
+const PROMPT_ANSWER_BLOCKED_NOTICE = `${PERMISSION_CARD_WAITING_NOTICE} Send your answer again after that.`;
 
 // An interactive session's PermissionRequest hook has just called the bridge
 // (its POST, or a poll while its card is open): Claude's own copy of the
