@@ -205,7 +205,7 @@ import { parseTimerCommand, formatDuration as formatTimerDuration, createTimerSt
 import { formatRepeat } from './lib/daily-repeat.js';
 import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand, SLEEP_NOT_CONFIGURED } from './lib/sleep-command.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
-import { promptCardQuestion, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
+import { promptCardQuestion, takesSeveralAnswers, SEVERAL_ANSWERS_NOTE, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
 import { sendDelayedPromptAnswer, writePromptAnswer } from './lib/prompt-answer-delivery.js';
 import { SubagentWatcher, routeWorkflowStreamEvent } from './lib/subagent-watcher.js';
@@ -5312,6 +5312,7 @@ async function handleInteractivePrompt(session, prompt) {
     prompt.kind === 'yes-no' ? ' or "y" / "n"' : '',
     ftLabel ? `, or send any other text to ${JSON.stringify(ftLabel)}` : '',
     '.',
+    takesSeveralAnswers(prompt) ? ` ${SEVERAL_ANSWERS_NOTE}` : '',
   ].join('');
   const plain = [
     'Claude is asking:',
@@ -14743,6 +14744,7 @@ const PROMPT_OFF_SCREEN_NOTICE = "Claude's screen has moved on from that questio
 // The prompt is kept while the screen is still changing, and given up once the
 // screen has settled on something else, so later messages are not held up.
 function refusePromptOffScreen(session) {
+  session.iv.logRefusedAnswer('answer refused');
   if (!session.iv.detector.settled) return PROMPT_SCREEN_CHANGING_NOTICE;
   session.pendingInteractivePrompt = null;
   // Shows the question again if Claude still has it on screen.
