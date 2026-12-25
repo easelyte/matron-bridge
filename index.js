@@ -69,6 +69,7 @@ import { pinSessionRoots } from './lib/session-roots.js';
 import v8 from 'node:v8';
 import { createHeapGuard, parsePct as parseHeapPct, DEFAULT_SOFT_PCT as HEAP_SOFT_DEFAULT_PCT, DEFAULT_HARD_PCT as HEAP_HARD_DEFAULT_PCT, DEFAULT_SAMPLE_MS as HEAP_SAMPLE_MS } from './lib/heap-guard.js';
 import { startStallWatchdog, parseStallMs } from './lib/stall-watchdog.js';
+import { keepFetchOnHttp1 } from './lib/fetch-http1.js';
 import { writePrivateHeapSnapshot } from './lib/heap-snapshot.js';
 import { utf8ChunkDecoder } from './lib/utf8-chunks.js';
 import { createShortLinkWriter, shortenViewerUrl, shortLinksEnabled, shortLinksFile } from './lib/short-links.js';
@@ -17624,6 +17625,13 @@ async function main() {
   console.log(stallWatchdog
     ? `[stall-watchdog] kill the bridge after ${STALL_EXIT_MS}ms without JavaScript running: ON`
     : `[stall-watchdog] OFF (${STALL_EXIT_MS > 0 ? 'could not start' : 'MATRON_STALL_EXIT_MS=0'})`);
+  // Before the first request: Node 26's HTTP/2 can hang the bridge for good
+  // (lib/fetch-http1.js).
+  try {
+    if (keepFetchOnHttp1() === 'set') console.log('[fetch] using HTTP/1.1 (HTTP/2 switched off)');
+  } catch (e) {
+    try { console.warn(`[fetch] could not switch HTTP/2 off: ${e?.message ?? e}`); } catch { /* logging must never throw */ }
+  }
   // `kill -USR2 <pid>`: a private heap snapshot for finding what grows the
   // heap (lib/heap-snapshot.js). Windows has no SIGUSR2.
   if (process.platform !== 'win32') {
