@@ -668,6 +668,29 @@ describe('text and Enter while a permission dialog has just been drawn', () => {
     expect(t.writes).toEqual(['\x1b']);
   });
 
+  it('recognises the dialog wherever its output is cut, inside an escape code too', () => {
+    // With the codes Claude also sends that draw nothing: a character set, and
+    // a window title ended either way.
+    const raw = DIALOG.replace('1. Yes', '1.\x1b[1C\x1b]0;a title\x07Y\x1b(Be\x1b]0;another\x1b\\s');
+    const seen = (parts) => {
+      const t = session();
+      for (const part of parts) t.draw(part, 1);
+      return t.iv.dialogJustDrawn();
+    };
+    expect(seen([raw])).toBe(true);
+    const missed = [];
+    for (let i = 1; i < raw.length; i++) if (!seen([raw.slice(0, i), raw.slice(i)])) missed.push(i);
+    expect(missed).toEqual([]);
+    expect(seen([...raw])).toBe(true);
+  });
+
+  it('still sees a dialog after an escape code that is never finished', () => {
+    const t = session();
+    t.draw(`\x1b]0;${'x'.repeat(10000)}`, 1);
+    t.draw('Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n', 1);
+    expect(t.iv.dialogJustDrawn()).toBe(true);
+  });
+
   it('holds back the Enter of text already typed, and says so', () => {
     const t = session();
     expect(t.iv.sendText('/compact')).toBe(true);
