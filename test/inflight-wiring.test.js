@@ -284,6 +284,68 @@ describe('background work markers in the bridge', () => {
     expect(backgroundScanner.schedule.mock.calls.map(c => [c[0].id, c[1]])).toEqual([['alice', 5000], ['bob', 5000]]);
   });
 
+  // A slow process read can outlast a whole later turn. What it saw says
+  // nothing about the job that turn left running.
+  function pendingReads() {
+    let now = 1_000;
+    let file = {};
+    const reads = [];
+    const marker = createInflightMarker({ load: () => file, save: (d) => { file = JSON.parse(JSON.stringify(d)); }, now: () => now, bootId: 'b1' });
+    const job = live([{ pid: 11, ppid: 10, args: 'sleep 3600' }]);
+    const deps = {
+      ...hasWorkFns(), inflightMarker: marker, shuttingDown: false, journalConvoIdFor: (s) => s.id,
+      readProcessTableAsync: () => new Promise((resolve) => { reads.push(resolve); }),
+      // The journal's own background scan, which these tests do not look at.
+      backgroundScanner: { schedule: vi.fn(), begin: vi.fn(), apply: vi.fn() }, BACKGROUND_SETTLE_MS: 5000, JOURNAL_ENABLED: false,
+    };
+    const turn = (id) => { now += 1_000; marker.noteTurnStart(id, 'room'); marker.noteTurnEnd(id, { hasWork: true }); };
+    // A turn the agent starts by itself (a background task reported back)
+    // writes no turn start: only its end reaches the marker.
+    const selfStartedTurn = (id) => { now += 1_000; marker.noteTurnEnd(id, { hasWork: true }); };
+    return { deps, reads, job, turn, selfStartedTurn, file: () => file };
+  }
+
+  it.each(['turn', 'selfStartedTurn'])('a turn end\'s slow check does not drop the marker of a later turn: %s', async (laterTurn) => {
+    const h = pendingReads();
+    const { dropBackgroundMarkerWhenNoWork: drop } = load(['dropBackgroundMarkerWhenNoWork'], h.deps);
+    const alice = { id: 'alice', pid: 10 };
+    h.turn('alice');
+    drop(alice);
+    h[laterTurn]('alice');
+    drop(alice);
+    expect(h.reads).toHaveLength(2);
+    h.reads[1](h.job);
+    await flush();
+    h.reads[0](live([]));
+    await flush();
+    expect(h.file().alice?.kind).toBe('background');
+  });
+
+  it.each([
+    ['turn', 'its session had no work', [{ alive: true, id: 'alice', pid: 10 }]],
+    ['turn', 'it had no live session', []],
+    ['selfStartedTurn', 'its session had no work', [{ alive: true, id: 'alice', pid: 10 }]],
+  ])('a slow sweep does not drop the marker of a later turn: %s, %s', async (laterTurn, _name, sessions) => {
+    let tick;
+    const h = pendingReads();
+    const { startBackgroundMarkerMaintenance } = load(['startBackgroundMarkerMaintenance'], {
+      ...h.deps, setInterval: (fn) => { tick = fn; return { unref() {} }; }, SESSION_IDLE_CHECK_MS: 1000,
+      sessions: new Map(sessions.map((s, i) => [`r${i}`, s])), handoffIdleSince: () => Date.now(), Date,
+    });
+    startBackgroundMarkerMaintenance();
+    h.turn('alice');
+    const sweep = tick();
+    h[laterTurn]('alice');
+    h.reads[0](live([]));
+    await sweep;
+    expect(h.file().alice?.kind).toBe('background');
+    // The next sweep judges the later marker on what it sees then.
+    const next = tick();
+    h.reads[1](live([]));
+    await next;
+    expect(h.file().alice).toBeUndefined();
+  });
+
   it('a turn end does not read the process table synchronously', () => {
     const body = src.slice(src.indexOf('function dropBackgroundMarkerWhenNoWork'), src.indexOf('function startBackgroundMarkerMaintenance'));
     expect(body).toMatch(/readProcessTableAsync\(\)/);
@@ -309,7 +371,7 @@ describe('background work markers in the bridge', () => {
       sessions: new Map(sessions.map((s, i) => [`r${i}`, s])), SESSION_IDLE_CHECK_MS: 1000, readProcessTableAsync,
       journalConvoIdFor: (s) => s.id, handoffIdleSince: () => 0, shuttingDown, Date: { now: () => 1_000 },
       sessionHasBackgroundWork: (s) => hasWork(s),
-      inflightMarker: { backgroundIds: () => ids, turnMarkers: () => turns, refreshBackground, clearBackground, clearTurn },
+      inflightMarker: { backgroundMarkers: () => ids.map(convoId => ({ convoId, endedAt: 100 })), turnMarkers: () => turns, refreshBackground, clearBackground, clearTurn },
     });
     startBackgroundMarkerMaintenance();
     return { tick: async () => { await tick(); }, refreshBackground, clearBackground, clearTurn, backgroundScanner, readProcessTableAsync };
@@ -469,7 +531,7 @@ describe('background work markers in the bridge', () => {
     });
     await h.tick();
     expect(h.refreshBackground.mock.calls).toEqual([['busy-one']]);
-    expect(h.clearBackground.mock.calls).toEqual([['gone']]);
+    expect(h.clearBackground.mock.calls).toEqual([['gone', 100]]);
     expect(h.readProcessTableAsync).toHaveBeenCalledTimes(1);
   });
 

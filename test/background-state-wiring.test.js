@@ -74,7 +74,7 @@ describe('background work reaches the journal', () => {
     const body = fnBody('startBackgroundMarkerMaintenance');
     expect(body).toContain('leases.push([session, backgroundScanner.begin(session)]);');
     expect(body).toMatch(/JOURNAL_ENABLED && backgroundScanEligible\(session\)/);
-    expect(body).toContain('if (!ids.length && !leases.length) return;');
+    expect(body).toContain('if (!background.length && !leases.length) return;');
     expect(body.indexOf('leases.push(')).toBeLessThan(body.indexOf('await readProcessTableAsync()'));
     expect(body).toContain('for (const [session, ticket] of leases) backgroundScanner.apply(session, ticket, table);');
   });

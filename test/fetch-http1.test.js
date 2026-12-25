@@ -32,7 +32,11 @@ describe('keepFetchOnHttp1', () => {
 
   // The real fetch against a real server that offers both. Runs wherever fetch
   // would pick HTTP/2 (Node 26 and later).
-  it.skipIf(parseInt(process.versions.undici, 10) < 8)('makes the real fetch use HTTP/1.1', () => {
+  // The bridge switches before its first request; a preload may have made one.
+  it.skipIf(parseInt(process.versions.undici, 10) < 8).each([
+    ['before any request, as at startup', false, { result: 'set', after: '1.1' }],
+    ['after a request that used HTTP/2', true, { before: '2.0', result: 'set', after: '1.1' }],
+  ])('makes the real fetch use HTTP/1.1 when switched %s', (_when, fetchFirst, expected) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fetch-http1-'));
     try {
       const [key, cert] = [path.join(dir, 'k.pem'), path.join(dir, 'c.pem')];
@@ -45,13 +49,13 @@ describe('keepFetchOnHttp1', () => {
         const srv = http2.createSecureServer({ allowHTTP1: true, key: fs.readFileSync(${JSON.stringify(key)}), cert: fs.readFileSync(${JSON.stringify(cert)}) }, (q, s) => s.end(q.httpVersion));
         await new Promise((r) => srv.listen(0, '127.0.0.1', r));
         const get = async () => (await fetch('https://127.0.0.1:' + srv.address().port)).text();
-        const before = await get();
+        const before = ${fetchFirst} ? await get() : undefined;
         const result = keepFetchOnHttp1();
         console.log(JSON.stringify({ before, result, after: await get() }));
         process.exit(0);
       `);
       const out = execFileSync(process.execPath, ['--no-warnings', script], { env: { ...process.env, NODE_TLS_REJECT_UNAUTHORIZED: '0' }, encoding: 'utf8', timeout: 20_000 });
-      expect(JSON.parse(out)).toEqual({ before: '2.0', result: 'set', after: '1.1' });
+      expect(JSON.parse(out)).toEqual(expected);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
