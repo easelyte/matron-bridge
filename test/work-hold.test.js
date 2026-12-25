@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   WORK_HOLD_MAX_MS, WORK_HOLD_LEASE_MS, liveWorkChildren, workHold, keepAwakeUntil, parseProcessTable,
-  mcpServerSignatures, isMcpServerProcess, isConsoleHostProcess, isCodexToolHostProcess, createTransferHold,
+  mcpServerSignatures, isMcpServerProcess, isRenamedMcpServerProcess, isConsoleHostProcess, isCodexToolHostProcess, createTransferHold,
 } from '../lib/work-hold.js';
 
 // A session with work in flight is not idle (a colleague's
@@ -69,6 +69,40 @@ describe('isMcpServerProcess', () => {
   });
 });
 
+// A server may rename itself once it is running (chrome-devtools-mcp sets
+// process.title), and the process table then shows the new name with no
+// arguments in place of the configured script path. Where the bridge unwraps
+// the framebuffer launcher (macOS, Windows) that server is a direct child of
+// claude, so nothing above it matches either, and it held every restart.
+describe('isRenamedMcpServerProcess', () => {
+  // The browser server as index.js resolves it where there is no wrapper.
+  const UNWRAPPED = mcpServerSignatures({
+    'ask-user': { command: 'node', args: ['/Users/d/matron-bridge/ask-user.js'] },
+    'chrome-devtools': { command: 'node', args: ['/Users/d/matron-bridge/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js', '--no-usage-statistics', '--viewport=1920x1080'] },
+  });
+
+  it('recognises a bare process title that is a configured server script\'s name without its extension', () => {
+    expect(isRenamedMcpServerProcess('chrome-devtools-mcp', UNWRAPPED)).toBe(true);
+    expect(isRenamedMcpServerProcess('  chrome-devtools-mcp  ', UNWRAPPED)).toBe(true);
+    expect(isRenamedMcpServerProcess('ask-user', UNWRAPPED)).toBe(true);
+    // A script given with no directory still lends its name.
+    expect(isRenamedMcpServerProcess('server', mcpServerSignatures([{ command: 'node', args: ['server.js'] }]))).toBe(true);
+    // Windows config: backslash path.
+    expect(isRenamedMcpServerProcess('chrome-devtools-mcp', mcpServerSignatures([{ command: 'node.exe', args: ['C:\\bridge\\bin\\chrome-devtools-mcp.js'] }]))).toBe(true);
+  });
+
+  it('leaves anything with arguments, another name, or no script to take a name from as work', () => {
+    expect(isRenamedMcpServerProcess('chrome-devtools-mcp --version', UNWRAPPED)).toBe(false);
+    expect(isRenamedMcpServerProcess('chrome-devtools', UNWRAPPED)).toBe(false);
+    expect(isRenamedMcpServerProcess('rake', UNWRAPPED)).toBe(false);
+    expect(isRenamedMcpServerProcess('', UNWRAPPED)).toBe(false);
+    expect(isRenamedMcpServerProcess('chrome-devtools-mcp', [])).toBe(false);
+    // A directory or package argument is not a script: its name proves nothing.
+    expect(isRenamedMcpServerProcess('project', mcpServerSignatures([{ command: 'npx', args: ['some-mcp', '/home/d/project'] }]))).toBe(false);
+    expect(isRenamedMcpServerProcess('some-mcp', mcpServerSignatures([{ command: 'npx', args: ['some-mcp'] }]))).toBe(false);
+  });
+});
+
 describe('liveWorkChildren', () => {
   const table = [
     { pid: 1, ppid: 0, args: '/sbin/init' },
@@ -108,6 +142,30 @@ describe('liveWorkChildren', () => {
       { pid: 314, ppid: 313, args: '/usr/bin/chromium --headless --remote-debugging-port=9222' },
     ];
     expect(liveWorkChildren(200, browserTest, SIGNATURES).map((p) => p.pid).sort((a, b) => a - b)).toEqual([310, 311, 312, 313, 314]);
+  });
+
+  it('never counts a server that renamed itself, where claude runs it with no wrapper, nor the browser under it', () => {
+    const unwrapped = mcpServerSignatures({
+      'ask-user': { command: 'node', args: ['/Users/d/matron-bridge/ask-user.js'] },
+      'chrome-devtools': { command: 'node', args: ['/Users/d/matron-bridge/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js', '--no-usage-statistics'] },
+    });
+    const mac = [
+      { pid: 200, ppid: 100, args: 'claude --print --verbose' },
+      { pid: 201, ppid: 200, args: 'node /Users/d/matron-bridge/ask-user.js' },
+      { pid: 203, ppid: 200, args: 'chrome-devtools-mcp' },
+      { pid: 206, ppid: 203, args: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --remote-debugging-pipe' },
+    ];
+    expect(liveWorkChildren(200, mac, unwrapped)).toEqual([]);
+  });
+
+  it('counts a process of the same bare name that a tool call started: only claude\'s own children can be its servers', () => {
+    const unwrapped = mcpServerSignatures([{ command: 'node', args: ['/Users/d/matron-bridge/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js'] }]);
+    const job = [
+      { pid: 200, ppid: 100, args: 'claude --print --verbose' },
+      { pid: 300, ppid: 200, args: '/bin/zsh -c npx chrome-devtools-mcp' },
+      { pid: 301, ppid: 300, args: 'chrome-devtools-mcp' },
+    ];
+    expect(liveWorkChildren(200, job, unwrapped).map((p) => p.pid)).toEqual([300, 301]);
   });
 
   it('with no signatures every descendant is work: an unknown config never hides a job', () => {
