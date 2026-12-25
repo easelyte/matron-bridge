@@ -161,6 +161,7 @@ describe('registry waitingFor', () => {
     expect(reg.waitingFor('room-1')).toBe(2);
     reg.answer(a, 'deny', 'room-1');
     expect(reg.waitingFor('room-1')).toBe(2);
+    expect(reg.pendingFor('room-1')).toBe(1);
     reg.read(a);
     expect(reg.waitingFor('room-1')).toBe(1);
     expect(reg.waitingFor('room-3')).toBe(0);
@@ -176,6 +177,18 @@ describe('registry waitingFor', () => {
     expect(guarded()).toBe(true);
     expect(reg.read('card').behavior).toBe('deny');
     expect(guarded()).toBe(false);
+  });
+
+  it('lifts by itself when the hook dies without collecting the answer', () => {
+    const reg = createPermissionRegistry({ setTimeout: () => 0, clearTimeout: () => {}, mintId: () => 'card' });
+    reg.create({ roomId: 'room-1', toolName: 'Bash' });
+    reg.answer('card', 'deny', 'room-1');
+    const guarded = (sinceLastPoll) => permissionDialogMayBeOnScreen({
+      gated: true, held: false, pending: reg.waitingFor('room-1'), lastHookAt: 10_000, now: 10_000 + sinceLastPoll,
+    });
+    expect(guarded(PERMISSION_HOOK_GRACE_MS - 1)).toBe(true);
+    expect(reg.waitingFor('room-1')).toBe(1);
+    expect(guarded(PERMISSION_HOOK_GRACE_MS)).toBe(false);
   });
 });
 
@@ -238,9 +251,9 @@ describe('index.js wiring', () => {
     expect(iv).toContain('iv.inputGuard = () => permissionDialogHidden(session);');
     expect(index).toMatch(/function permissionDialogHidden\(session\) \{\s*return permissionDialogMayBeOnScreen\(\{\s*gated: session\?\.permissionGated,\s*held: session\?\._permHeldPrompt != null,\s*pending: session\?\.roomId \? permissionRegistry\.waitingFor\(session\.roomId\) : 0,/);
     // The rescue Enter and a typed message say why instead of failing quietly.
-    expect(index).toMatch(/if \(rescue === 'enter'\) \{\s*if \(permissionDialogHidden\(session\)\) \{\s*ctx\.sendReply\(PERMISSION_CARD_WAITING_NOTICE\);/);
+    expect(index).toMatch(/if \(rescue === 'enter'\) \{\s*if \(permissionDialogHidden\(session\)\) \{\s*ctx\.sendReply\(permissionDialogNotice\(session\)\);/);
     // A typed message is refused before it starts or joins a turn.
     const send = index.slice(index.indexOf('function sendToSession('), index.indexOf('const beganTurn = beginOrJoinTurn(session, causes);'));
-    expect(send).toMatch(/if \(session\.iv && permissionDialogHidden\(session\)\) \{\s*return reportSessionSendFailure\(session, `\$\{PERMISSION_CARD_WAITING_NOTICE\} Send your message again after that\.`\);/);
+    expect(send).toMatch(/if \(session\.iv && permissionDialogHidden\(session\)\) \{\s*return reportSessionSendFailure\(session, permissionDialogNotice\(session, 'Send your message again after that\.'\)\);/);
   });
 });

@@ -14,7 +14,7 @@ function sourceOf(name) {
   if (start === -1) throw new Error(`function ${name} not found in index.js`);
   return source.slice(start, source.indexOf('\n}\n', start) + 2);
 }
-const notices = source.match(/^const (PERMISSION_CARD_WAITING|PROMPT_ANSWER_BLOCKED)_NOTICE = .*$/gm).join('\n');
+const notices = source.match(/^const PERMISSION_(CARD_WAITING|ANSWER_PENDING)_NOTICE = .*$/gm).join('\n');
 
 const numbered = {
   id: 'older', kind: 'numbered', question: 'Which one?', questionComplete: true,
@@ -41,13 +41,14 @@ function makeTerminal() {
 
 function setup(prompt) {
   const { iv, writes } = makeTerminal();
-  const dialog = { hidden: true };
+  const dialog = { hidden: true, unanswered: 1 };
   iv.inputGuard = () => dialog.hidden;
   const session = { alive: true, roomId: 'room', iv, pendingInteractivePrompt: prompt, sendCallback: vi.fn() };
   const explicit = {
     console: { log() {}, warn() {} },
     promptButtons, promptResponseForButton, resolveInteractivePromptChoice, parseOptionReply, INCOMPLETE_PROMPT_NOTICE,
     permissionDialogHidden: () => dialog.hidden,
+    permissionRegistry: { pendingFor: () => dialog.unanswered },
     dispatchJournalBridgeCommand: async () => false,
     dispatchPlanBuild: async () => false,
     dispatchJournalRescueKeystroke: async () => false,
@@ -59,7 +60,7 @@ function setup(prompt) {
     journalPublisher: { flushCursor: vi.fn() },
     journalInputConsumer: { queueRelease: { classifyBySeq: () => ({ state: 'unknown' }) } },
   };
-  const lifted = ['journalRouteTextToSession', 'maybeResolveInteractivePrompt', 'journalRoutePromptReply', 'journalOnPromptReply']
+  const lifted = ['permissionDialogNotice', 'journalRouteTextToSession', 'maybeResolveInteractivePrompt', 'journalRoutePromptReply', 'journalOnPromptReply']
     .map(sourceOf).join('\n');
   const context = { ...explicit };
   for (const [, name] of lifted.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
@@ -103,6 +104,37 @@ describe('an older prompt answered while a hidden permission dialog is up', () =
     expect(h.session.pendingInteractivePrompt).toBe(yesNo);
     expect(h.context.sendTextToSession).not.toHaveBeenCalled();
     expect(h.told()).toEqual([expect.stringContaining('Answer the card first')]);
+  });
+
+  it('asks for a moment, not for the card, once the card is answered but not collected', async () => {
+    const h = setup(numbered);
+    h.dialog.unanswered = 0;
+    await h.context.journalRouteTextToSession(h.session, '2');
+    h.context.journalOnPromptReply(h.session, { choice: promptButtons(numbered).buttons[1].value }, { seq: 1, convoId: 'convo' });
+    vi.runAllTimers();
+    expect(h.writes).toEqual([]);
+    expect(h.session.pendingInteractivePrompt).toBe(numbered);
+    expect(h.told()).toHaveLength(2);
+    for (const text of h.told()) {
+      expect(text).toContain('Try again in a few seconds');
+      expect(text).not.toContain('Answer the card');
+    }
+  });
+
+  // What an ordinary message meets: with Claude marked busy it waits in the
+  // queue as usual, so the guard costs it nothing.
+  it('queues an ordinary message while Claude is busy instead of refusing it', async () => {
+    const h = setup(null);
+    h.session.busy = true;
+    Object.assign(h.context, {
+      journalSessionCommandCtx: () => ({ sendReply: h.session.sendCallback }),
+      tagCauses: (entry) => entry, markJournalOrigin: (entry) => entry,
+      formatQueueSummary() {}, flushQueue() {}, clearQueueNotifications() {}, emitRelease() {}, QUEUE_EDIT_HOLD_MS: 0, AGENT_CODEX: 'codex',
+    });
+    await h.context.journalRouteTextToSession(h.session, 'and then run the tests');
+    expect(h.context.sendTextToSession).not.toHaveBeenCalled();
+    expect(h.told()).toEqual([]);
+    expect(h.session.queuedMessages).toEqual([[{ type: 'text', text: 'and then run the tests' }]]);
   });
 
   it('still lets !esc through to the rescue keystrokes', () => {
