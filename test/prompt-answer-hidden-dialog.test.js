@@ -551,6 +551,30 @@ describe('answers that need more than one digit, or no Enter', () => {
     expect(onError).toHaveBeenCalledOnce();
   });
 
+  it('types no free text into a question answered after it', () => {
+    const { iv, writes, draw, claude, pty } = makeTerminal('Which one?\r\n❯ 1. First\r\n  2. Type something else\r\n');
+    claude.reacts = false;
+    const session = { iv };
+    const send = (text) => {
+      const calls = { onDelivered: vi.fn(), onError: vi.fn() };
+      expect(sendDelayedPromptAnswer(session, { response: { kind: 'numbered', key: '2' }, text, ...calls })).toBe(true);
+      return calls;
+    };
+    const first = send('use both');
+    draw('\x1b[2J\x1b[HWhich color?\r\n❯ 1. Red\r\n  2. Type a color\r\n', 600);
+    expect(iv.detector.shown.question).toBe('Which color?');
+    const second = send('green');
+    vi.advanceTimersByTime(300);
+    expect(first.onError).toHaveBeenCalledOnce();
+    // The second question is being answered: it is not to be shown again.
+    expect(pty.resize).not.toHaveBeenCalled();
+    draw('\r\x1b[2C❯\x1b[8GType a color', 5000);
+    expect(writes).toEqual(['2', '2', expect.stringContaining('green'), '\r']);
+    expect([first.onDelivered.mock.calls.length, first.onError.mock.calls.length]).toEqual([0, 1]);
+    expect([second.onDelivered.mock.calls.length, second.onError.mock.calls.length]).toEqual([1, 0]);
+    expect(session._pendingPromptAnswerDelivery).toBeNull();
+  });
+
   it('types free text as soon as the cursor is on the option, however late that is', () => {
     const { iv, writes, draw, claude } = makeTerminal('Which one?\r\n❯ 1. First\r\n  2. Type something else\r\n');
     claude.reacts = false;
