@@ -15,6 +15,7 @@ import {
   CONTROL_KINDS, JOURNAL_DEVICE_ID, JOURNAL_ONLY_ACTIONS, TURN_STARTING_OPS,
 } from '../lib/session-control.js';
 import { stallFromAssistantEvent, stallResetsAt } from '../lib/stall-detector.js';
+import { resetTime } from '../lib/user-time.js';
 import { carryOnCause } from '../lib/turn-cause.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
@@ -78,7 +79,7 @@ function setup() {
     outsideWorkRefused: () => false, sessionOccupiedForRoomDelivery: () => false, flushRoomInbox() {},
     canSwitchAgent: () => ({ ok: true }), controlNoticeKind: () => null, boxLabelForControl: () => 'box',
     shouldCompactBefore: () => false, contextWindowForSession: () => null, journalSessionCommandCtx: () => ({ sendReply() {} }),
-    persistControlState() {}, journalStatus() {}, postControlNotice() {}, peerField: (t) => t, debug() {},
+    resetTime, zoneFor: () => null, persistControlState() {}, journalStatus() {}, postControlNotice() {}, peerField: (t) => t, debug() {},
   });
   vm.runInContext(code, context);
   const tick = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };

@@ -132,7 +132,7 @@ describe('asynchronous Codex question cards', () => {
     await settle();
     expect(h.publish).toHaveBeenLastCalledWith({ question: '(2/2) Any details?', options: [], mode: 'pick_one' });
     expect(h.queue.answer({ text: 'Show all models' })).toBe('Show all models');
-    expect(h.submitAsync).toHaveBeenCalledWith('Which feature?\nModels\n\nAny details?\nShow all models', null);
+    expect(h.submitAsync).toHaveBeenCalledWith('Which feature?\nModels\n\nAny details?\nShow all models', null, null);
     expect(h.respond).not.toHaveBeenCalled();
     h.queue.addAsync('message-1', [{ title: 'Duplicate?' }]);
     expect(h.queue.active).toBeNull();
@@ -146,12 +146,19 @@ describe('asynchronous Codex question cards', () => {
     expect(h.queue.answer({ choice: h.queue.active.options[1].value, causes: [first] })).toBe('Models');
     expect(h.submitAsync).not.toHaveBeenCalled();
     expect(h.queue.answer({ text: 'All of them', causes: [second] })).toBe('All of them');
-    expect(h.submitAsync).toHaveBeenCalledWith('Which feature?\nModels\n\nAny details?\nAll of them', [first, second]);
+    expect(h.submitAsync).toHaveBeenCalledWith('Which feature?\nModels\n\nAny details?\nAll of them', [first, second], null);
   });
+  it('carries timing separately for typed answers sent as new turns', () => {
+    const h = setup();
+    h.queue.addAsync('message-1', [{ title: 'Name?' }]);
+    expect(h.queue.answer({ text: 'alice', note: 'private time' })).toBe('alice');
+    expect(h.submitAsync).toHaveBeenCalledWith('Name?\nalice', null, 'private time');
+  });
+
   it('sends no causes when the replies named none', async () => {
     const h = setup(); h.queue.addAsync('message-1', [{ title: 'Name?' }]);
     expect(h.queue.answer({ text: 'Matron' })).toBe('Matron');
-    expect(h.submitAsync).toHaveBeenCalledWith('Name?\nMatron', null);
+    expect(h.submitAsync).toHaveBeenCalledWith('Name?\nMatron', null, null);
   });
   it('keeps async answers separate from approval decisions and resumes their cards', async () => {
     const h = setup(); h.queue.addAsync('message-1', [{ title: 'Continue?', options: ['Allow once'] }]); await settle();
@@ -165,7 +172,7 @@ describe('asynchronous Codex question cards', () => {
     expect(h.publish).toHaveBeenLastCalledWith(expect.objectContaining({ question: 'Continue?' }));
     h.queue.clear({ preserveAsync: true });
     expect(h.choose(0)).toBe('Allow once');
-    expect(h.submitAsync).toHaveBeenCalledWith('Continue?\nAllow once', null);
+    expect(h.submitAsync).toHaveBeenCalledWith('Continue?\nAllow once', null, null);
     expect(h.respond).toHaveBeenCalledTimes(1);
   });
   it('retains an answer for retry when the delivery path refuses it', () => {

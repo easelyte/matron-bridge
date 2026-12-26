@@ -5,10 +5,11 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { contextFullToNative } from '../lib/context-command.js';
 import * as steer from '../lib/claude-steer.js';
 import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { sendPrintInterrupt, applyInterruptAck } from '../lib/print-interrupt.js';
-import { markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, planQueueFlush } from '../lib/queue-flush.js';
+import { tagSentNote, sentNoteOf, agentBlocks, markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, planQueueFlush } from '../lib/queue-flush.js';
 import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginOrJoinTurn } from '../lib/turn-cause.js';
 import { hasQueuedCompact, isCompactCommand, isCompactEntry, compactBatchSize } from '../lib/compact-priority.js';
 import { handleBusyQueueMagicWord, notifyQueuedMessage as realNotifyQueuedMessage } from '../lib/busy-queue.js';
@@ -62,9 +63,9 @@ function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steer
     randomUUID: (() => { let n = 0; return () => `steer-uuid-${++n}`; })(),
     sessions: new Map(),
     journalMediaRouter: { hasInflightMedia: () => false },
-    markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, hasQueuedCompact, isCompactCommand, isCompactEntry, planQueueFlush, queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginOrJoinTurn,
+    markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, hasQueuedCompact, isCompactCommand, isCompactEntry, planQueueFlush, queueCauses, tagCauses, tagSentNote, sentNoteOf, agentBlocks, mergeIntoTurn, mergeCauses, beginOrJoinTurn,
     pendingMediaMirror: () => [],
-    contextFullToNative: () => null,
+    contextFullToNative,
     AGENT_CLAUDE: 'claude',
     restartLatch: undefined,
     inflightMarker: { touch: vi.fn(), noteTurnStart: vi.fn(), noteTurnEnd: vi.fn() },
@@ -131,6 +132,37 @@ const lifecycle = (state, uuid = 'steer-uuid-1') => ({ type: 'command_lifecycle'
 const result = (text = 'done') => ({ type: 'result', result: text, usage: { input_tokens: 1, output_tokens: 1 } });
 
 afterEach(() => vi.useRealTimers());
+
+describe('private timing at the transport', () => {
+  it('sends a queued /context-full as /context', () => {
+    const h = setup({ session: { busy: false } });
+    const entry = tagSentNote([{ type: 'text', text: '/context-full' }], 'private time');
+    h.context.dispatchMergedFlush(h.session, [entry]);
+    expect(JSON.parse(h.stdinWrite.mock.calls[0][0]).message.content).toEqual([{ type: 'text', text: '/context' }]);
+    expect(h.session._contextFullOnce).toBe(true);
+  });
+
+  it('sends the note once to print mode while the steer history and queue stay clean', async () => {
+    const h = setup();
+    await h.context.journalRouteTextToSession(h.session, 'hello', { causes: userCause, note: 'private time' });
+    const turn = JSON.parse(h.stdinWrite.mock.calls[0][0]);
+    expect(turn.message.content.map(b => b.text)).toEqual(['hello\nprivate time']);
+    expect(JSON.stringify(h.frames)).not.toContain('private time');
+    const [pending] = h.session._steered.values();
+    expect(pending.historyText).toBe('hello');
+    expect(pending.blocks).toEqual([{ type: 'text', text: 'hello' }]);
+  });
+
+  it('keeps private timing out of foreign input and gives interactive mode its own line', () => {
+    const h = setup({ session: { busy: false, iv: { sendText: vi.fn() } } });
+    const blocks = tagSentNote([{ type: 'text', text: 'hello' }], 'private time');
+    h.context.sendToSession(h.session, blocks, { skipJournalMirror: true });
+    expect(h.session.iv.sendText).toHaveBeenCalledWith('hello\n\nprivate time');
+    h.session.foreignTurn = { person: 'bob' };
+    h.context.sendToSession(h.session, blocks, { skipJournalMirror: true, foreign: true });
+    expect(h.session.iv.sendText).toHaveBeenLastCalledWith('hello');
+  });
+});
 
 describe('steer refusal logging', () => {
   const userEntry = (text = 'secret words') => Object.assign(markJournalOrigin([{ type: 'text', text }]), { cause: userCause });
@@ -447,7 +479,7 @@ describe('shared running-turn writer', () => {
     h.context.journalHandleInboundEvent({ type: 'prompt', sender: 'agent:bridge', convo_id: 'convo', seq: 42,
       payload: { prompt_id: 'steer-uuid-1' } });
     expect(h.frames).toEqual([]);
-    expect(h.context.sendTextToSession).toHaveBeenCalledWith(h.session, 'A', { skipJournalMirror: true, causes: null });
+    expect(h.context.sendTextToSession).toHaveBeenCalledWith(h.session, 'A', { skipJournalMirror: true, causes: null, note: null });
   });
 
   it('keeps the running turn and reports an immediate steering write failure', () => {

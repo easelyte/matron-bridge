@@ -1,3 +1,4 @@
+import { sentNote } from '../lib/user-time.js';
 import { describe, expect, it, vi } from 'vitest';
 import { handleCodexControl, isCodexAuthError, listCodexThreads, mergeCodexThreads, offerCodexBuild } from '../lib/codex-controls.js';
 import { codexMcpConfig } from '../lib/codex-mcp.js';
@@ -131,6 +132,13 @@ describe('Codex native controls', () => {
     await h.run('/compact'); expect(h.opts.send).toHaveBeenCalledWith('/compact');
     await h.run('/compact custom instructions'); expect(h.opts.send).toHaveBeenCalledTimes(1);
   });
+  it('drops the private time from a native thread preview before truncation', async () => {
+    const note = sentNote({ ts: 1000, sentTz: 'Europe/Paris' });
+    const text = 'a'.repeat(180);
+    const query = fn => fn(async () => ({ data: [{ preview: text + '\n\n' + note }] }));
+    expect((await listCodexThreads(null, { query }))[0].summary).toBe(text);
+  });
+
   it('paginates native root-thread discovery and retains bridge conversation identity', async () => {
     const request = vi.fn().mockResolvedValueOnce({ data: [{ id: 'native', cwd: '/workspace', updatedAt: 10, preview: 'test' }], nextCursor: 'next' }).mockResolvedValueOnce({ data: [{ id: 'saved', updatedAt: 20 }], nextCursor: null });
     const threads = await listCodexThreads('/workspace', { query: fn => fn(request) });

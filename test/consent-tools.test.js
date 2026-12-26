@@ -9,15 +9,22 @@ const chatAsk = { kind: 'chat', id: 'room-1/12', created_at: NOW - 3 * 3_600_000
 const TR_ID = `tr_${'a'.repeat(32)}`;
 const transferAsk = { kind: 'transfer', id: TR_ID, created_at: NOW - 10 * 60_000, from_device_id: 7, from_name: 'box-a', from_convo_id: 'c-a', from_convo_title: 'Migration', room_id: 'room-1', room_title: 'A ↔ B', to_names: ['box-b'], name: 'staging.sql.gz', size: 1610612736, sha256: 'ab'.repeat(32), scan_verdict: 'not_scanned', scan_findings: [], reason: 'the staging dump\nfor the migration test', item_num: 650 };
 
-function fixture({ coordinator = true, pending = { status: 200, data: { pending: [spawnAsk, chatAsk] } }, answer = { status: 200, data: { ok: true } } } = {}) {
+function fixture({ zoneFor, coordinator = true, pending = { status: 200, data: { pending: [spawnAsk, chatAsk] } }, answer = { status: 200, data: { ok: true } } } = {}) {
   const session = { roomId: '!r:s', coordinator, journalConvoId: 'c-coord' };
   const sessions = new Map([['!r:s', session]]);
   const client = { pending: vi.fn(async () => pending), answer: vi.fn(async () => answer) };
-  const h = createConsentHandlers({ sessions, journalConvoIdFor: (s) => s?.journalConvoId ?? null, client, now: () => NOW });
+  const h = createConsentHandlers({ sessions, zoneFor, journalConvoIdFor: (s) => s?.journalConvoId ?? null, client, now: () => NOW });
   return { h, client, session };
 }
 
 describe('consent handlers', () => {
+  it('shows the lock start in the calling conversation’s zone', async () => {
+    const pending = { status: 403, data: { error: 'forbidden', detail: 'account_locked', since: Date.UTC(2026, 11, 5, 23, 9) } };
+    const { h, session } = fixture({ pending, zoneFor: s => s.lastUserZone });
+    session.lastUserZone = 'Europe/Paris';
+    expect((await h.list({ roomId: '!r:s' })).body.error).toContain('(since Dec 6, 2026, 12:09 AM Paris)');
+  });
+
   it('refuse a non-Coordinator session before any journal call, and the usual session guards', async () => {
     const { h, client } = fixture({ coordinator: false });
     const r = await h.list({ roomId: '!r:s' });

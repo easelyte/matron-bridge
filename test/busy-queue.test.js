@@ -1781,7 +1781,7 @@ describe('index.js journal busy caller — queued-tile notification wiring (sour
     const src = readFileSync(new URL('../index.js', import.meta.url), 'utf-8');
     const start = src.indexOf('const entry = tagCauses(markJournalOrigin([{ type: \'text\', text: trimmed }]), causes);');
     expect(start).toBeGreaterThan(-1);
-    const window = src.slice(start, start + 1200);
+    const window = src.slice(start, src.indexOf('await notifyQueuedMessage(session, preview, {', start) + 200);
     expect(window).toMatch(/notifyQueuedMessage\(session, preview, \{/);
     expect(window).toMatch(/sendReply: ctx\.sendReply/);
   });

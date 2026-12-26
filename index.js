@@ -127,6 +127,7 @@ import { createMemoryLookup } from './lib/memory-lookup.js';
 import { formatProposalOutcome } from './lib/memory-format.js';
 import { createUserDefaultsLookup, defaultDeclinedText, defaultOfferFor, defaultSavedText, effectiveDefaultEffort, effectiveDefaultModel } from './lib/user-defaults.js';
 import { createBoxDefaultsStore, createBoxDefaultsSetter, resolveDefaultAgent, boxModelFor, boxEffortFor, codexEnvDefaults } from './lib/box-defaults.js';
+import { formatTimerFireAt, renderHomeZone, resetTime, resumedZone, sentNote, sessionDate, userZone } from './lib/user-time.js';
 import { createUserSettings } from './lib/user-settings.js';
 import { createJournalIdentity } from './lib/journal-identity.js';
 import { trackerUrlBase, renderTrackerLinks } from './lib/tracker-links.js';
@@ -201,7 +202,7 @@ import { createEffortDefaultGuard } from './lib/claude-effort-default.js';
 // formatDuration aliased: index.js has its own uptime formatDuration (no
 // day unit); timer feedback uses the lib's day-aware one so "/timer 7d"
 // reads "7d", not "168h".
-import { parseTimerCommand, formatDuration as formatTimerDuration, createTimerStore, timerCancelButton, timerSendNowButton, timerPromptId, keepAwakeMarker } from './lib/timer-command.js';
+import { parseTimerCommand, timerListLine, formatDuration as formatTimerDuration, createTimerStore, timerCancelButton, timerSendNowButton, timerPromptId, keepAwakeMarker } from './lib/timer-command.js';
 import { formatRepeat } from './lib/daily-repeat.js';
 import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand, SLEEP_NOT_CONFIGURED } from './lib/sleep-command.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
@@ -313,7 +314,7 @@ import { INTEGRATION_FEATURE, markerIntegrationSource } from './lib/integration-
 import { createItemAttachmentSaver } from './lib/item-attachments.js';
 import { createSecretRequests, isOwnSecretFileName, requestSecretForSession } from './lib/secret-requests.js';
 import { buildSecretLinks } from './lib/secret-links.js';
-import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, markBridgeOrigin, isBridgeOrigin, planQueueFlush, queuedCleanupOf } from './lib/queue-flush.js';
+import { agentBlocks, sentNoteOf, tagSentNote, attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, markBridgeOrigin, isBridgeOrigin, planQueueFlush, queuedCleanupOf } from './lib/queue-flush.js';
 import { queueFlushNotice } from './lib/queue-flush-notice.js';
 import {
   canSteerClaude, canSteerCodex, buildSteerLine, noteSteerWritten, applySteerLifecycle, decideSteerHold, noteSteerTurnOpened,
@@ -1348,12 +1349,15 @@ const userSettings = createUserSettings({
   baseUrl: journalHttpBase,
   token: _journalToken,
 });
+const zoneFor = session => userZone(session, userSettings.timeZone());
+
 // The "MATRON.md: …" line (lib/matron-md.js) for the messages that say what
 // a session started with; empty when the spawn found no MATRON.md.
 const matronMdNote = (session) => {
   const line = matronMdStatusLine(session?.matronMd);
   return line ? `\n${line}` : '';
 };
+
 const noticesBlockNow = ({ coordinator, coordinatorOnly = false }) => trackerLinksNow(renderNoticesBlock(NOTICES_BLOCKS, { enabled: userSettings.notices(), coordinator: coordinator === true, coordinatorOnly }));
 
 // Tracker links in what agents write (lib/tracker-links.js): the journal's
@@ -1470,6 +1474,7 @@ console.log(approvalGate.enabled ? `approval gate: on, ${approvalGate.keyCount()
 // unlock window; lockdown after repeated forged approvals applies either way.
 const BOX_LOCK_FILE = path.join(os.homedir(), '.matron-bridge-box-lock.json');
 const boxLock = approvalGate.enabled ? createBoxLock({
+  homeZone: userSettings.timeZone,
   gate: approvalGate,
   locked: APPROVAL_CONFIG.locked,
   maxMinutes: APPROVAL_CONFIG.unlockMaxMinutes,
@@ -1520,7 +1525,7 @@ const approvalKeyNotice = createApprovalKeyNotice({
 
 const trackerUrlBaseNow = () => trackerUrlBase({ httpBase: journalHttpBase, userName: journalIdentity.name() });
 function trackerLinksNow(text) {
-  return renderTrackerLinks(text, trackerUrlBaseNow());
+  return renderHomeZone(renderTrackerLinks(text, trackerUrlBaseNow()), userSettings.timeZone());
 }
 
 // With no summary model this box silently loses written titles, its roster
@@ -2084,6 +2089,7 @@ function persistSession(roomId, sessionId, workdir, originRoomId, extra) {
   // when a stalled session is idle): carried here, restored on resume, and
   // cleared by the next real assistant record.
   if (live) derived._stall = live._stall || null;
+  if (live) derived.lastUserZone = live.lastUserZone ?? null;
   // Parked Coordinator controls and the automatic carry-on survive a restart
   // the same way (spec 2026-09-29 coordinator session control, Decisions).
   if (live) derived._deferredControls = live._deferredControls || null;
@@ -3753,6 +3759,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     // --session-id on an already-persisted id (#136 / PR #151).
     _sessionConfirmed: identity.resumed,
     journalConvoId: printJournalConvoId,
+    lastUserZone: resumedZone(persistedMode, printJournalConvoId),
     _agentSessions: mergeAgentStates({}, options.agentSessions || persistedMode?.agentSessions),
     _agentHistoryCursor: 0,
     busy: false,
@@ -4160,6 +4167,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     // journal protocol and existing persistence/routing code.
     claudeSessionId: resumeSessionId || null,
     journalConvoId: codexJournalConvoId,
+    lastUserZone: resumedZone(persisted, codexJournalConvoId),
     _agentSessions: mergeAgentStates({}, options.agentSessions || persisted?.agentSessions),
     _agentHistoryCursor: 0,
     busy: false,
@@ -4862,6 +4870,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     restartCount: 0,
     claudeSessionId: sessionId,
     journalConvoId: ivJournalConvoId,
+    lastUserZone: resumedZone(persistedForRoom, ivJournalConvoId),
     _agentSessions: mergeAgentStates({}, options.agentSessions || persistedForRoom?.agentSessions),
     _agentHistoryCursor: 0,
     busy: false,
@@ -5880,7 +5889,7 @@ function sendAllQuestions(session) {
 // journal already has the user's own row for it and nothing is mirrored back.
 // causes: what the answer is (the user's message, lib/turn-cause.js), for
 // the turn it starts or joins — the same as for any other send.
-function submitAnswer(session, answerText, { causes = null } = {}) {
+function submitAnswer(session, answerText, { causes = null, note = null } = {}) {
   session.waitingForAnswer = null;
   session.pendingQuestions = null;
   session.currentQuestionIndex = 0;
@@ -5891,7 +5900,7 @@ function submitAnswer(session, answerText, { causes = null } = {}) {
   // AskUserQuestion is auto-rejected (print sessions disallow the tool), so
   // the answer goes in as a regular user message. waitingForAnswer is only
   // ever 'text-reply' or null.
-  sendTextToSession(session, answerText, { skipJournalMirror: true, causes });
+  sendTextToSession(session, answerText, { skipJournalMirror: true, causes, note });
 }
 
 function resolveQuestionAnswer(session, text) {
@@ -7508,6 +7517,13 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
     journalPublishUserItem(session, 'publishText', { body: journalText, from: 'user' });
   }
 
+  // The provider alone gets the send times. History, mirrors and the retry
+  // entries all keep the user's original words.
+  const originalBlocks = contentBlocks;
+  if (!foreign && !session.foreignTurn) {
+    contentBlocks = queuedEntries ? planQueueFlush(queuedEntries, agentBlocks).blocks : agentBlocks(contentBlocks);
+  }
+
   // /context-full is a bridge-only command — claude itself knows only
   // /context. Rewrite it here, the single choke point every input funnels
   // through (journal-routed text, queue flushes), and arm the one-shot flag
@@ -7601,7 +7617,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   debug('Sending to stdin:', jsonMsg.length > 1000
     ? jsonMsg.slice(0, 500) + `... [${jsonMsg.length} chars total]`
     : jsonMsg.trim());
-  if (steering) noteSteerWritten(session, uuid, { blocks: contentBlocks, historyText, causes, queuedEntries });
+  if (steering) noteSteerWritten(session, uuid, { blocks: originalBlocks, historyText, causes, queuedEntries });
   try {
     session.proc.stdin.write(jsonMsg, steering ? (error) => {
       if (error) requeueFailedSteer(session, uuid, error);
@@ -7623,7 +7639,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
 }
 
 function sendTextToSession(session, text, opts) {
-  return sendToSession(session, [{ type: 'text', text }], opts);
+  return sendToSession(session, tagSentNote([{ type: 'text', text }], opts?.note), opts);
 }
 
 // The CLI started a steered message: record it in chat history now, so the
@@ -7675,6 +7691,7 @@ function requeueSteeredMessages(session, entries) {
     const queue = session.queuedMessages;
     const notifs = session.queueNotifications;
     const queued = tagCauses(markJournalOrigin([...entry.blocks]), entry.causes);
+    tagSentNote(queued, sentNoteOf(entry.blocks));
     if (entry.blocks.queuedMedia) Object.defineProperty(queued, 'queuedMedia', { value: true });
     attachQueuedCleanup(queued, entry.cleanup);
     if (bridgeOrigin) markBridgeOrigin(queued);
@@ -7884,9 +7901,10 @@ function releaseStaleSteerHold(session, why = 'steered message never started a t
 // `causes` are the user's replies that answered it (lib/codex-prompts.js
 // collects one per question): the message carries them like any queued
 // entry, so the turn it starts or joins is credited to the user's answer.
-function submitCodexAsyncAnswer(session, text, causes = null) {
+function submitCodexAsyncAnswer(session, text, causes = null, note = null) {
   if (!session.alive || session._autoStopped) return false;
   const entry = tagCauses(markJournalOrigin([{ type: 'text', text }]), causes);
+  tagSentNote(entry, note);
   // Use the normal acknowledged steering / turn-start path so answers are
   // retained on a delivery race and enter history only when dispatched.
   // Never retry a previously uncertain send merely because an answer arrived.
@@ -8493,7 +8511,8 @@ function flushQueue(session, queued, releaseSnapshot = null) {
       };
       published.then(release, release);
     };
-    void session.codex.steer(blocks).then(sent => {
+    const input = session.foreignTurn ? blocks : planQueueFlush(queued, agentBlocks).blocks;
+    void session.codex.steer(input).then(sent => {
       session._codexSteerPending = false;
       if (!session.alive || sessions.get(session.roomId) !== session) {
         // The replacement session may still hold these entries (restart with
@@ -9771,6 +9790,7 @@ async function handleCommand(roomId, text, sendReply) {
       });
       session.originRoomId = roomId;
       session.firstMessageCaptured = true; // don't re-rename on first message
+      session.lastUserZone = resumedZone(resumePersisted, session.journalConvoId);
       session.chatHistory = resumeHistory;
       session.pinnedSummaryText = resumePersisted?.pinnedSummaryText || '';
       session.pinnedSummaryEventId = resumePersisted?.pinnedSummaryEventId || null;
@@ -9998,7 +10018,7 @@ async function handleCommand(roomId, text, sendReply) {
       const activeId = currentSession?.claudeSessionId;
 
       const plainList = items.map((s, i) => {
-        const date = new Date(s.modified).toISOString().replace('T', ' ').slice(0, 16);
+        const date = sessionDate(s.modified, zoneFor(currentSession));
         const shortId = s.sessionId.slice(0, 8);
         const active = s.sessionId === activeId ? ' ⚡' : '';
         const desc = s.summary ? ` — ${s.summary}` : '';
@@ -10471,14 +10491,14 @@ async function handleCommand(roomId, text, sendReply) {
             ? await refreshCodexMetadata(active, { force: true })
             : await codexAccountReader.read(DEFAULT_WORKDIR, { force: true });
           const fallback = metadata.limitsError || 'No Codex subscription limits were returned for this account. API-key accounts may not have subscription limits.';
-          const { plain } = formatLimits({ ok: metadata.limits.length > 0, lines: metadata.limits }, fallback);
+          const { plain } = formatLimits({ ok: metadata.limits.length > 0, lines: metadata.limits }, fallback, zoneFor(active));
           await sendReply(plain);
           break;
         }
         const cwd = active?.workdir || DEFAULT_WORKDIR;
         const raw = await fetchUsageLimitsText(cwd);
         const parsed = parseUsageLimits(raw);
-        const { plain } = formatLimits(parsed, raw);
+        const { plain } = formatLimits(parsed, raw, zoneFor(active));
         await sendReply(plain);
       } catch (e) {
         await sendReply(`Couldn't fetch usage limits: ${e.message}`);
@@ -10509,7 +10529,7 @@ async function handleCommand(roomId, text, sendReply) {
       }
       // Slice (don't rejoin parts): the scheduled message must keep the
       // user's original spacing.
-      const parsed = parseTimerCommand(text.slice(parts[0].length));
+      const parsed = parseTimerCommand(text.slice(parts[0].length), Date.now(), zoneFor(session));
       if (parsed.kind === 'error') {
         await sendReply(parsed.message);
         break;
@@ -10518,7 +10538,7 @@ async function handleCommand(roomId, text, sendReply) {
         const record = timerStore.add({ convoId, roomId, text: parsed.message, delayMs: parsed.delayMs });
         // See formatTimerFireAt for why the timezone name and (sometimes)
         // the date ride along.
-        const at = formatTimerFireAt(record);
+        const at = formatTimerFireAt(record, zoneFor(session));
         const summary =
           `⏰ Timer #${record.id} set — will send "${parsed.message}" in ${formatTimerDuration(parsed.delayMs)} (at ${at}). ` +
           `It survives session restarts and idle reaping.`;
@@ -10561,9 +10581,8 @@ async function handleCommand(roomId, text, sendReply) {
       }
       // A daily reminder the agent set (reminder_create repeat: "daily") shows
       // up here too; say it repeats, and that "in" is its next fire.
-      const lines = active.map(t => t.repeat
-        ? `#${t.id} — ${formatRepeat(t.repeat)}, next in ${formatTimerDuration(t.fireAt - Date.now())}: "${t.text}"`
-        : `#${t.id} — in ${formatTimerDuration(t.fireAt - Date.now())}: "${t.text}"`);
+      const zone = zoneFor(session);
+      const lines = active.map(t => timerListLine(t, zone));
       await sendReply(`⏰ Timers for this conversation:\n${lines.join('\n')}\n\n/timer cancel <id|all> to cancel.`);
       break;
     }
@@ -10853,7 +10872,7 @@ function armOperatorCompact(session, text) {
 // causes: what started the turn this text starts (lib/turn-cause.js), or
 // null when nothing identifiable did; a queued message keeps them on its
 // queue entry for the flush.
-async function journalRouteTextToSession(session, body, { keepRestartBudget = false, causes = null, bridgeOrigin = false, untilDelivered = false } = {}) {
+async function journalRouteTextToSession(session, body, { keepRestartBudget = false, causes = null, note = null, bridgeOrigin = false, untilDelivered = false } = {}) {
   const trimmed = (body || '').trim();
   if (!trimmed) return;
   // The user is back in the loop, so restart_session gets a fresh budget.
@@ -10889,7 +10908,7 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
 
   if (session.codexPrompts?.active && !/^!(esc|escape)$/i.test(trimmed)) {
     const asyncQuestion = session.codexPrompts.active.kind === 'async-question';
-    const answer = session.codexPrompts.answer({ text: trimmed, causes });
+    const answer = session.codexPrompts.answer({ text: trimmed, causes, note });
     if (answer && !asyncQuestion) joinHeldTurn(session, causes);
     if (answer && !asyncQuestion) recordUserAnswer(session, answer);
     if (!answer) journalPublishNotice(journalConvoIdFor(session), plain('codexPickOption') ?? 'Choose one of Codex’s offered options, or use !esc to interrupt.');
@@ -10917,9 +10936,9 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     if (q?.options?.length > 0) {
       const answer = resolveQuestionAnswer(session, trimmed);
       const header = q.header ? `${q.header}: ` : '';
-      submitAnswer(session, `${header}${answer}`, { causes });
+      submitAnswer(session, `${header}${answer}`, { causes, note });
     } else {
-      submitAnswer(session, trimmed, { causes });
+      submitAnswer(session, trimmed, { causes, note });
     }
     return;
   }
@@ -11046,14 +11065,15 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     // Anything that cannot steer, and a refused write, falls through to the
     // queue below so nothing is lost; a Codex steer refused later comes back
     // to the queue with the card described here.
-    const steerEntry = tagCauses(markJournalOrigin([{ type: 'text', text: trimmed }]), causes);
-    if (bridgeOrigin) markBridgeOrigin(steerEntry);
+    const entry = tagCauses(markJournalOrigin([{ type: 'text', text: trimmed }]), causes);
+    tagSentNote(entry, note);
+    if (bridgeOrigin) markBridgeOrigin(entry);
     const steerCard = {
       preview: trimmed.length > 40 ? trimmed.slice(0, 37) + '…' : trimmed,
       fullText: trimmed,
       editMode: bridgeOrigin ? null : 'replace',
     };
-    if (trySteerEntry(session, steerEntry, steerCard)) {
+    if (trySteerEntry(session, entry, steerCard)) {
       if (!bridgeOrigin) await ctx.sendReply(STEER_NOTICE);
       return;
     }
@@ -11078,8 +11098,6 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
       await ctx.sendReply('🗜️ /compact is already queued — it will run as soon as this turn finishes.');
       return;
     }
-    const entry = tagCauses(markJournalOrigin([{ type: 'text', text: trimmed }]), causes);
-    if (bridgeOrigin) markBridgeOrigin(entry);
     if (compactJump) session.queuedMessages.unshift(entry);
     else session.queuedMessages.push(entry);
     // Post the "📨 Queued" tile (shared notifyQueuedMessage,
@@ -11111,7 +11129,7 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
 
   // An idle iv /compact gets its stand-in turn-end (armOperatorCompact).
   armOperatorCompact(session, trimmed);
-  return sendTextToSession(session, trimmed, { skipJournalMirror: true, causes });
+  return sendTextToSession(session, trimmed, { skipJournalMirror: true, causes, note });
 }
 
 // prompt_reply -> pending prompt. Resolves `choice`/`text` against whichever
@@ -11230,7 +11248,8 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null } = 
 // Adapts journalRouteTextToSession to the router's routeTextToSession(session,
 // body, {seq, convoId}) interface and routes the message in. The journal
 // already holds the user's own row, so nothing is echoed back.
-function journalOnText(session, body, { seq, convoId }) {
+function journalOnText(session, body, ctx) {
+  const { seq, convoId } = ctx;
   rearmPreReapHandoff(session);
   // journalRouteTextToSession is async (command dispatch awaits
   // handleCommand) — not awaited here, matching the router's fire-and-forget
@@ -11241,7 +11260,7 @@ function journalOnText(session, body, { seq, convoId }) {
   // In flight until delivered, queued or failed: a restart must not drop the
   // message before `busy` is set (lib/inflight-input.js).
   const finishInput = beginInflightInput(session);
-  journalRouteTextToSession(session, body, { causes }).catch((e) => {
+  journalRouteTextToSession(session, body, { causes, note: sentNote(ctx, userSettings.timeZone()) }).catch((e) => {
     console.warn(`[journal-input] routing text to session failed: ${e.message}`);
     journalPublishNotice(journalConvoIdFor(session), plain('messageNotSent', { error: e.message }) ?? `⚠️ Could not deliver your message: ${e.message}`);
   }).finally(finishInput);
@@ -11339,8 +11358,8 @@ const journalMediaRouter = createJournalMediaRouter({
     });
   },
   // causes: the user's media message(s) that started the turn (lib/turn-cause.js).
-  injectText: (session, text, { causes = null } = {}) => sendTextToSession(session, text, { causes }),
-  injectBlocks: (session, blocks, { causes = null } = {}) => sendToSession(session, blocks, { skipJournalMirror: true, causes }),
+  injectText: (session, text, opts) => sendTextToSession(session, text, opts),
+  injectBlocks: (session, blocks, { causes = null, note } = {}) => sendToSession(session, tagSentNote(blocks, note), { skipJournalMirror: true, causes }),
   // A voice note sent with the typed draft or in a batch: its transcript
   // rides in an injectBlocks turn, so the words are mirrored on their own.
   mirrorText: (session, text) => journalPublishUserItem(session, 'publishText', { body: text, from: 'user' }),
@@ -11368,8 +11387,9 @@ const journalMediaRouter = createJournalMediaRouter({
 // it never re-mirrors. Async: notifyQueuedMessage awaits the tile send, exactly
 // like the text path. `cause` (one cause or a list: an item reply's, or a
 // media message's) rides on the entry for the flush (lib/turn-cause.js).
-async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, bridgeOrigin = false, noSteer = false }) {
+async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, note = null, bridgeOrigin = false, noSteer = false }) {
   const entry = tagCauses([...blocks], cause);
+  tagSentNote(entry, note);
   // Saved file paths and voice transcripts can be represented by text blocks.
   Object.defineProperty(entry, 'queuedMedia', { value: true });
   if (!mirrorToJournal) markJournalOrigin(entry);
@@ -11460,11 +11480,12 @@ const itemTurnRouter = createItemTurnRouter({
   requestTranscript: (blobRef) => journalPublisher.requestTranscript(blobRef),
   fetchTranscript: (blobRef, opts) => journalPublisher.fetchTranscript(blobRef, opts),
   hasLocalWhisper,
-  injectBlocks: (session, blocks, { causes = null } = {}) => sendToSession(session, blocks, { skipJournalMirror: true, causes }),
+  injectBlocks: (session, blocks, { causes = null, note } = {}) => sendToSession(session, tagSentNote(blocks, note), { skipJournalMirror: true, causes }),
   // Item replies are the user's own words, same as chat; the thread is the
   // record. Steered through the same flushQueue seam, carrying the reply's cause.
-  steerText: (session, { text, cause = null, source = null, preview = null }) => {
+  steerText: (session, { text, cause = null, note, source = null, preview = null }) => {
     const entry = tagCauses(markJournalOrigin([{ type: 'text', text }]), cause);
+    tagSentNote(entry, note);
     entry.steerSource = source;
     const cardPreview = preview ?? (text.length > 40 ? text.slice(0, 37) + '…' : text);
     return trySteerEntry(session, entry, {
@@ -11472,13 +11493,14 @@ const itemTurnRouter = createItemTurnRouter({
       editMode: source?.item_id && source?.comment_id ? 'resend' : null,
     });
   },
-  queueText: (session, { text, preview, source, cause = null, bridgeOrigin = false, noSteer = false }) => journalQueueMedia(session, {
+  queueText: (session, { text, preview, source, cause = null, note, bridgeOrigin = false, noSteer = false }) => journalQueueMedia(session, {
     blocks: [{ type: 'text', text }],
     mirrorToJournal: false,
     preview,
     fullText: text,
     source,
     cause,
+    note,
     bridgeOrigin,
     noSteer,
   }),
@@ -11550,7 +11572,7 @@ function journalOnItem(session, item, ctx) {
   // Fire-and-forget, matching routeMediaToSession's contract — the route
   // swallows its own failures, so this catch is belt-and-braces.
   const finishItemInput = beginInflightInput(session);
-  itemTurnRouter(session, item, ctx).catch((e) => {
+  itemTurnRouter(session, item, { ...ctx, note: integrationText ? null : sentNote(ctx, userSettings.timeZone()) }).catch((e) => {
     try { console.warn(`[items-turn] ${e?.message ?? e}`); } catch { /* logging must never throw */ }
   }).finally(finishItemInput);
 }
@@ -11734,7 +11756,7 @@ function journalOnMedia(session, media, ctx) {
   // auto-continue a self-restart queues never enters here.
   session._agentRestartCount = 0;
   rearmPreReapHandoff(session);
-  journalMediaRouter(session, media, ctx);
+  journalMediaRouter(session, media, { ...ctx, note: sentNote(ctx, userSettings.timeZone()) });
 }
 
 // How long a queued message stays held while the user edits it before it is
@@ -12252,21 +12274,6 @@ function startPowerHold() {
   setInterval(refreshPowerHold, POWER_HOLD_TICK_MS).unref();
 }
 
-// Wall-clock rendering of a timer's fire time, including the timezone name
-// ("12:26 AM UTC") — the server's clock is rarely the user's, so a bare time
-// is ambiguous, and echoing the resolved moment is the only thing that
-// catches a host/phone timezone mismatch on `/timer 00:10 <message>`.
-// Same-day timers show just the time; anything landing on another local
-// day adds the date. Keyed on the calendar day rather than ">=24h" because
-// a clock time that rolled to tomorrow is under 24h away yet still not
-// today — "at 12:10 AM" alone would read as tonight.
-function formatTimerFireAt(record) {
-  const fireAt = new Date(record.fireAt);
-  return fireAt.toDateString() === new Date(record.createdAt).toDateString()
-    ? fireAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
-    : fireAt.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
-}
-
 // A timer's Send-now / Cancel card as the journal prompt it is published as:
 // the default {question, options, mode} shape, tagged `blocking: false` —
 // no agent or turn waits on it, so the journal never lists it as an
@@ -12299,10 +12306,10 @@ async function announceAgentReminder(session, record) {
   const hold = record.holdAwake ? ' It keeps this box awake (and the session un-reaped) until then.' : '';
   const summary = record.repeat
     ? `⏰ The agent set itself a daily reminder #${record.id} — ${formatRepeat(record.repeat)}, ` +
-      `first in ${formatTimerDuration(record.fireAt - Date.now())} (at ${formatTimerFireAt(record)}): "${record.text}". ` +
+      `first in ${formatTimerDuration(record.fireAt - Date.now())} (at ${formatTimerFireAt(record, zoneFor(session))}): "${record.text}". ` +
       'Send now delivers it once extra and never moves the schedule; Cancel stops it for good.'
     : `⏰ The agent set itself reminder #${record.id} — in ${formatTimerDuration(record.fireAt - Date.now())} ` +
-      `(at ${formatTimerFireAt(record)}): "${record.text}".${hold}`;
+      `(at ${formatTimerFireAt(record, zoneFor(session))}): "${record.text}".${hold}`;
   if (session.sendButtonMessage) {
     await session.sendButtonMessage(
       summary,
@@ -12876,7 +12883,7 @@ function switchFableStall(session, { retry = 0, prior = undefined } = {}) {
   const displaced = carryOnOf(prior === undefined ? session._autoResume : prior);
   const fb = stallModelFallback({ stall: session._stall, model: session._modelAlias || session.currentModel, lines: usageLimitsCache.lines });
   if (!fb) return false;
-  const when = fb.resetsAt ? ` (Fable resets ${new Date(fb.resetsAt).toUTCString().replace(/:\d\d GMT$/, ' UTC')})` : '';
+  const when = fb.resetsAt ? ` (Fable resets ${resetTime(fb.resetsAt, zoneFor(session))})` : '';
   const ctx = journalSessionCommandCtx(session);
   const switched = !controlOccupied(session)
     && applyModelSwitch(session.roomId, session, fb.model, { sendReply: ctx.sendReply, explicit: false });
@@ -12975,7 +12982,7 @@ async function journalControlSession(rawParams, { fromDeviceId } = {}) {
     case 'schedule':
       session._autoResume = armFromCoordinator(plan, session._autoResume);
       persistControlState(session);
-      postControlNotice(session, controlNotice(params, { phase: 'scheduled', resetsAt: plan.at, agent: session.agent }), controlNoticeKind(params.action));
+      postControlNotice(session, controlNotice(params, { phase: 'scheduled', resetsAt: plan.at, zone: zoneFor(session), agent: session.agent }), controlNoticeKind(params.action));
       return { ok: true, result: { applied: 'scheduled', at: plan.at, box } };
     case 'apply': {
       postControlNotice(session, controlNotice(params, { phase: 'now', agent: session.agent }), controlNoticeKind(params.action));
@@ -13138,7 +13145,7 @@ function drainDeferredControls(session) {
         } else if (plan.kind === 'schedule') {
           current._autoResume = armFromCoordinator(plan, current._autoResume);
           settle(current, kind);
-          postControlNotice(current, controlNotice(params, { phase: 'scheduled', resetsAt: plan.at, agent: current.agent }), controlNoticeKind(params.action));
+          postControlNotice(current, controlNotice(params, { phase: 'scheduled', resetsAt: plan.at, zone: zoneFor(current), agent: current.agent }), controlNoticeKind(params.action));
         }
       }
     } finally {
@@ -14585,6 +14592,7 @@ function resumePersistedSession(roomId, prev, { skipJournalMirror = false } = {}
 // a secret arriving after the idle reaper has been through wakes the session
 // exactly as an item reply does.
 const secretRequests = createSecretRequests({
+  zoneFor,
   load: () => (fs.existsSync(SECRET_REQUESTS_FILE) ? JSON.parse(fs.readFileSync(SECRET_REQUESTS_FILE, 'utf-8')) : null),
   // 0600: the file names every open request, its room and its item. Not
   // secret, but not other local users' business either.
@@ -15122,6 +15130,7 @@ const sharingHandlers = createSharingHandlers({
 // The two consent_* tool routes (lib/consent-tools.js), mounted below.
 const consentHandlers = createConsentHandlers({
   sessions,
+  zoneFor,
   journalConvoIdFor,
   client: consentClient,
   // The journal's current role holder counts too (Bugbot): a session that
@@ -15261,6 +15270,7 @@ const planItems = createPlanApprovalItems({
 // face on the /timer store, so a reminder outlives the idle reaper, a
 // restart and a VM idle-stop (the dev host wakes the box for it).
 const reminderHandlers = createReminderHandlers({
+  homeZone: userSettings.timeZone,
   sessions,
   journalConvoIdFor,
   timerStore,
@@ -15279,6 +15289,7 @@ const reminderHandlers = createReminderHandlers({
 // as a notice in the Coordinator's own chat.
 sessionControlHandlers = createSessionControlHandlers({
   sessions,
+  zoneFor,
   publisher: journalPublisher,
   journalConvoIdFor,
   // Same test as the consent tools: the spawn-time flag, or the journal's
@@ -16293,7 +16304,7 @@ const apiServer = createServer(async (req, res) => {
             filed = await itemsClient.create({
               kind: 'question',
               title: viewItemTitle(label),
-              body: viewItemBody({ label, expiresAt }),
+              body: viewItemBody({ label, expiresAt, zone: zoneFor(activeSession) }),
               labels: [VIEW_LABEL],
               links: [{ title: 'View secret', url: made.appLink }],
               actions: [VIEW_ACTION],

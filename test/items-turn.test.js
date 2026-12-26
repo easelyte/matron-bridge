@@ -290,6 +290,17 @@ describe('createItemTurnRouter', () => {
     expect(deps.publishNotice).not.toHaveBeenCalled();
   });
 
+  it('keeps the send time separate on taps, replies and queued filings', async () => {
+    const { deps, route } = fixture();
+    const ctx = { username: 'alice', note: 'private time' };
+    for (const action of ['Go', null]) {
+      await route({ busy: false }, { payload: { ...base, action: 'commented', comment: { body: 'Go', action, attachments: [] } } }, ctx);
+    }
+    expect(deps.injectBlocks.mock.calls.map(call => call[2].note)).toEqual([ctx.note, ctx.note]);
+    await route({ busy: true }, { payload: { ...base, action: 'created', kind: 'task' } }, ctx);
+    expect(deps.queueText.mock.calls[0][1].note).toBe(ctx.note);
+  });
+
   it('names the reply as the turn\'s cause: item_reply for typed words, item_tap for a one-tap label', async () => {
     const at = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
     const { deps, route } = fixture();

@@ -336,6 +336,14 @@ describe('parseResetsAt', () => {
 });
 
 describe('formatLimits', () => {
+  it('renders an absolute reset in the caller’s zone without changing shared lines or unparsed text', () => {
+    const line = { label: 'Weekly', percent: 42, resets: '23:15 UTC', resets_at: '2026-12-26T23:15:00Z' };
+    const parsed = { ok: true, lines: [line, { label: 'Other', percent: 0, resets: 'soon' }] };
+    expect(formatLimits(parsed, '', 'Europe/Paris').plain).toContain('Dec 27, 2026, 12:15 AM Paris');
+    expect(formatLimits(parsed, '', 'Europe/Paris').plain).toContain('resets soon');
+    expect(formatLimits(parsed, '').plain).toContain('23:15 UTC');
+  });
+
   it('produces a plain-text headline block', () => {
     const parsed = parseUsageLimits(SUBSCRIPTION_SAMPLE);
     const { plain } = formatLimits(parsed, SUBSCRIPTION_SAMPLE);

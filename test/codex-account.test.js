@@ -267,3 +267,9 @@ describe('Codex login health readings', () => {
     expect(value.limitsAuth).toBe('expired');
   });
 });
+
+it('names the local Codex reset while retaining the exact instant', () => {
+  const resetsAt = Date.parse('2026-12-26T23:15Z') / 1000;
+  const [line] = codexLimitLines({ rateLimits: { primary: { usedPercent: 70, resetsAt } } }, 'Europe/Paris');
+  expect(line).toMatchObject({ resets_at: '2026-12-26T23:15:00.000Z', resets: 'Dec 27, 2026, 12:15 AM Paris' });
+});

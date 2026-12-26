@@ -72,3 +72,24 @@ describe('user settings cache', () => {
     expect(s.notices()).toBe(true);
   });
 });
+
+it('accepts home alone from hello, GET or a push and keeps the fields independent', async () => {
+  const s = createUserSettings({ baseUrl: 'https://example.com', fetchImpl: async () => res(200, { time_zone: 'UTC' }) });
+  expect(s.timeZone()).toBeNull();
+  await s.onHello({ time_zone: 'Europe/Paris' });
+  s.apply({ notices: false });
+  expect(s.snapshot()).toEqual({ notices: false, time_zone: 'Europe/Paris' });
+  s.apply({ time_zone: 'bad', notices: true });
+  expect(s.timeZone()).toBe('Europe/Paris');
+  await s.refresh();
+  expect(s.timeZone()).toBe('UTC');
+  s.apply({ time_zone: null });
+  expect(s.snapshot()).toEqual({ notices: true, time_zone: null });
+});
+
+it('a newer zone wins over a pending GET while the notices field still loads', async () => {
+  const s = createUserSettings({ baseUrl: 'https://example.com', fetchImpl: async () => res(200, { time_zone: 'UTC', notices: false }) });
+  const pending = s.onHello(null);
+  s.apply({ time_zone: 'Europe/Paris' });
+  expect(await pending).toEqual({ notices: false, time_zone: 'Europe/Paris' });
+});

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  parseDuration, parseClockTime, parseClockHourMinute, formatDuration, parseTimerCommand, createTimerStore,
+  parseDuration, parseClockTime, parseClockHourMinute, formatDuration, parseTimerCommand, timerListLine, createTimerStore,
   timerCancelButton, timerSendNowButton, timerPromptId, keepAwakeMarker, MIN_TIMER_MS, MAX_TIMER_MS, OVERDUE_GRACE_MS,
   MAX_TIMER_CHUNK_MS,
 } from '../lib/timer-command.js';
@@ -779,4 +779,16 @@ describe('timerPromptId', () => {
   it('is derived from the id and createdAt', () => {
     expect(timerPromptId({ id: 3, createdAt: 1234 })).toBe('timer_3_1234');
   });
+});
+
+it('reads a clock timer in the conversation zone and lists the next local wall time', () => {
+  const now = Date.parse('2026-09-30T22:30:00Z');
+  const zone = 'Europe/Paris';
+  expect(parseTimerCommand('01:30 check', now, zone)).toEqual({ kind: 'set', delayMs: HOUR, message: 'check' });
+  expect(parseTimerCommand('1h check', now, zone).delayMs).toBe(HOUR);
+  const record = { fireAt: now + HOUR, createdAt: now - DAY, id: 1, text: 'check' };
+  expect(timerListLine(record, zone, now)).toContain('1:30 AM Paris');
+  expect(timerListLine(record, null, now)).toBe('#1 — in 1h: "check"');
+  expect(timerListLine({ ...record, repeat: { hour: 9, minute: 0, tz: 'Asia/Tokyo' } }, zone, now))
+    .toContain('daily at 09:00 Asia/Tokyo, next in 1h (at 1:30 AM Paris)');
 });
