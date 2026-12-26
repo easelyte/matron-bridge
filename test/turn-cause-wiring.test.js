@@ -15,11 +15,11 @@ const fnBody = (sig) => {
 describe('turn causes reach sendToSession from every turn source', () => {
   it('a user\'s message names itself by convo and seq, on the direct send and on the queue entry', () => {
     expect(fnBody('function journalOnText(')).toContain('const causes = seq != null && convoId ? [userMessageCause(convoId, seq)] : null;');
-    expect(fnBody('function journalOnText(')).toContain('journalRouteTextToSession(session, body, { causes })');
+    expect(fnBody('function journalOnText(')).toContain('journalRouteTextToSession(session, body, { causes, note: sentNote(ctx, userSettings.timeZone()) })');
     const route = fnBody('async function journalRouteTextToSession(');
-    expect(route).toContain('{ keepRestartBudget = false, causes = null, bridgeOrigin = false, untilDelivered = false } = {}');
+    expect(route).toContain('{ keepRestartBudget = false, causes = null, note = null, bridgeOrigin = false, untilDelivered = false } = {}');
     expect(route).toContain('const entry = tagCauses(markJournalOrigin([{ type: \'text\', text: trimmed }]), causes);');
-    expect(route.match(/sendTextToSession\(session, trimmed, \{ skipJournalMirror: true, causes \}\)/g)).toHaveLength(2);
+    expect(route.match(/sendTextToSession\(session, trimmed, \{ skipJournalMirror: true, causes(?:, note)? \}\)/g)).toHaveLength(2);
   });
 
   it('a tap on a question card names the user\'s reply row, on every answer path', () => {
@@ -38,12 +38,12 @@ describe('turn causes reach sendToSession from every turn source', () => {
 
   it('a Codex async question\'s answer, sent as a message of its own, carries the replies\' causes', () => {
     expect(fnBody('function journalRoutePromptReply(')).toContain('session.codexPrompts.answer({ choice, text, causes });');
-    expect(fnBody('async function journalRouteTextToSession(')).toContain('session.codexPrompts.answer({ text: trimmed, causes });');
+    expect(fnBody('async function journalRouteTextToSession(')).toContain('session.codexPrompts.answer({ text: trimmed, causes, note });');
     const submit = fnBody('function submitCodexAsyncAnswer(');
-    expect(submit).toContain('function submitCodexAsyncAnswer(session, text, causes = null) {');
+    expect(submit).toContain('function submitCodexAsyncAnswer(session, text, causes = null, note = null) {');
     expect(submit).toContain('const entry = tagCauses(markJournalOrigin([{ type: \'text\', text }]), causes);');
     const wiring = readFileSync(new URL('../lib/codex-app-wiring.js', import.meta.url), 'utf8');
-    expect(wiring).toContain('submitAsync: (body, causes) => submitAsyncAnswer?.(session, body, causes),');
+    expect(wiring).toContain('submitAsync: (body, causes, note) => submitAsyncAnswer?.(session, body, causes, note),');
   });
 
   it('a spawned session\'s opening turn is sent with the causes the start handler names', () => {
@@ -59,13 +59,13 @@ describe('turn causes reach sendToSession from every turn source', () => {
   });
 
   it('a user\'s media message forwards its causes to both send paths', () => {
-    expect(index).toContain('injectText: (session, text, { causes = null } = {}) => sendTextToSession(session, text, { causes }),');
-    expect(index).toContain('injectBlocks: (session, blocks, { causes = null } = {}) => sendToSession(session, blocks, { skipJournalMirror: true, causes }),\n  // A voice note sent with the typed draft');
+    expect(index).toContain('injectText: (session, text, opts) => sendTextToSession(session, text, opts),');
+    expect(index).toContain('injectBlocks: (session, blocks, { causes = null, note } = {}) => sendToSession(session, tagSentNote(blocks, note), { skipJournalMirror: true, causes }),\n  // A voice note sent with the typed draft');
   });
 
   it('an item reply\'s cause rides the inject and the queue', () => {
-    expect(index).toContain("injectBlocks: (session, blocks, { causes = null } = {}) => sendToSession(session, blocks, { skipJournalMirror: true, causes }),");
-    expect(index).toMatch(/queueText: \(session, \{ text, preview, source, cause = null, bridgeOrigin = false, noSteer = false \}\) => journalQueueMedia\(session, \{[\s\S]{0,160}?\n {4}cause,\n {4}bridgeOrigin,\n/);
+    expect(index).toContain("injectBlocks: (session, blocks, { causes = null, note } = {}) => sendToSession(session, tagSentNote(blocks, note), { skipJournalMirror: true, causes }),");
+    expect(index).toMatch(/queueText: \(session, \{ text, preview, source, cause = null, note, bridgeOrigin = false, noSteer = false \}\) => journalQueueMedia\(session, \{[\s\S]{0,160}?\n {4}cause,\n {4}note,\n {4}bridgeOrigin,\n/);
   });
 
   it('room turns forward their causes; reminders and timers are reminder turns', () => {
@@ -130,7 +130,7 @@ describe('a running turn only ever gains causes', () => {
     const flush = fnBody('function flushQueue(');
     const merge = flush.indexOf('const steerCauses = queueCauses(queued);\n    if (steerCauses) mergeIntoTurn(session, steerCauses);');
     expect(merge).toBeGreaterThan(-1);
-    expect(merge).toBeLessThan(flush.indexOf('session.codex.steer(blocks)'));
+    expect(merge).toBeLessThan(flush.indexOf('session.codex.steer(input)'));
   });
 
   it('Send now on a busy Claude session reaches sendToSession with the queue\'s causes (merged there)', () => {
@@ -141,13 +141,13 @@ describe('a running turn only ever gains causes', () => {
 describe('a user\'s answer or plan approval carries its causes', () => {
   it('a typed answer to a pending question forwards the message\'s causes to submitAnswer', () => {
     const route = fnBody('async function journalRouteTextToSession(');
-    expect(route.match(/submitAnswer\(session, [^\n]*\{ causes \}\);/g)).toHaveLength(2);
+    expect(route.match(/submitAnswer\(session, [^\n]*\{ causes, note \}\);/g)).toHaveLength(2);
   });
 
   it('submitAnswer sends the answer as text with the causes', () => {
     const answer = fnBody('function submitAnswer(');
-    expect(answer).toContain('{ causes = null } = {}');
-    expect(answer).toContain('sendTextToSession(session, answerText, { skipJournalMirror: true, causes });');
+    expect(answer).toContain('{ causes = null, note = null } = {}');
+    expect(answer).toContain('sendTextToSession(session, answerText, { skipJournalMirror: true, causes, note });');
     expect(answer).not.toContain('writePromptAnswer(');
   });
 

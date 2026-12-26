@@ -1239,6 +1239,16 @@ describe('createJournalMediaRouter — turn causes', () => {
   const voice = { type: 'file', blobRef: 'voice-1', contentType: 'audio/ogg', name: 'voice.ogg' };
   const file = { type: 'file', blobRef: 'blob-1', contentType: 'application/pdf', name: 'report.pdf' };
 
+  it('keeps timing outside the voice transcript and file preview', async () => {
+    const { route, deps } = makeRouter(audio());
+    const ctx = { note: 'private time' };
+    await route(session, voice, ctx);
+    expect(deps.injectText).toHaveBeenCalledWith(session, '[Voice note transcription]: buy milk', expect.objectContaining(ctx));
+    const f = makeRouter();
+    await f.route({ ...session, busy: true }, file, ctx);
+    expect(f.deps.queueMedia.mock.calls[0][1]).toMatchObject({ ...ctx, fullText: 'report.pdf' });
+  });
+
   it('a voice note passes one user_message cause, ref <journal convo>:<seq>', async () => {
     const { route, deps } = makeRouter(audio());
     await route(session, voice, { username: 'alice', seq: 7, convoId: 'jc-1' });

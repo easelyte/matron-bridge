@@ -127,6 +127,7 @@ import { createMemoryLookup } from './lib/memory-lookup.js';
 import { formatProposalOutcome } from './lib/memory-format.js';
 import { createUserDefaultsLookup, defaultDeclinedText, defaultOfferFor, defaultSavedText, effectiveDefaultEffort, effectiveDefaultModel } from './lib/user-defaults.js';
 import { createBoxDefaultsStore, createBoxDefaultsSetter, resolveDefaultAgent, boxModelFor, boxEffortFor, codexEnvDefaults } from './lib/box-defaults.js';
+import { renderHomeZone, sentNote } from './lib/user-time.js';
 import { createUserSettings } from './lib/user-settings.js';
 import { createJournalIdentity } from './lib/journal-identity.js';
 import { trackerUrlBase, renderTrackerLinks } from './lib/tracker-links.js';
@@ -313,7 +314,7 @@ import { INTEGRATION_FEATURE, markerIntegrationSource } from './lib/integration-
 import { createItemAttachmentSaver } from './lib/item-attachments.js';
 import { createSecretRequests, isOwnSecretFileName, requestSecretForSession } from './lib/secret-requests.js';
 import { buildSecretLinks } from './lib/secret-links.js';
-import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, markBridgeOrigin, isBridgeOrigin, planQueueFlush, queuedCleanupOf } from './lib/queue-flush.js';
+import { agentBlocks, sentNoteOf, tagSentNote, attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, markBridgeOrigin, isBridgeOrigin, planQueueFlush, queuedCleanupOf } from './lib/queue-flush.js';
 import { queueFlushNotice } from './lib/queue-flush-notice.js';
 import {
   canSteerClaude, canSteerCodex, buildSteerLine, noteSteerWritten, applySteerLifecycle, decideSteerHold, noteSteerTurnOpened,
@@ -1520,7 +1521,7 @@ const approvalKeyNotice = createApprovalKeyNotice({
 
 const trackerUrlBaseNow = () => trackerUrlBase({ httpBase: journalHttpBase, userName: journalIdentity.name() });
 function trackerLinksNow(text) {
-  return renderTrackerLinks(text, trackerUrlBaseNow());
+  return renderHomeZone(renderTrackerLinks(text, trackerUrlBaseNow()), userSettings.timeZone());
 }
 
 // With no summary model this box silently loses written titles, its roster
@@ -5880,7 +5881,7 @@ function sendAllQuestions(session) {
 // journal already has the user's own row for it and nothing is mirrored back.
 // causes: what the answer is (the user's message, lib/turn-cause.js), for
 // the turn it starts or joins — the same as for any other send.
-function submitAnswer(session, answerText, { causes = null } = {}) {
+function submitAnswer(session, answerText, { causes = null, note = null } = {}) {
   session.waitingForAnswer = null;
   session.pendingQuestions = null;
   session.currentQuestionIndex = 0;
@@ -5891,7 +5892,7 @@ function submitAnswer(session, answerText, { causes = null } = {}) {
   // AskUserQuestion is auto-rejected (print sessions disallow the tool), so
   // the answer goes in as a regular user message. waitingForAnswer is only
   // ever 'text-reply' or null.
-  sendTextToSession(session, answerText, { skipJournalMirror: true, causes });
+  sendTextToSession(session, answerText, { skipJournalMirror: true, causes, note });
 }
 
 function resolveQuestionAnswer(session, text) {
@@ -7523,6 +7524,13 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
     }
   }
 
+  // The provider alone gets the send times. History, mirrors and the retry
+  // entries all keep the user's original words.
+  const originalBlocks = contentBlocks;
+  if (!foreign && !session.foreignTurn) {
+    contentBlocks = queuedEntries ? planQueueFlush(queuedEntries, agentBlocks).blocks : agentBlocks(contentBlocks);
+  }
+
   // A turn another person started on Codex runs in a thread of its own: the
   // user's conversation handoff (their private transcript) is not part of it,
   // and stays pending, with its history cursor, for the user's next turn.
@@ -7598,10 +7606,8 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   const jsonMsg = CLAUDE_STEER_ENABLED
     ? buildSteerLine(contentBlocks, uuid)
     : JSON.stringify({ type: 'user', message: { role: 'user', content: contentBlocks } }) + '\n';
-  debug('Sending to stdin:', jsonMsg.length > 1000
-    ? jsonMsg.slice(0, 500) + `... [${jsonMsg.length} chars total]`
-    : jsonMsg.trim());
-  if (steering) noteSteerWritten(session, uuid, { blocks: contentBlocks, historyText, causes, queuedEntries });
+  debug('Sending to stdin:', jsonMsg.length, 'chars');
+  if (steering) noteSteerWritten(session, uuid, { blocks: originalBlocks, historyText, causes, queuedEntries });
   try {
     session.proc.stdin.write(jsonMsg, steering ? (error) => {
       if (error) requeueFailedSteer(session, uuid, error);
@@ -7623,7 +7629,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
 }
 
 function sendTextToSession(session, text, opts) {
-  return sendToSession(session, [{ type: 'text', text }], opts);
+  return sendToSession(session, tagSentNote([{ type: 'text', text }], opts?.note), opts);
 }
 
 // The CLI started a steered message: record it in chat history now, so the
@@ -7675,6 +7681,7 @@ function requeueSteeredMessages(session, entries) {
     const queue = session.queuedMessages;
     const notifs = session.queueNotifications;
     const queued = tagCauses(markJournalOrigin([...entry.blocks]), entry.causes);
+    tagSentNote(queued, sentNoteOf(entry.blocks));
     if (entry.blocks.queuedMedia) Object.defineProperty(queued, 'queuedMedia', { value: true });
     attachQueuedCleanup(queued, entry.cleanup);
     if (bridgeOrigin) markBridgeOrigin(queued);
@@ -7884,9 +7891,10 @@ function releaseStaleSteerHold(session, why = 'steered message never started a t
 // `causes` are the user's replies that answered it (lib/codex-prompts.js
 // collects one per question): the message carries them like any queued
 // entry, so the turn it starts or joins is credited to the user's answer.
-function submitCodexAsyncAnswer(session, text, causes = null) {
+function submitCodexAsyncAnswer(session, text, causes = null, note = null) {
   if (!session.alive || session._autoStopped) return false;
   const entry = tagCauses(markJournalOrigin([{ type: 'text', text }]), causes);
+  tagSentNote(entry, note);
   // Use the normal acknowledged steering / turn-start path so answers are
   // retained on a delivery race and enter history only when dispatched.
   // Never retry a previously uncertain send merely because an answer arrived.
@@ -8493,7 +8501,8 @@ function flushQueue(session, queued, releaseSnapshot = null) {
       };
       published.then(release, release);
     };
-    void session.codex.steer(blocks).then(sent => {
+    const input = session.foreignTurn ? blocks : planQueueFlush(queued, agentBlocks).blocks;
+    void session.codex.steer(input).then(sent => {
       session._codexSteerPending = false;
       if (!session.alive || sessions.get(session.roomId) !== session) {
         // The replacement session may still hold these entries (restart with
@@ -10853,7 +10862,7 @@ function armOperatorCompact(session, text) {
 // causes: what started the turn this text starts (lib/turn-cause.js), or
 // null when nothing identifiable did; a queued message keeps them on its
 // queue entry for the flush.
-async function journalRouteTextToSession(session, body, { keepRestartBudget = false, causes = null, bridgeOrigin = false, untilDelivered = false } = {}) {
+async function journalRouteTextToSession(session, body, { keepRestartBudget = false, causes = null, note = null, bridgeOrigin = false, untilDelivered = false } = {}) {
   const trimmed = (body || '').trim();
   if (!trimmed) return;
   // The user is back in the loop, so restart_session gets a fresh budget.
@@ -10889,7 +10898,7 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
 
   if (session.codexPrompts?.active && !/^!(esc|escape)$/i.test(trimmed)) {
     const asyncQuestion = session.codexPrompts.active.kind === 'async-question';
-    const answer = session.codexPrompts.answer({ text: trimmed, causes });
+    const answer = session.codexPrompts.answer({ text: trimmed, causes, note });
     if (answer && !asyncQuestion) joinHeldTurn(session, causes);
     if (answer && !asyncQuestion) recordUserAnswer(session, answer);
     if (!answer) journalPublishNotice(journalConvoIdFor(session), plain('codexPickOption') ?? 'Choose one of Codex’s offered options, or use !esc to interrupt.');
@@ -10917,9 +10926,9 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     if (q?.options?.length > 0) {
       const answer = resolveQuestionAnswer(session, trimmed);
       const header = q.header ? `${q.header}: ` : '';
-      submitAnswer(session, `${header}${answer}`, { causes });
+      submitAnswer(session, `${header}${answer}`, { causes, note });
     } else {
-      submitAnswer(session, trimmed, { causes });
+      submitAnswer(session, trimmed, { causes, note });
     }
     return;
   }
@@ -11046,14 +11055,15 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     // Anything that cannot steer, and a refused write, falls through to the
     // queue below so nothing is lost; a Codex steer refused later comes back
     // to the queue with the card described here.
-    const steerEntry = tagCauses(markJournalOrigin([{ type: 'text', text: trimmed }]), causes);
-    if (bridgeOrigin) markBridgeOrigin(steerEntry);
+    const entry = tagCauses(markJournalOrigin([{ type: 'text', text: trimmed }]), causes);
+    tagSentNote(entry, note);
+    if (bridgeOrigin) markBridgeOrigin(entry);
     const steerCard = {
       preview: trimmed.length > 40 ? trimmed.slice(0, 37) + '…' : trimmed,
       fullText: trimmed,
       editMode: bridgeOrigin ? null : 'replace',
     };
-    if (trySteerEntry(session, steerEntry, steerCard)) {
+    if (trySteerEntry(session, entry, steerCard)) {
       if (!bridgeOrigin) await ctx.sendReply(STEER_NOTICE);
       return;
     }
@@ -11078,8 +11088,6 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
       await ctx.sendReply('🗜️ /compact is already queued — it will run as soon as this turn finishes.');
       return;
     }
-    const entry = tagCauses(markJournalOrigin([{ type: 'text', text: trimmed }]), causes);
-    if (bridgeOrigin) markBridgeOrigin(entry);
     if (compactJump) session.queuedMessages.unshift(entry);
     else session.queuedMessages.push(entry);
     // Post the "📨 Queued" tile (shared notifyQueuedMessage,
@@ -11111,7 +11119,7 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
 
   // An idle iv /compact gets its stand-in turn-end (armOperatorCompact).
   armOperatorCompact(session, trimmed);
-  return sendTextToSession(session, trimmed, { skipJournalMirror: true, causes });
+  return sendTextToSession(session, trimmed, { skipJournalMirror: true, causes, note });
 }
 
 // prompt_reply -> pending prompt. Resolves `choice`/`text` against whichever
@@ -11230,7 +11238,8 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null } = 
 // Adapts journalRouteTextToSession to the router's routeTextToSession(session,
 // body, {seq, convoId}) interface and routes the message in. The journal
 // already holds the user's own row, so nothing is echoed back.
-function journalOnText(session, body, { seq, convoId }) {
+function journalOnText(session, body, ctx) {
+  const { seq, convoId } = ctx;
   rearmPreReapHandoff(session);
   // journalRouteTextToSession is async (command dispatch awaits
   // handleCommand) — not awaited here, matching the router's fire-and-forget
@@ -11241,7 +11250,7 @@ function journalOnText(session, body, { seq, convoId }) {
   // In flight until delivered, queued or failed: a restart must not drop the
   // message before `busy` is set (lib/inflight-input.js).
   const finishInput = beginInflightInput(session);
-  journalRouteTextToSession(session, body, { causes }).catch((e) => {
+  journalRouteTextToSession(session, body, { causes, note: sentNote(ctx, userSettings.timeZone()) }).catch((e) => {
     console.warn(`[journal-input] routing text to session failed: ${e.message}`);
     journalPublishNotice(journalConvoIdFor(session), plain('messageNotSent', { error: e.message }) ?? `⚠️ Could not deliver your message: ${e.message}`);
   }).finally(finishInput);
@@ -11339,8 +11348,8 @@ const journalMediaRouter = createJournalMediaRouter({
     });
   },
   // causes: the user's media message(s) that started the turn (lib/turn-cause.js).
-  injectText: (session, text, { causes = null } = {}) => sendTextToSession(session, text, { causes }),
-  injectBlocks: (session, blocks, { causes = null } = {}) => sendToSession(session, blocks, { skipJournalMirror: true, causes }),
+  injectText: (session, text, opts) => sendTextToSession(session, text, opts),
+  injectBlocks: (session, blocks, { causes = null, note } = {}) => sendToSession(session, tagSentNote(blocks, note), { skipJournalMirror: true, causes }),
   // A voice note sent with the typed draft or in a batch: its transcript
   // rides in an injectBlocks turn, so the words are mirrored on their own.
   mirrorText: (session, text) => journalPublishUserItem(session, 'publishText', { body: text, from: 'user' }),
@@ -11368,8 +11377,9 @@ const journalMediaRouter = createJournalMediaRouter({
 // it never re-mirrors. Async: notifyQueuedMessage awaits the tile send, exactly
 // like the text path. `cause` (one cause or a list: an item reply's, or a
 // media message's) rides on the entry for the flush (lib/turn-cause.js).
-async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, bridgeOrigin = false, noSteer = false }) {
+async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, note = null, bridgeOrigin = false, noSteer = false }) {
   const entry = tagCauses([...blocks], cause);
+  tagSentNote(entry, note);
   // Saved file paths and voice transcripts can be represented by text blocks.
   Object.defineProperty(entry, 'queuedMedia', { value: true });
   if (!mirrorToJournal) markJournalOrigin(entry);
@@ -11460,11 +11470,12 @@ const itemTurnRouter = createItemTurnRouter({
   requestTranscript: (blobRef) => journalPublisher.requestTranscript(blobRef),
   fetchTranscript: (blobRef, opts) => journalPublisher.fetchTranscript(blobRef, opts),
   hasLocalWhisper,
-  injectBlocks: (session, blocks, { causes = null } = {}) => sendToSession(session, blocks, { skipJournalMirror: true, causes }),
+  injectBlocks: (session, blocks, { causes = null, note } = {}) => sendToSession(session, tagSentNote(blocks, note), { skipJournalMirror: true, causes }),
   // Item replies are the user's own words, same as chat; the thread is the
   // record. Steered through the same flushQueue seam, carrying the reply's cause.
-  steerText: (session, { text, cause = null, source = null, preview = null }) => {
+  steerText: (session, { text, cause = null, note, source = null, preview = null }) => {
     const entry = tagCauses(markJournalOrigin([{ type: 'text', text }]), cause);
+    tagSentNote(entry, note);
     entry.steerSource = source;
     const cardPreview = preview ?? (text.length > 40 ? text.slice(0, 37) + '…' : text);
     return trySteerEntry(session, entry, {
@@ -11472,13 +11483,14 @@ const itemTurnRouter = createItemTurnRouter({
       editMode: source?.item_id && source?.comment_id ? 'resend' : null,
     });
   },
-  queueText: (session, { text, preview, source, cause = null, bridgeOrigin = false, noSteer = false }) => journalQueueMedia(session, {
+  queueText: (session, { text, preview, source, cause = null, note, bridgeOrigin = false, noSteer = false }) => journalQueueMedia(session, {
     blocks: [{ type: 'text', text }],
     mirrorToJournal: false,
     preview,
     fullText: text,
     source,
     cause,
+    note,
     bridgeOrigin,
     noSteer,
   }),
@@ -11550,7 +11562,7 @@ function journalOnItem(session, item, ctx) {
   // Fire-and-forget, matching routeMediaToSession's contract — the route
   // swallows its own failures, so this catch is belt-and-braces.
   const finishItemInput = beginInflightInput(session);
-  itemTurnRouter(session, item, ctx).catch((e) => {
+  itemTurnRouter(session, item, { ...ctx, note: integrationText ? null : sentNote(ctx, userSettings.timeZone()) }).catch((e) => {
     try { console.warn(`[items-turn] ${e?.message ?? e}`); } catch { /* logging must never throw */ }
   }).finally(finishItemInput);
 }
@@ -11734,7 +11746,7 @@ function journalOnMedia(session, media, ctx) {
   // auto-continue a self-restart queues never enters here.
   session._agentRestartCount = 0;
   rearmPreReapHandoff(session);
-  journalMediaRouter(session, media, ctx);
+  journalMediaRouter(session, media, { ...ctx, note: sentNote(ctx, userSettings.timeZone()) });
 }
 
 // How long a queued message stays held while the user edits it before it is
