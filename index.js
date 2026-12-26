@@ -7606,7 +7606,9 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   const jsonMsg = CLAUDE_STEER_ENABLED
     ? buildSteerLine(contentBlocks, uuid)
     : JSON.stringify({ type: 'user', message: { role: 'user', content: contentBlocks } }) + '\n';
-  debug('Sending to stdin:', jsonMsg.length, 'chars');
+  debug('Sending to stdin:', jsonMsg.length > 1000
+    ? jsonMsg.slice(0, 500) + `... [${jsonMsg.length} chars total]`
+    : jsonMsg.trim());
   if (steering) noteSteerWritten(session, uuid, { blocks: originalBlocks, historyText, causes, queuedEntries });
   try {
     session.proc.stdin.write(jsonMsg, steering ? (error) => {
