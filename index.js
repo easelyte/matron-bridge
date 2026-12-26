@@ -7607,8 +7607,13 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   // Every turn carries a uuid so the CLI reports command_lifecycle for it:
   // by the time the user steers, the bridge already knows this CLI emits
   // lifecycle events, and the steer hold never has to guess from a race.
-  // The turn is not open until the CLI's system/init says so.
-  if (!steering) session._turnInitSeen = false;
+  // The turn is not open until the CLI's system/init says so. A turn the CLI
+  // started by itself (after a background task's notification) is the one
+  // exception: its init already arrived, the session stayed idle, and this
+  // write joins that turn. The CLI reports no second init for it, so clearing
+  // the flag here would refuse every steer until the turn ended.
+  const joinedOpenTurn = !wasBusy && !beganTurn && session._turnInitSeen === true;
+  if (!steering && !joinedOpenTurn) session._turnInitSeen = false;
   const uuid = CLAUDE_STEER_ENABLED ? randomUUID() : null;
   // With steering off the line is exactly what it always was.
   const jsonMsg = CLAUDE_STEER_ENABLED

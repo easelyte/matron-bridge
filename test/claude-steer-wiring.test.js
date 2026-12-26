@@ -10,7 +10,7 @@ import * as steer from '../lib/claude-steer.js';
 import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { sendPrintInterrupt, applyInterruptAck } from '../lib/print-interrupt.js';
 import { tagSentNote, sentNoteOf, agentBlocks, markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, planQueueFlush } from '../lib/queue-flush.js';
-import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginOrJoinTurn } from '../lib/turn-cause.js';
+import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginTurn, beginOrJoinTurn, plainCause } from '../lib/turn-cause.js';
 import { hasQueuedCompact, isCompactCommand, isCompactEntry, compactBatchSize } from '../lib/compact-priority.js';
 import { handleBusyQueueMagicWord, notifyQueuedMessage as realNotifyQueuedMessage } from '../lib/busy-queue.js';
 
@@ -63,7 +63,7 @@ function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steer
     randomUUID: (() => { let n = 0; return () => `steer-uuid-${++n}`; })(),
     sessions: new Map(),
     journalMediaRouter: { hasInflightMedia: () => false },
-    markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, hasQueuedCompact, isCompactCommand, isCompactEntry, planQueueFlush, queueCauses, tagCauses, tagSentNote, sentNoteOf, agentBlocks, mergeIntoTurn, mergeCauses, beginOrJoinTurn,
+    markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, hasQueuedCompact, isCompactCommand, isCompactEntry, planQueueFlush, queueCauses, tagCauses, tagSentNote, sentNoteOf, agentBlocks, mergeIntoTurn, mergeCauses, beginTurn, beginOrJoinTurn, plainCause,
     pendingMediaMirror: () => [],
     contextFullToNative,
     AGENT_CLAUDE: 'claude',
@@ -1309,6 +1309,35 @@ describe('print interrupt acknowledgment wiring', () => {
     });
     await h.context.approvePlanBuild(h.session, { sendReply: vi.fn() });
     expect(h.context.writePromptAnswer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a message written into a turn the CLI started by itself', () => {
+  // After a background task finishes, the CLI runs a turn nobody sent. The
+  // bridge learns of it from system/init and keeps the session idle, so the
+  // next message is written as if it began a turn. The CLI takes it into the
+  // turn already running and reports no second init.
+  const selfStartedTurn = () => {
+    const h = setup({ session: { busy: false, currentTurn: null, _turnInitSeen: true } });
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(h.session.currentTurn).toBeTruthy();
+    expect(h.session.busy).toBe(false);
+    return h;
+  };
+
+  it('keeps the turn open for steering', () => {
+    const h = selfStartedTurn();
+    expect(h.context.sendToSession(h.session, [{ type: 'text', text: 'first reply' }])).toBe(true);
+    expect(h.session.busy).toBe(true);
+    expect(h.session._turnInitSeen).toBe(true);
+    const entry = Object.assign(markJournalOrigin([{ type: 'text', text: 'second reply' }]), { cause: [{ kind: 'item_reply', ref: 'item:7@x', at: 1 }] });
+    expect(h.context.claudeSteerEligible(h.session, [entry])).toBe(true);
+  });
+
+  it('still waits for init when the write itself begins the turn', () => {
+    const h = setup({ session: { busy: false, currentTurn: null, _turnInitSeen: true } });
+    h.context.sendToSession(h.session, [{ type: 'text', text: 'first reply' }]);
+    expect(h.session._turnInitSeen).toBe(false);
   });
 });
 
