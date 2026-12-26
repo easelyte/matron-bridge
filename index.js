@@ -337,7 +337,7 @@ import { spawnModelFallback, stallModelFallback, isFableModel } from './lib/fabl
 import { planSessionControl, validateControlParams, controlNotice, authorizeControl, mergeParkedSlot, JOURNAL_DEVICE_ID, JOURNAL_ONLY_ACTIONS, CONTROL_KINDS, TURN_STARTING_OPS, occupied as controlOccupied } from './lib/session-control.js';
 import { noticeMeta, splitLeadingIcon, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, createSilentNotices, displayModeNoticesEnabled } from './lib/system-notice.js';
 import { createSessionControlHandlers } from './lib/session-control-client.js';
-import { armFromStall, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
+import { armFromCoordinator, armFromStall, carryOnAfterSwitch, carryOnOf, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
 import { handoffConfig, handoffIdleSince, handoffDue, planHandoff, handoffTurnText, handoffNotice, preReapCompactCommand, noteTurnStart as notePreReapTurnStart } from './lib/pre-reap-handoff.js';
 import {
   AGENT_CLAUDE,
@@ -6338,10 +6338,15 @@ function handleClaudeEvent(session, event) {
         const since = session._stall?.since;
         const refresh = refreshUsageLimitsAfterStall(session.workdir || DEFAULT_WORKDIR);
         if (refresh) {
+          // Until it is decided the slot's time may be the old one, so the
+          // sweep leaves the slot alone. Of two reads, the later one decides.
+          const decision = {};
+          session._stallDecision = decision;
           refresh.then((updated) => {
             // A real answer may have ended this stall and a later one begun.
             // That one has its own read to decide on.
-            if (!updated || !session.alive || !session._stall || session._stall.since !== since) return;
+            // So does a repeat of this stall, which keeps `since`.
+            if (!updated || !session.alive || !session._stall || session._stall.since !== since || session._stallDecision !== decision) return;
             session._stall.resets_at = stallResetsAt(usageLimitsCache.lines);
             if (session._stall.kind === 'usage_limit' && !session._stall.foreign) {
               session._autoResume = armFromStall(session._stall, session._autoResume, Date.now(), session._autoResumeRetries || 0);
@@ -6352,6 +6357,8 @@ function handleClaudeEvent(session, event) {
             // Decided on these fresh meters, after the carry-on is armed: a
             // switch brings it forward, no switch leaves it for the reset.
             if (session._stall.kind === 'usage_limit') switchFableStall(session);
+          }).finally(() => {
+            if (session._stallDecision === decision) session._stallDecision = null;
           });
         }
       } else if (assistantCtxTokens) {
@@ -11734,9 +11741,9 @@ function journalOnMedia(session, media, ctx) {
 // released with its original text (lib/queue-edit-hold.js).
 const QUEUE_EDIT_HOLD_MS = Number(process.env.MATRON_QUEUE_EDIT_HOLD_MS) || DEFAULT_EDIT_HOLD_MS;
 
-// An edit hold ended (saved, cancelled or expired). If the agent went idle
-// while the message was held, nothing else will flush the queue, so deliver
-// it now — exactly what the turn end would have done.
+// An edit hold ended (saved, cancelled or expired), or a menu that ends no
+// turn closed (flushWhenMenuCloses). If the agent is idle, nothing else will
+// flush the queue, so deliver it now — exactly what the turn end would have done.
 function queueEditHoldReleased(session) {
   // The same "genuinely free" test room delivery uses: an open TUI menu or a
   // resume hold clears busy but must not have queued text typed into it.
@@ -12574,7 +12581,7 @@ async function fireAutoResume(roomId, convoId, slot) {
   persistControlState(session);
   // A deferred model recovery is retried as a recovery, not as a turn on
   // the still-unavailable model.
-  if (slot.kind === 'bad_model') { recoverBadModel(session); return; }
+  if (slot.kind === 'bad_model') { recoverBadModel(session, { prior: slot.prior || null }); return; }
   // Likewise a deferred Fable-stall switch: retried, and when it no longer
   // applies the session goes back to waiting for its reset.
   if (slot.kind === 'fable_switch') {
@@ -12614,6 +12621,7 @@ function runAutoResumeSweep(now = Date.now()) {
   for (const [roomId, session] of sessions) {
     if (!session.alive || !session._autoResume) continue;
     seen.add(roomId);
+    if (session._stallDecision) continue;
     if (autoResumeDue(session._autoResume, now)) void fireAutoResume(roomId, journalConvoIdFor(session), session._autoResume);
   }
   let records;
@@ -12802,15 +12810,18 @@ function startHeapGuard() {
 // otherwise inject a turn hours later into a session that had moved on).
 function bringAutoResumeForward(session) {
   if (!session?._autoResume) return;
-  session._autoResume = { ...session._autoResume, at: new Date().toISOString() };
+  // A switch still waiting for its retry is off: what it displaced goes.
+  session._autoResume = { ...(carryOnOf(session._autoResume) || session._autoResume), at: new Date().toISOString() };
   persistControlState(session);
 }
 
 // §4: the model this session was on is unavailable here. Once per stall:
 // switch to the default model (explicit:false — a later assignment may
 // change it again) and carry on; a second failure is left for a human.
-function recoverBadModel(session) {
+function recoverBadModel(session, { prior = undefined } = {}) {
   if (session.agent === AGENT_CODEX) return;
+  // As in switchFableStall: a retry passes the carry-on it already held.
+  const displaced = carryOnOf(prior === undefined ? session._autoResume : prior);
   if (session._badModelRecovered) {
     postControlNotice(session, '⚠️ The default model is not available either — this session needs a person (or the Coordinator) to pick a model with /model.');
     return;
@@ -12822,7 +12833,7 @@ function recoverBadModel(session) {
     // Refused (a resume hold, a busy turn, a TUI not ready): the one
     // recovery is NOT spent. Retry through the sweep in a minute — the
     // carry-on will hit the bad model again and land back here, free.
-    session._autoResume = { at: new Date(Date.now() + 60_000).toISOString(), kind: 'bad_model', text: BAD_MODEL_RECOVERY_TEXT };
+    session._autoResume = { at: new Date(Date.now() + 60_000).toISOString(), kind: 'bad_model', text: BAD_MODEL_RECOVERY_TEXT, ...(displaced ? { prior: displaced } : {}) };
     persistControlState(session);
     postControlNotice(session, '🛠 The model this session was on is no longer available — the switch to the default model will be retried in a minute.');
     return;
@@ -12839,7 +12850,7 @@ function recoverBadModel(session) {
   // of it (Bugbot), and a print-mode switch has just recreated the
   // process. The slot replaces any earlier one, so exactly one carry-on
   // follows, once the session is settled and free.
-  next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', text: BAD_MODEL_RECOVERY_TEXT };
+  next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', ...carryOnAfterSwitch(displaced, BAD_MODEL_RECOVERY_TEXT) };
   persistControlState(next);
   postControlNotice(next, '🛠 The model this session was on is no longer available — switched to the default model; carrying on once the switch has settled.');
 }
@@ -12862,7 +12873,7 @@ function switchFableStall(session, { retry = 0, prior = undefined } = {}) {
   if (session._fableStallSwitched) return false;
   // The slot this switch displaces: the reset carry-on, possibly carrying a
   // Coordinator's message. A retry passes the one it already held.
-  const displaced = prior === undefined ? session._autoResume : prior;
+  const displaced = carryOnOf(prior === undefined ? session._autoResume : prior);
   const fb = stallModelFallback({ stall: session._stall, model: session._modelAlias || session.currentModel, lines: usageLimitsCache.lines });
   if (!fb) return false;
   const when = fb.resetsAt ? ` (Fable resets ${new Date(fb.resetsAt).toUTCString().replace(/:\d\d GMT$/, ' UTC')})` : '';
@@ -12884,8 +12895,7 @@ function switchFableStall(session, { retry = 0, prior = undefined } = {}) {
   next._fableStallSwitched = true;
   // A Coordinator's carry-on for this stall is still the message to send:
   // the switch is what lifts the limit.
-  const text = displaced?.source === 'coordinator' && displaced.text ? displaced.text : FABLE_SWITCH_TEXT;
-  next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', text };
+  next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', ...carryOnAfterSwitch(displaced, FABLE_SWITCH_TEXT) };
   persistControlState(next);
   postControlNotice(next, `🛠 Fable weekly limit reached${when} — switched this session to Opus; carrying on once the switch has settled.`);
   return true;
@@ -12963,7 +12973,7 @@ async function journalControlSession(rawParams, { fromDeviceId } = {}) {
       postControlNotice(session, controlNotice(params, { phase: 'deferred', agent: session.agent }), controlNoticeKind(params.action));
       return { ok: true, result: { applied: 'deferred', box } };
     case 'schedule':
-      session._autoResume = { at: plan.at, text: plan.text, kind: 'usage_limit', source: 'coordinator', ...(plan.carryOnId ? { carryOnId: plan.carryOnId } : {}) };
+      session._autoResume = armFromCoordinator(plan, session._autoResume);
       persistControlState(session);
       postControlNotice(session, controlNotice(params, { phase: 'scheduled', resetsAt: plan.at, agent: session.agent }), controlNoticeKind(params.action));
       return { ok: true, result: { applied: 'scheduled', at: plan.at, box } };
@@ -13126,7 +13136,7 @@ function drainDeferredControls(session) {
           settle(current, kind);
           postControlNotice(current, controlNotice(params, { error: plan.detail || plan.code, agent: current.agent }), controlNoticeKind(params.action), { failed: true });
         } else if (plan.kind === 'schedule') {
-          current._autoResume = { at: plan.at, text: plan.text, kind: 'usage_limit', source: 'coordinator', ...(plan.carryOnId ? { carryOnId: plan.carryOnId } : {}) };
+          current._autoResume = armFromCoordinator(plan, current._autoResume);
           settle(current, kind);
           postControlNotice(current, controlNotice(params, { phase: 'scheduled', resetsAt: plan.at, agent: current.agent }), controlNoticeKind(params.action));
         }
@@ -13195,7 +13205,10 @@ function flushWhenMenuCloses(session) {
       return;
     }
     iv.off('pty-data', onData);
-    if (current && closed) maybeFlushRoomDelivery(session);
+    if (!current || !closed) return;
+    // The queue goes first, as at a turn's end: a Coordinator turn waits there.
+    if (session.queuedMessages?.length) queueEditHoldReleased(session);
+    else maybeFlushRoomDelivery(session);
   };
   setTimeout(look, MENU_CLOSE_LOOK_MS);
 }

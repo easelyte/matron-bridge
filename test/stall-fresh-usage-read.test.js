@@ -9,7 +9,7 @@ import { mergeUsageReading, parseUsageLimits } from '../lib/usage-limits.js';
 import { stallModelFallback } from '../lib/fable-fallback.js';
 import { stallResetsAt } from '../lib/stall-detector.js';
 import { accountKey, reconcileLimitsIdentity } from '../lib/box-status.js';
-import { armFromStall, FABLE_SWITCH_TEXT } from '../lib/auto-resume.js';
+import { armFromStall, carryOnAfterSwitch, carryOnOf, FABLE_SWITCH_TEXT } from '../lib/auto-resume.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 function between(from, to) {
@@ -45,7 +45,7 @@ function setup() {
     claudeLogin: { revision: () => 1, snapshot: () => ({ state: 'ok' }), ok() {}, fail() {} },
     readClaudeLogin: async () => ({ loggedIn: true }),
     fetchUsageLimitsText: () => new Promise((resolve, reject) => { reads.push({ resolve, reject }); }),
-    parseUsageLimits, mergeUsageReading, stallModelFallback, stallResetsAt, armFromStall, FABLE_SWITCH_TEXT,
+    parseUsageLimits, mergeUsageReading, stallModelFallback, stallResetsAt, armFromStall, carryOnAfterSwitch, carryOnOf, FABLE_SWITCH_TEXT,
     isClaudeSubscriptionBanner: () => true, lastClaudeLoginProbe: 0, CLAUDE_LOGIN_PROBE_MIN_MS: 0,
     usageMissLog: { ok() {}, miss() {} }, publishBoxStatus() {}, debug() {},
     controlOccupied: () => false, journalSessionCommandCtx: () => ({ sendReply() {} }),
