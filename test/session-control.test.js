@@ -125,6 +125,9 @@ describe('notices', () => {
     expect(controlNotice(P('compact', { reason: 'context at 92%' }), { phase: 'deferred' })).toBe('🛠 Coordinator (alice-mac): compacting this session once this turn finishes — context at 92%');
     expect(controlNotice(P('set_model', { model: 'sonnet' }), { phase: 'now', agent: 'claude' })).toBe('🛠 Coordinator (alice-mac): switching the model to Sonnet');
     expect(controlNotice(P('set_model', { agent: 'codex', model: 'gpt-5-codex' }), { phase: 'now', agent: 'claude' })).toBe('🛠 Coordinator (alice-mac): switching this session to Codex, then switching the model to gpt-5-codex');
+    expect(controlNotice(P('carry_on', { message: 'x', when: 'after_limit_reset' }), {
+      phase: 'scheduled', resetsAt: '2026-09-29T15:00:00Z', zone: 'Europe/Paris',
+    })).toContain('resets at 5:00 PM Paris');
     expect(controlNotice(P('carry_on', { message: 'x', when: 'after_limit_reset' }), { phase: 'scheduled', resetsAt: '2026-09-29T15:00:00Z' })).toBe('🛠 Coordinator (alice-mac): carry on once the usage limit resets at 15:00 UTC: “x”');
     expect(controlNotice(P('carry_on', { message: 'x', when: 'now' }), { phase: 'applied' })).toBe('🛠 Coordinator (alice-mac): carry on: “x” (now that the session is free)');
     expect(controlNotice(P('carry_on', { message: 'y'.repeat(200), when: 'now' }), { phase: 'now' })).toBe(`🛠 Coordinator (alice-mac): carry on: “${'y'.repeat(159)}…”`);

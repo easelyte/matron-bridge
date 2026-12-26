@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { renderHomeZone, sentNote, userZone, validZone } from '../lib/user-time.js';
+import { datedTime, expiryTime, formatTimerFireAt, resetTime, resumedZone, renderHomeZone, sentNote, sessionDate, userZone, validZone } from '../lib/user-time.js';
 import { agentBlocks, tagSentNote, planQueueFlush } from '../lib/queue-flush.js';
 
 const ts = Date.UTC(2026, 11, 26, 14, 15);
@@ -46,5 +46,37 @@ describe('private user time', () => {
       expect(plan.mirrorText).toBe('edited\n\nroutine\n\ncaption');
       expect(JSON.stringify(queue)).not.toContain('time');
     }
+  });
+});
+
+describe('local bridge times', () => {
+  it('only carries a device zone through a resume of the same conversation', () => {
+    const saved = { journalConvoId: 'c1', lastUserZone: paris };
+    expect(resumedZone(saved, 'c1')).toBe(paris);
+    expect(resumedZone(saved, 'c2')).toBeNull();
+    expect(resumedZone({ ...saved, lastUserZone: 'bad' }, 'c1')).toBeNull();
+    expect(resumedZone({}, 'c1')).toBeNull();
+  });
+
+  it('uses the calendar day in the named zone, even across a UTC day boundary', () => {
+    const createdAt = Date.parse('2026-12-26T22:30Z');
+    const fireAt = Date.parse('2026-12-26T23:15Z');
+    expect(formatTimerFireAt({ createdAt, fireAt }, paris)).toBe('Dec 27, 2026, 12:15 AM Paris');
+    expect(formatTimerFireAt({ createdAt, fireAt: Date.parse('2026-12-27T00:15Z') }, home)).toBe('7:15 PM New York');
+    const fire = new Date(fireAt);
+    const fallback = fire.toDateString() === new Date(createdAt).toDateString()
+      ? fire.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+      : fire.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+    expect(formatTimerFireAt({ createdAt, fireAt }, null)).toBe(fallback);
+  });
+
+  it('renders session dates, expirations and model resets on the correct side of midnight', () => {
+    const t = Date.parse('2026-12-26T23:15Z');
+    for (const render of [datedTime, expiryTime, sessionDate, resetTime]) {
+      expect(render(t, paris)).toBe('Dec 27, 2026, 12:15 AM Paris');
+    }
+    expect(sessionDate(t, null)).toBe('2026-12-26 23:15');
+    expect(resetTime(t)).toBe('Sat, 26 Dec 2026 23:15 UTC');
+    expect(expiryTime(t)).toBe(new Date(t).toISOString());
   });
 });

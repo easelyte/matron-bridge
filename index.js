@@ -127,7 +127,7 @@ import { createMemoryLookup } from './lib/memory-lookup.js';
 import { formatProposalOutcome } from './lib/memory-format.js';
 import { createUserDefaultsLookup, defaultDeclinedText, defaultOfferFor, defaultSavedText, effectiveDefaultEffort, effectiveDefaultModel } from './lib/user-defaults.js';
 import { createBoxDefaultsStore, createBoxDefaultsSetter, resolveDefaultAgent, boxModelFor, boxEffortFor, codexEnvDefaults } from './lib/box-defaults.js';
-import { renderHomeZone, sentNote } from './lib/user-time.js';
+import { formatTimerFireAt, localLimitLines, renderHomeZone, resetTime, resumedZone, sentNote, sessionDate, userZone } from './lib/user-time.js';
 import { createUserSettings } from './lib/user-settings.js';
 import { createJournalIdentity } from './lib/journal-identity.js';
 import { trackerUrlBase, renderTrackerLinks } from './lib/tracker-links.js';
@@ -202,7 +202,7 @@ import { createEffortDefaultGuard } from './lib/claude-effort-default.js';
 // formatDuration aliased: index.js has its own uptime formatDuration (no
 // day unit); timer feedback uses the lib's day-aware one so "/timer 7d"
 // reads "7d", not "168h".
-import { parseTimerCommand, formatDuration as formatTimerDuration, createTimerStore, timerCancelButton, timerSendNowButton, timerPromptId, keepAwakeMarker } from './lib/timer-command.js';
+import { parseTimerCommand, timerListLine, formatDuration as formatTimerDuration, createTimerStore, timerCancelButton, timerSendNowButton, timerPromptId, keepAwakeMarker } from './lib/timer-command.js';
 import { formatRepeat } from './lib/daily-repeat.js';
 import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand, SLEEP_NOT_CONFIGURED } from './lib/sleep-command.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
@@ -1349,12 +1349,15 @@ const userSettings = createUserSettings({
   baseUrl: journalHttpBase,
   token: _journalToken,
 });
+const zoneFor = session => userZone(session, userSettings.timeZone());
+
 // The "MATRON.md: …" line (lib/matron-md.js) for the messages that say what
 // a session started with; empty when the spawn found no MATRON.md.
 const matronMdNote = (session) => {
   const line = matronMdStatusLine(session?.matronMd);
   return line ? `\n${line}` : '';
 };
+
 const noticesBlockNow = ({ coordinator, coordinatorOnly = false }) => trackerLinksNow(renderNoticesBlock(NOTICES_BLOCKS, { enabled: userSettings.notices(), coordinator: coordinator === true, coordinatorOnly }));
 
 // Tracker links in what agents write (lib/tracker-links.js): the journal's
@@ -1471,6 +1474,7 @@ console.log(approvalGate.enabled ? `approval gate: on, ${approvalGate.keyCount()
 // unlock window; lockdown after repeated forged approvals applies either way.
 const BOX_LOCK_FILE = path.join(os.homedir(), '.matron-bridge-box-lock.json');
 const boxLock = approvalGate.enabled ? createBoxLock({
+  homeZone: userSettings.timeZone,
   gate: approvalGate,
   locked: APPROVAL_CONFIG.locked,
   maxMinutes: APPROVAL_CONFIG.unlockMaxMinutes,
@@ -2085,6 +2089,7 @@ function persistSession(roomId, sessionId, workdir, originRoomId, extra) {
   // when a stalled session is idle): carried here, restored on resume, and
   // cleared by the next real assistant record.
   if (live) derived._stall = live._stall || null;
+  if (live) derived.lastUserZone = live.lastUserZone ?? null;
   // Parked Coordinator controls and the automatic carry-on survive a restart
   // the same way (spec 2026-09-29 coordinator session control, Decisions).
   if (live) derived._deferredControls = live._deferredControls || null;
@@ -3162,6 +3167,7 @@ function journalStatus(session) {
     // Explicitly clear a prior provider's limits, including on fetch failure.
     status.limits = codexStatusLimits;
   }
+  if (status.limits?.length) status.limits = localLimitLines(status.limits, zoneFor(session));
   if (Object.keys(status).length === 0) return;
   // Stamp only when the frame actually left the bridge — a publish dropped
   // by the socket layer (journal down, unserializable) must not eat the next
@@ -3754,6 +3760,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     // --session-id on an already-persisted id (#136 / PR #151).
     _sessionConfirmed: identity.resumed,
     journalConvoId: printJournalConvoId,
+    lastUserZone: resumedZone(persistedMode, printJournalConvoId),
     _agentSessions: mergeAgentStates({}, options.agentSessions || persistedMode?.agentSessions),
     _agentHistoryCursor: 0,
     busy: false,
@@ -4161,6 +4168,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     // journal protocol and existing persistence/routing code.
     claudeSessionId: resumeSessionId || null,
     journalConvoId: codexJournalConvoId,
+    lastUserZone: resumedZone(persisted, codexJournalConvoId),
     _agentSessions: mergeAgentStates({}, options.agentSessions || persisted?.agentSessions),
     _agentHistoryCursor: 0,
     busy: false,
@@ -4863,6 +4871,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     restartCount: 0,
     claudeSessionId: sessionId,
     journalConvoId: ivJournalConvoId,
+    lastUserZone: resumedZone(persistedForRoom, ivJournalConvoId),
     _agentSessions: mergeAgentStates({}, options.agentSessions || persistedForRoom?.agentSessions),
     _agentHistoryCursor: 0,
     busy: false,
@@ -10009,7 +10018,7 @@ async function handleCommand(roomId, text, sendReply) {
       const activeId = currentSession?.claudeSessionId;
 
       const plainList = items.map((s, i) => {
-        const date = new Date(s.modified).toISOString().replace('T', ' ').slice(0, 16);
+        const date = sessionDate(s.modified, zoneFor(currentSession));
         const shortId = s.sessionId.slice(0, 8);
         const active = s.sessionId === activeId ? ' ⚡' : '';
         const desc = s.summary ? ` — ${s.summary}` : '';
@@ -10482,14 +10491,14 @@ async function handleCommand(roomId, text, sendReply) {
             ? await refreshCodexMetadata(active, { force: true })
             : await codexAccountReader.read(DEFAULT_WORKDIR, { force: true });
           const fallback = metadata.limitsError || 'No Codex subscription limits were returned for this account. API-key accounts may not have subscription limits.';
-          const { plain } = formatLimits({ ok: metadata.limits.length > 0, lines: metadata.limits }, fallback);
+          const { plain } = formatLimits({ ok: metadata.limits.length > 0, lines: metadata.limits }, fallback, zoneFor(active));
           await sendReply(plain);
           break;
         }
         const cwd = active?.workdir || DEFAULT_WORKDIR;
         const raw = await fetchUsageLimitsText(cwd);
         const parsed = parseUsageLimits(raw);
-        const { plain } = formatLimits(parsed, raw);
+        const { plain } = formatLimits(parsed, raw, zoneFor(active));
         await sendReply(plain);
       } catch (e) {
         await sendReply(`Couldn't fetch usage limits: ${e.message}`);
@@ -10520,7 +10529,7 @@ async function handleCommand(roomId, text, sendReply) {
       }
       // Slice (don't rejoin parts): the scheduled message must keep the
       // user's original spacing.
-      const parsed = parseTimerCommand(text.slice(parts[0].length));
+      const parsed = parseTimerCommand(text.slice(parts[0].length), Date.now(), zoneFor(session));
       if (parsed.kind === 'error') {
         await sendReply(parsed.message);
         break;
@@ -10529,7 +10538,7 @@ async function handleCommand(roomId, text, sendReply) {
         const record = timerStore.add({ convoId, roomId, text: parsed.message, delayMs: parsed.delayMs });
         // See formatTimerFireAt for why the timezone name and (sometimes)
         // the date ride along.
-        const at = formatTimerFireAt(record);
+        const at = formatTimerFireAt(record, zoneFor(session));
         const summary =
           `⏰ Timer #${record.id} set — will send "${parsed.message}" in ${formatTimerDuration(parsed.delayMs)} (at ${at}). ` +
           `It survives session restarts and idle reaping.`;
@@ -10572,9 +10581,8 @@ async function handleCommand(roomId, text, sendReply) {
       }
       // A daily reminder the agent set (reminder_create repeat: "daily") shows
       // up here too; say it repeats, and that "in" is its next fire.
-      const lines = active.map(t => t.repeat
-        ? `#${t.id} — ${formatRepeat(t.repeat)}, next in ${formatTimerDuration(t.fireAt - Date.now())}: "${t.text}"`
-        : `#${t.id} — in ${formatTimerDuration(t.fireAt - Date.now())}: "${t.text}"`);
+      const zone = zoneFor(session);
+      const lines = active.map(t => timerListLine(t, zone));
       await sendReply(`⏰ Timers for this conversation:\n${lines.join('\n')}\n\n/timer cancel <id|all> to cancel.`);
       break;
     }
@@ -12266,21 +12274,6 @@ function startPowerHold() {
   setInterval(refreshPowerHold, POWER_HOLD_TICK_MS).unref();
 }
 
-// Wall-clock rendering of a timer's fire time, including the timezone name
-// ("12:26 AM UTC") — the server's clock is rarely the user's, so a bare time
-// is ambiguous, and echoing the resolved moment is the only thing that
-// catches a host/phone timezone mismatch on `/timer 00:10 <message>`.
-// Same-day timers show just the time; anything landing on another local
-// day adds the date. Keyed on the calendar day rather than ">=24h" because
-// a clock time that rolled to tomorrow is under 24h away yet still not
-// today — "at 12:10 AM" alone would read as tonight.
-function formatTimerFireAt(record) {
-  const fireAt = new Date(record.fireAt);
-  return fireAt.toDateString() === new Date(record.createdAt).toDateString()
-    ? fireAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
-    : fireAt.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
-}
-
 // A timer's Send-now / Cancel card as the journal prompt it is published as:
 // the default {question, options, mode} shape, tagged `blocking: false` —
 // no agent or turn waits on it, so the journal never lists it as an
@@ -12313,10 +12306,10 @@ async function announceAgentReminder(session, record) {
   const hold = record.holdAwake ? ' It keeps this box awake (and the session un-reaped) until then.' : '';
   const summary = record.repeat
     ? `⏰ The agent set itself a daily reminder #${record.id} — ${formatRepeat(record.repeat)}, ` +
-      `first in ${formatTimerDuration(record.fireAt - Date.now())} (at ${formatTimerFireAt(record)}): "${record.text}". ` +
+      `first in ${formatTimerDuration(record.fireAt - Date.now())} (at ${formatTimerFireAt(record, zoneFor(session))}): "${record.text}". ` +
       'Send now delivers it once extra and never moves the schedule; Cancel stops it for good.'
     : `⏰ The agent set itself reminder #${record.id} — in ${formatTimerDuration(record.fireAt - Date.now())} ` +
-      `(at ${formatTimerFireAt(record)}): "${record.text}".${hold}`;
+      `(at ${formatTimerFireAt(record, zoneFor(session))}): "${record.text}".${hold}`;
   if (session.sendButtonMessage) {
     await session.sendButtonMessage(
       summary,
@@ -12890,7 +12883,7 @@ function switchFableStall(session, { retry = 0, prior = undefined } = {}) {
   const displaced = carryOnOf(prior === undefined ? session._autoResume : prior);
   const fb = stallModelFallback({ stall: session._stall, model: session._modelAlias || session.currentModel, lines: usageLimitsCache.lines });
   if (!fb) return false;
-  const when = fb.resetsAt ? ` (Fable resets ${new Date(fb.resetsAt).toUTCString().replace(/:\d\d GMT$/, ' UTC')})` : '';
+  const when = fb.resetsAt ? ` (Fable resets ${resetTime(fb.resetsAt, zoneFor(session))})` : '';
   const ctx = journalSessionCommandCtx(session);
   const switched = !controlOccupied(session)
     && applyModelSwitch(session.roomId, session, fb.model, { sendReply: ctx.sendReply, explicit: false });
@@ -12989,7 +12982,7 @@ async function journalControlSession(rawParams, { fromDeviceId } = {}) {
     case 'schedule':
       session._autoResume = armFromCoordinator(plan, session._autoResume);
       persistControlState(session);
-      postControlNotice(session, controlNotice(params, { phase: 'scheduled', resetsAt: plan.at, agent: session.agent }), controlNoticeKind(params.action));
+      postControlNotice(session, controlNotice(params, { phase: 'scheduled', resetsAt: plan.at, zone: zoneFor(session), agent: session.agent }), controlNoticeKind(params.action));
       return { ok: true, result: { applied: 'scheduled', at: plan.at, box } };
     case 'apply': {
       postControlNotice(session, controlNotice(params, { phase: 'now', agent: session.agent }), controlNoticeKind(params.action));
@@ -13152,7 +13145,7 @@ function drainDeferredControls(session) {
         } else if (plan.kind === 'schedule') {
           current._autoResume = armFromCoordinator(plan, current._autoResume);
           settle(current, kind);
-          postControlNotice(current, controlNotice(params, { phase: 'scheduled', resetsAt: plan.at, agent: current.agent }), controlNoticeKind(params.action));
+          postControlNotice(current, controlNotice(params, { phase: 'scheduled', resetsAt: plan.at, zone: zoneFor(current), agent: current.agent }), controlNoticeKind(params.action));
         }
       }
     } finally {
@@ -14599,6 +14592,7 @@ function resumePersistedSession(roomId, prev, { skipJournalMirror = false } = {}
 // a secret arriving after the idle reaper has been through wakes the session
 // exactly as an item reply does.
 const secretRequests = createSecretRequests({
+  zoneFor,
   load: () => (fs.existsSync(SECRET_REQUESTS_FILE) ? JSON.parse(fs.readFileSync(SECRET_REQUESTS_FILE, 'utf-8')) : null),
   // 0600: the file names every open request, its room and its item. Not
   // secret, but not other local users' business either.
@@ -15136,6 +15130,7 @@ const sharingHandlers = createSharingHandlers({
 // The two consent_* tool routes (lib/consent-tools.js), mounted below.
 const consentHandlers = createConsentHandlers({
   sessions,
+  zoneFor,
   journalConvoIdFor,
   client: consentClient,
   // The journal's current role holder counts too (Bugbot): a session that
@@ -15275,6 +15270,7 @@ const planItems = createPlanApprovalItems({
 // face on the /timer store, so a reminder outlives the idle reaper, a
 // restart and a VM idle-stop (the dev host wakes the box for it).
 const reminderHandlers = createReminderHandlers({
+  homeZone: userSettings.timeZone,
   sessions,
   journalConvoIdFor,
   timerStore,
@@ -16307,7 +16303,7 @@ const apiServer = createServer(async (req, res) => {
             filed = await itemsClient.create({
               kind: 'question',
               title: viewItemTitle(label),
-              body: viewItemBody({ label, expiresAt }),
+              body: viewItemBody({ label, expiresAt, zone: zoneFor(activeSession) }),
               labels: [VIEW_LABEL],
               links: [{ title: 'View secret', url: made.appLink }],
               actions: [VIEW_ACTION],

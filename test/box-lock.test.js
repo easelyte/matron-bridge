@@ -14,7 +14,7 @@ const MIN = 60 * 1000;
 const temps = [];
 afterEach(() => { while (temps.length) temps.pop().cleanup(); });
 
-function box({ locked = true, maxMinutes = 120, reuse = null } = {}) {
+function box({ homeZone, locked = true, maxMinutes = 120, reuse = null } = {}) {
   const t = reuse?.t ?? tempKeys();
   if (!reuse) temps.push(t);
   const clock = reuse?.clock ?? { now: SIGNED_AT + 1000 };
@@ -25,7 +25,7 @@ function box({ locked = true, maxMinutes = 120, reuse = null } = {}) {
   const fileNotice = vi.fn();
   const onChange = vi.fn();
   const lock = createBoxLock({
-    gate, locked, maxMinutes, now: () => clock.now, stateFile: path.join(t.dir, 'lock.json'),
+    gate, locked, maxMinutes, homeZone, now: () => clock.now, stateFile: path.join(t.dir, 'lock.json'),
     boxName: () => 'box-a', fileNotice, onChange, log: silent,
   });
   return { lock, gate, clock, t, fileNotice, onChange };
@@ -191,6 +191,13 @@ gatedDescribe('lockdown', () => {
     expect(fileNotice.mock.calls[0][0].body.split('\n')[0]).toBe('Box: box-a');
     expect(fileNotice.mock.calls[0][0].labels).toEqual(['box-lockdown']);
     expect(lock.report()).toEqual({ on: true, until: null, lockdown_until: clock.now + 30 * MIN });
+  });
+
+  it('uses home time on the account notice and keeps the wire expiry numeric', () => {
+    const { lock, clock, fileNotice } = box({ homeZone: () => 'Asia/Tokyo' });
+    for (let i = 0; i < 3; i++) lock.unlock(forged(clock));
+    expect(fileNotice.mock.calls[0][0].body).toContain('Tokyo');
+    expect(lock.report().lockdown_until).toBe(clock.now + 30 * MIN);
   });
 
   it('a statement from a key that is not pinned on this box never counts: an enrolled device the operator did not pin is honest', () => {
