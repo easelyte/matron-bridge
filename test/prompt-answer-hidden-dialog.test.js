@@ -1282,6 +1282,62 @@ describe('while an answer is still going in', () => {
       expect(h.session.iv.listenerCount('pty-data')).toBe(0);
     });
 
+    describe('with a Coordinator turn in the message queue', () => {
+      const ROLE = 'You are now the Coordinator.';
+      const queued = async () => {
+        const h = await arrive();
+        const { session, context } = h;
+        session.roomId = 'room';
+        h.sent = [];
+        Object.assign(context, {
+          sessions: new Map([['room', session]]),
+          journalQueueMedia: async (s, { blocks }) => { (s.queuedMessages ||= []).push(blocks); },
+          sendTextToSession: vi.fn(),
+          flushPendingSessionQueue: vi.fn((s) => {
+            h.sent.push(...s.queuedMessages.map(([block]) => block.text));
+            s.queuedMessages = null;
+            s.busy = true;
+            return true;
+          }),
+        });
+        session._pendingPromptAnswerDelivery = {};
+        await vm.runInContext(`${sourceOf('queueEditHoldReleased')}\n${sourceOf('deliverCoordinatorTurn')}\ndeliverCoordinatorTurn`, context)(session, ROLE);
+        session._pendingPromptAnswerDelivery = null;
+        expect(context.sendTextToSession).not.toHaveBeenCalled();
+        expect(session.queuedMessages).toHaveLength(1);
+        return h;
+      };
+
+      it('sends it once the menu has closed, and the room message after that turn', async () => {
+        const h = await queued();
+        h.draw(IDLE, 1000);
+        expect(h.sent).toEqual([ROLE]);
+        expect(h.session.queuedMessages).toBeNull();
+        expect(h.injected).not.toHaveBeenCalled();
+        h.session.busy = false;
+        h.context.maybeFlushRoomDelivery(h.session);
+        expect(h.injected).toHaveBeenCalledOnce();
+      });
+
+      it('delivers the room message when the queue cannot go yet', async () => {
+        const h = await queued();
+        h.context.flushPendingSessionQueue = vi.fn(() => false);
+        h.draw(IDLE, 1000);
+        expect(h.context.flushPendingSessionQueue).toHaveBeenCalledOnce();
+        expect(h.session.queuedMessages).toHaveLength(1);
+        expect(h.injected).toHaveBeenCalledOnce();
+      });
+
+      it('leaves it for the end of the turn while Claude works on, and never types it into the next question', async () => {
+        for (const screen of ['\x1b[2J\x1b[H✻ Working… (esc to interrupt)\r\n? for shortcuts', `\x1b[2J\x1b[H${rawOf('yes-no')}`]) {
+          const h = await queued();
+          h.draw(screen, 8000);
+          expect(h.sent).toEqual([]);
+          expect(h.session.queuedMessages).toHaveLength(1);
+        }
+      });
+    });
+
     it('does not deliver it into the next question', async () => {
       const h = await arrive();
       h.draw(`\x1b[2J\x1b[H${rawOf('yes-no')}`, 8000);

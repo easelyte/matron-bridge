@@ -111,10 +111,10 @@ describe('a running turn only ever gains causes', () => {
     const send = fnBody('function sendToSession(');
     // The five dispatch failures after the turn starts pass the flag (the
     // fifth: a turn another person started that has no Codex guest thread to
-    // run in, refused after the turn began); the validation rejects before it
-    // pass nothing, so they never end a turn (among them: a message refused
-    // while an interactive permission dialog waits on its card, or while the
-    // answer to a menu is still going in).
+    // run in, refused after the turn began). The refusals before it pass
+    // preserveRunningTurn instead, so they never end a turn (among them: a
+    // message refused while an interactive permission dialog waits on its card,
+    // or while the answer to a menu is still going in).
     expect(send.match(/\{ restoreJournalState: true, beganTurn(, preserveRunningTurn: steering)? \}/g)).toHaveLength(5);
     expect(send.match(/reportSessionSendFailure\(/g)).toHaveLength(11);
   });
