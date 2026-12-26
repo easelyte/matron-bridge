@@ -114,7 +114,7 @@ describe('createJournalInputConsumer', () => {
     consumer(baseFrame({ type: 'item', seq: 7, payload }));
     expect(deps.routeItemToSession).toHaveBeenCalledTimes(1);
     const [session, item, ctx] = deps.routeItemToSession.mock.calls[0];
-    expect(session).toEqual({ claudeSessionId: 'convo-1' });
+    expect(session).toEqual({ claudeSessionId: 'convo-1', lastUserZone: null });
     expect(item).toEqual({ payload, seq: 7 });
     expect(ctx).toEqual({ username: 'alice', ts: 1000, sentTz: null });
     // agent-authored marker (the bridge's own API write echo): dropped
@@ -283,11 +283,16 @@ describe('createJournalInputConsumer', () => {
     expect(session.lastUserZone).toBe('Europe/Paris');
     consume(baseFrame({ seq: 2, sent_tz: '+05:00', payload: { body: 'hi', sent_tz: 'UTC' } }));
     expect(deps.routeTextToSession.mock.calls[1][2].sentTz).toBeNull();
+    expect(session.lastUserZone).toBeNull();
     consume(baseFrame({ seq: 3, sender: 'user:bob', sent_tz: 'UTC' }));
-    expect(session.lastUserZone).toBe('Europe/Paris');
+    expect(session.lastUserZone).toBeNull();
     consume(baseFrame({ seq: 4, type: 'prompt_reply', sent_tz: 'Asia/Tokyo', payload: { choice: 'yes' } }));
     expect(session.lastUserZone).toBe('Asia/Tokyo');
     expect(deps.routePromptReply.mock.calls[0][2]).not.toHaveProperty('sentTz');
+    consume(baseFrame({ seq: 5, type: 'prompt_reply', payload: { choice: 'yes' } }));
+    expect(session.lastUserZone).toBe('Asia/Tokyo');
+    consume(baseFrame({ seq: 6, payload: { body: 'hi' } }));
+    expect(session.lastUserZone).toBeNull();
   });
 
   it('routes a text event for a known session to routeTextToSession with the trimmed body and username', () => {
@@ -296,7 +301,7 @@ describe('createJournalInputConsumer', () => {
     consumer(baseFrame({ payload: { body: '  hello there  ' } }));
     expect(deps.routeTextToSession).toHaveBeenCalledTimes(1);
     const [session, body, ctx] = deps.routeTextToSession.mock.calls[0];
-    expect(session).toEqual({ claudeSessionId: 'convo-1' });
+    expect(session).toEqual({ claudeSessionId: 'convo-1', lastUserZone: null });
     expect(body).toBe('hello there');
     expect(ctx).toEqual({ username: 'alice', ts: 1000, sentTz: null, seq: 1, convoId: 'convo-1' });
   });
@@ -346,7 +351,7 @@ describe('createJournalInputConsumer', () => {
     }));
     expect(deps.routeTextToSession).toHaveBeenCalledTimes(1);
     const [session, body, ctx] = deps.routeTextToSession.mock.calls[0];
-    expect(session).toEqual({ claudeSessionId: 'convo-1' });
+    expect(session).toEqual({ claudeSessionId: 'convo-1', lastUserZone: null });
     expect(body).toBe('📌 Task #1 "x" — alice commented:\nhi');
     expect(ctx).toEqual({ username: 'alice', ts: 1000, sentTz: null, seq: 1, convoId: 'convo-1' });
   });
@@ -426,7 +431,7 @@ describe('createJournalInputConsumer', () => {
     consumer(baseFrame({ convo_id: 'convo-1', payload: { body: 'new /tmp/foo' } }));
     expect(deps.handleControlCommand).not.toHaveBeenCalled();
     expect(deps.routeTextToSession).toHaveBeenCalledWith(
-      { claudeSessionId: 'convo-1' }, 'new /tmp/foo', { username: 'alice', ts: 1000, sentTz: null, seq: 1, convoId: 'convo-1' },
+      { claudeSessionId: 'convo-1', lastUserZone: null }, 'new /tmp/foo', { username: 'alice', ts: 1000, sentTz: null, seq: 1, convoId: 'convo-1' },
     );
   });
 
@@ -804,7 +809,7 @@ describe('createJournalInputConsumer — auto-resume of reaped sessions (resumeS
     consumer(baseFrame({ payload: { body: '  hello again  ' } }));
     expect(deps.resumeSessionForConvo).toHaveBeenCalledWith('convo-1', { username: 'alice' });
     expect(deps.routeTextToSession).toHaveBeenCalledWith(
-      { claudeSessionId: 'convo-1', resumed: true }, 'hello again', { username: 'alice', ts: 1000, sentTz: null, seq: 1, convoId: 'convo-1' },
+      { claudeSessionId: 'convo-1', resumed: true, lastUserZone: null }, 'hello again', { username: 'alice', ts: 1000, sentTz: null, seq: 1, convoId: 'convo-1' },
     );
     expect(deps.noticeUnknownConvo).not.toHaveBeenCalled();
   });
@@ -1300,7 +1305,7 @@ describe('createJournalInputConsumer — media (file/image) routing', () => {
     consumer(fileFrame());
     expect(deps.routeMediaToSession).toHaveBeenCalledTimes(1);
     const [session, media, ctx] = deps.routeMediaToSession.mock.calls[0];
-    expect(session).toEqual({ claudeSessionId: 'convo-1' });
+    expect(session).toEqual({ claudeSessionId: 'convo-1', lastUserZone: null });
     expect(media).toEqual({
       type: 'file', blobRef: 'blob-1', contentType: 'application/pdf',
       name: 'report.pdf', size: 1234, dims: null, as_file: false, caption: null, batch: null,

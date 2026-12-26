@@ -80,6 +80,29 @@ describe('bridge send-now steering', () => {
 });
 
 describe('asynchronous question answer delivery', () => {
+  it('keeps each typed reply time with its answer through a retry, outside history and the queue preview', async () => {
+    const h = setup();
+    const queue = new CodexPromptQueue({
+      publish: () => true,
+      submitAsync: (...args) => h.context.submitCodexAsyncAnswer(h.session, ...args),
+    });
+    queue.addAsync('question', [{ title: 'What?' }, { title: 'Where?' }, { title: 'When?', options: ['Now'] }]);
+    queue.answer({ text: 'draft', note: 'first time' });
+    queue.answer({ text: 'here', note: 'second time' });
+    queue.answer({ choice: queue.active.options[0].value });
+    const body = 'What?\ndraft\n\nWhere?\nhere\n\nWhen?\nNow';
+    const input = 'What?\ndraft\nfirst time\n\nWhere?\nhere\nsecond time\n\nWhen?\nNow';
+    expect(h.session.codex.steer.mock.calls[0][0][0].text).toBe(input);
+    h.ack(false);
+    await settle();
+    expect(h.session.queuedMessages).toEqual([[{ type: 'text', text: body }]]);
+    h.context.flushQueue(h.session, h.session.queuedMessages, h.snapshot);
+    expect(h.session.codex.steer.mock.calls[1][0][0].text).toBe(input);
+    h.ack(true);
+    await settle();
+    expect(h.context.commitDispatchedUserTurn.mock.calls[0][1]).toBe(body);
+  });
+
   function question(h) {
     h.session.codexPrompts = new CodexPromptQueue({ publish: () => true,
       submitAsync: (text, causes) => h.context.submitCodexAsyncAnswer(h.session, text, causes) });

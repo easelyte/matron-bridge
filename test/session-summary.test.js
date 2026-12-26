@@ -4,6 +4,7 @@ import fsp from 'fs/promises';
 import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
+import { sentNote } from '../lib/user-time.js';
 import {
   extractSummaryFromContent,
   readSessionSummary,
@@ -25,6 +26,18 @@ function userLine(text) {
 }
 
 describe('extractSummaryFromContent (format pinned to the old sync implementation)', () => {
+  it('removes only the final sent line before shortening the title', () => {
+    const ts = Date.UTC(2026, 11, 26, 14, 15);
+    for (const note of [sentNote({ ts, sentTz: 'Europe/Paris' }), sentNote({ ts }, 'America/New_York')]) {
+      expect(extractSummaryFromContent(userLine('hello\n\n' + note))).toBe('hello');
+      expect(extractSummaryFromContent(userLine('hello\n' + note + '\nmore'))).toContain('hello\n[Matron: sent');
+    }
+    const words = 'hello\n[Matron: sent a message in Paris (Europe/Paris)]';
+    expect(extractSummaryFromContent(userLine(words))).toBe(words);
+    const example = sentNote({ ts, sentTz: 'Europe/Paris' }).replace('in Paris', 'in town');
+    expect(extractSummaryFromContent(userLine('hello\n' + example))).toBe('hello\n' + example);
+  });
+
   it('returns the first user text, trimmed', () => {
     const content = [
       JSON.stringify({ type: 'summary', summary: 'not this' }),
@@ -333,6 +346,8 @@ describe('index.js resume/sessions paths — no sync fs calls (source inspection
     expect(block).toContain('journalConvoIdFor(activeSession) === resumeConvoId');
     expect(block).toContain('agentSessions: inheritedAgentSessions');
     expect(block).toContain('journalConvoId: resumePersisted?.journalConvoId');
+    const beforeRename = block.slice(block.indexOf('const session = createSession('), block.indexOf('await updateRoomName(sessionRoomId, roomName)'));
+    expect(beforeRename).toContain('session.lastUserZone = resumedZone(resumePersisted, session.journalConvoId);');
     expect(block).toContain('journalConvoId: session.journalConvoId');
     // The persisted model is still what a plain /resume spawns on; an
     // explicit --model on the /resume overrides it.

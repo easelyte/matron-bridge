@@ -127,7 +127,7 @@ import { createMemoryLookup } from './lib/memory-lookup.js';
 import { formatProposalOutcome } from './lib/memory-format.js';
 import { createUserDefaultsLookup, defaultDeclinedText, defaultOfferFor, defaultSavedText, effectiveDefaultEffort, effectiveDefaultModel } from './lib/user-defaults.js';
 import { createBoxDefaultsStore, createBoxDefaultsSetter, resolveDefaultAgent, boxModelFor, boxEffortFor, codexEnvDefaults } from './lib/box-defaults.js';
-import { formatTimerFireAt, localLimitLines, renderHomeZone, resetTime, resumedZone, sentNote, sessionDate, userZone } from './lib/user-time.js';
+import { formatTimerFireAt, renderHomeZone, resetTime, resumedZone, sentNote, sessionDate, userZone } from './lib/user-time.js';
 import { createUserSettings } from './lib/user-settings.js';
 import { createJournalIdentity } from './lib/journal-identity.js';
 import { trackerUrlBase, renderTrackerLinks } from './lib/tracker-links.js';
@@ -3167,7 +3167,6 @@ function journalStatus(session) {
     // Explicitly clear a prior provider's limits, including on fetch failure.
     status.limits = codexStatusLimits;
   }
-  if (status.limits?.length) status.limits = localLimitLines(status.limits, zoneFor(session));
   if (Object.keys(status).length === 0) return;
   // Stamp only when the frame actually left the bridge — a publish dropped
   // by the socket layer (journal down, unserializable) must not eat the next
@@ -7518,6 +7517,13 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
     journalPublishUserItem(session, 'publishText', { body: journalText, from: 'user' });
   }
 
+  // The provider alone gets the send times. History, mirrors and the retry
+  // entries all keep the user's original words.
+  const originalBlocks = contentBlocks;
+  if (!foreign && !session.foreignTurn) {
+    contentBlocks = queuedEntries ? planQueueFlush(queuedEntries, agentBlocks).blocks : agentBlocks(contentBlocks);
+  }
+
   // /context-full is a bridge-only command — claude itself knows only
   // /context. Rewrite it here, the single choke point every input funnels
   // through (journal-routed text, queue flushes), and arm the one-shot flag
@@ -7531,13 +7537,6 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
       session._contextFullOnce = true;
       contentBlocks = [{ type: 'text', text: nativeContext }];
     }
-  }
-
-  // The provider alone gets the send times. History, mirrors and the retry
-  // entries all keep the user's original words.
-  const originalBlocks = contentBlocks;
-  if (!foreign && !session.foreignTurn) {
-    contentBlocks = queuedEntries ? planQueueFlush(queuedEntries, agentBlocks).blocks : agentBlocks(contentBlocks);
   }
 
   // A turn another person started on Codex runs in a thread of its own: the
@@ -9791,6 +9790,7 @@ async function handleCommand(roomId, text, sendReply) {
       });
       session.originRoomId = roomId;
       session.firstMessageCaptured = true; // don't re-rename on first message
+      session.lastUserZone = resumedZone(resumePersisted, session.journalConvoId);
       session.chatHistory = resumeHistory;
       session.pinnedSummaryText = resumePersisted?.pinnedSummaryText || '';
       session.pinnedSummaryEventId = resumePersisted?.pinnedSummaryEventId || null;
@@ -15289,6 +15289,7 @@ const reminderHandlers = createReminderHandlers({
 // as a notice in the Coordinator's own chat.
 sessionControlHandlers = createSessionControlHandlers({
   sessions,
+  zoneFor,
   publisher: journalPublisher,
   journalConvoIdFor,
   // Same test as the consent tools: the spawn-time flag, or the journal's

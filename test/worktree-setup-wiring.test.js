@@ -19,8 +19,8 @@ function block(startMarker, endMarker) {
 
 describe('worktree setup wiring in index.js', () => {
   it('a tap on the setup approval card is the bridge\'s, not a turn for the agent', () => {
-    const onItem = block('function journalOnItem(', 'itemTurnRouter(session, item, ctx)');
-    expect(onItem).toContain('worktreeSetup.isCardReply(item?.payload)');
+    const onItem = block('function journalOnItem(', 'itemTurnRouter(session, item,');
+    expect(onItem).toMatch(/if \(!integrationText && worktreeSetup\.isCardReply\(item\?\.payload\)\) \{[\s\S]*?\n    return;\n  \}/);
   });
 
   it('the consent card is filed after the session exists', () => {

@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { contextFullToNative } from '../lib/context-command.js';
 import * as steer from '../lib/claude-steer.js';
 import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { sendPrintInterrupt, applyInterruptAck } from '../lib/print-interrupt.js';
@@ -64,7 +65,7 @@ function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steer
     journalMediaRouter: { hasInflightMedia: () => false },
     markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, hasQueuedCompact, isCompactCommand, isCompactEntry, planQueueFlush, queueCauses, tagCauses, tagSentNote, sentNoteOf, agentBlocks, mergeIntoTurn, mergeCauses, beginOrJoinTurn,
     pendingMediaMirror: () => [],
-    contextFullToNative: () => null,
+    contextFullToNative,
     AGENT_CLAUDE: 'claude',
     restartLatch: undefined,
     inflightMarker: { touch: vi.fn(), noteTurnStart: vi.fn(), noteTurnEnd: vi.fn() },
@@ -133,6 +134,14 @@ const result = (text = 'done') => ({ type: 'result', result: text, usage: { inpu
 afterEach(() => vi.useRealTimers());
 
 describe('private timing at the transport', () => {
+  it('sends a queued /context-full as /context', () => {
+    const h = setup({ session: { busy: false } });
+    const entry = tagSentNote([{ type: 'text', text: '/context-full' }], 'private time');
+    h.context.dispatchMergedFlush(h.session, [entry]);
+    expect(JSON.parse(h.stdinWrite.mock.calls[0][0]).message.content).toEqual([{ type: 'text', text: '/context' }]);
+    expect(h.session._contextFullOnce).toBe(true);
+  });
+
   it('sends the note once to print mode while the steer history and queue stay clean', async () => {
     const h = setup();
     await h.context.journalRouteTextToSession(h.session, 'hello', { causes: userCause, note: 'private time' });

@@ -682,6 +682,7 @@ describe('index.js wiring', () => {
     expect(body).toContain('(sessionHasFreshCodexLimits(session) ? codexLimits.cache.lines : session._codexMetadata?.limits) || []');
     expect(body).toContain('limits: isCodex ? codexStatusLimits : (usageLimitsCache.lines || [])');
     expect(body).toContain('status.limits = codexStatusLimits;');
+    expect(body).not.toContain('localLimitLines(');
     expect(body).not.toContain('status.limits = session._codexMetadata');
   });
 
