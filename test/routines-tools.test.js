@@ -21,7 +21,7 @@ function fixture({ coordinator = true, list = { status: 200, data: { routines: [
 describe('routine handlers', () => {
   it('leaves the default zone to the journal when creating and editing a schedule', async () => {
     const { h, client } = fixture();
-    const { tz, ...fields } = triage;
+    const { tz: _tz, ...fields } = triage;
     await h.create({ roomId: '!r:s', ...fields });
     await h.update({ roomId: '!r:s', name: fields.name, schedule: '5 7 * * *' });
     expect(client.create.mock.calls[0][0]).not.toHaveProperty('tz');
