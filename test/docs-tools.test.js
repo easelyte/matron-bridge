@@ -170,6 +170,28 @@ describe('Docs journal calls', () => {
     }
   });
 
+  it.each([
+    ['create', 404, write],
+    ['create', 429, write],
+    ['edit', 404, edit],
+    ['edit', 503, edit],
+  ])('reports an unconfirmed %s if the retry after a lost reply returns %i', async (op, status, input) => {
+    const f = vi.fn()
+      .mockRejectedValueOnce(new Error('connection lost'))
+      .mockImplementation(() => json({ error: 'refused' }, status));
+    const { handle } = setup(f);
+    expect(await handle(op, input)).toEqual(unconfirmed);
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a stale edit when the retry after a lost reply says so', async () => {
+    const f = vi.fn()
+      .mockRejectedValueOnce(new Error('connection lost'))
+      .mockImplementation(() => json({ error: 'stale_version', current_version: 2 }, 409));
+    const { handle } = setup(f);
+    expect(await handle('edit', edit)).toMatchObject({ status: 409, body: { current_version: 2 } });
+  });
+
   it('does not retry an unconfirmed create after the session is replaced', async () => {
     const f = vi.fn().mockImplementationOnce(() => {
       sessions.set(caller.roomId, { ...session });
