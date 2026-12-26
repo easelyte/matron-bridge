@@ -3807,15 +3807,23 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
         continue;
       }
 
-      // Arguments, streaming deltas and results can all carry private Docs
-      // text, including records that have no tool name.
-      debug('Event:', event.type);
+      // Tool arguments can arrive in unnamed deltas, and tool results are
+      // keyed by call ID. Keep payloads from those records out of diagnostics.
+      if (event.event?.delta?.type === 'input_json_delta'
+          || event.message?.content?.some?.((b) => b?.type === 'tool_result' || isDocsTool(b?.name))
+          || isDocsTool(event.event?.content_block?.name)
+          || event.permission_denials?.some?.((d) => isDocsTool(d?.tool_name))) {
+        debug('Event:', event.type);
+      } else {
+        debug('Event:', JSON.stringify(event));
+      }
       handleClaudeEvent(session, event);
     }
   });
 
   proc.stderr.on('data', (chunk) => {
-    debug('Claude stderr bytes:', chunk.length);
+    const text = chunk.toString();
+    debug('stderr:', text);
   });
 
   // Slow-tool notices (lib/slow-tool-notice.js): one chat line when a tool
@@ -7547,7 +7555,9 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   const jsonMsg = CLAUDE_STEER_ENABLED
     ? buildSteerLine(contentBlocks, uuid)
     : JSON.stringify({ type: 'user', message: { role: 'user', content: contentBlocks } }) + '\n';
-  debug('Sending to stdin, characters:', jsonMsg.length);
+  debug('Sending to stdin:', jsonMsg.length > 1000
+    ? jsonMsg.slice(0, 500) + `... [${jsonMsg.length} chars total]`
+    : jsonMsg.trim());
   if (steering) noteSteerWritten(session, uuid, { blocks: contentBlocks, historyText, causes, queuedEntries });
   try {
     session.proc.stdin.write(jsonMsg, steering ? (error) => {
@@ -16461,7 +16471,7 @@ const apiServer = createServer(async (req, res) => {
             if (s.claudeSessionId === session_id && s.alive) { target = s; break; }
           }
         }
-        debug(`[IV] /turn-end target found=${!!target} bufLen=${target?.responseBuffer?.length ?? 0}`);
+        debug(`[IV] /turn-end target found=${!!target} buf="${target?.responseBuffer?.slice(0,60) || ''}"`);
         if (target) {
           // Drain the transcript tail synchronously so any assistant event
           // written just before the Stop hook is processed (and the
