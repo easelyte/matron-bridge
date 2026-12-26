@@ -3,6 +3,7 @@ import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { classifyScreen, PromptDetector } from '../lib/prompt-detector.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from '../lib/prompt-buttons.js';
+import { sendPromptPick } from '../lib/prompt-answer-delivery.js';
 import { effortAutoConfirmResponse } from '../lib/effort-tracker.js';
 
 const menu = 'Pick one:\n❯ 1. Yes\n  2. No';
@@ -14,7 +15,7 @@ function sourceOf(name) {
 function harness(prompt) {
   const session = { pendingInteractivePrompt: prompt, sendCallback: vi.fn(), iv: { respondToPrompt: vi.fn(() => true) } };
   const context = vm.createContext({ promptButtons, promptResponseForButton, resolveInteractivePromptChoice,
-    INCOMPLETE_PROMPT_NOTICE, joinHeldTurn: vi.fn(), recordUserAnswer: vi.fn(),
+    INCOMPLETE_PROMPT_NOTICE, sendPromptPick, joinHeldTurn: vi.fn(), recordUserAnswer: vi.fn(),
     noteEffortConfirmationAnswer: () => false, journalActivity: vi.fn(), journalSessionState: vi.fn(),
   });
   vm.runInContext(['journalRoutePromptReply', 'maybeResolveInteractivePrompt', 'handleUnclassifiedPrompt'].map(sourceOf).join('\n'), context);
@@ -176,7 +177,7 @@ it('does not add refused text to the held turn', () => {
   const h = harness(prompt);
   const start = source.indexOf('  const interactiveAnswer = session.iv');
   const end = source.indexOf('  if (session.pendingUnclassifiedPrompt &&', start);
-  vm.runInContext(`function route(session, trimmed, causes) { ${source.slice(start, end)} }`, h.context);
+  vm.runInContext(`function route(session, trimmed, causes, untilDelivered) { ${source.slice(start, end)} }`, h.context);
   h.context.route(h.session, '1', [{ seq: 123 }]);
   expect(h.context.joinHeldTurn).not.toHaveBeenCalled();
   expect(h.session.iv.respondToPrompt).not.toHaveBeenCalled();

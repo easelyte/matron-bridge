@@ -1718,3 +1718,90 @@ describe('item replies into a running Codex turn', () => {
     expect(interrupt).not.toHaveBeenCalled();
   });
 });
+
+describe('a message refused because a permission dialog waits on its card', () => {
+  const NOTICE = 'Answer the permission card first.';
+
+  function refused(overrides = {}) {
+    const turn = { causes: [{ kind: 'user' }] };
+    const h = setup({
+      session: {
+        proc: null, iv: { alive: true, sendText: vi.fn() }, currentTurn: turn, sendCallback: vi.fn(), ...overrides,
+      },
+    });
+    h.context.permissionDialogHidden = vi.fn(() => true);
+    h.context.permissionDialogNotice = vi.fn(() => NOTICE);
+    h.context.sendTextToSession = (session, text, opts) => h.context.sendToSession(session, [{ type: 'text', text }], opts);
+    return { ...h, turn };
+  }
+
+  function expectTurnKept({ session, context, turn }) {
+    expect(session.busy).toBe(true);
+    expect(session.currentTurn).toBe(turn);
+    expect(context.inflightMarker.noteTurnEnd).not.toHaveBeenCalled();
+    expect(context.journalSessionState).not.toHaveBeenCalled();
+    expect(context.journalActivity).not.toHaveBeenCalled();
+  }
+
+  it('leaves the running turn busy, with its in-flight marker', () => {
+    const h = refused();
+    expect(h.context.sendToSession(h.session, [{ type: 'text', text: 'hello' }], { causes: [{ kind: 'user' }] })).toBe(false);
+    expect(h.session.iv.sendText).not.toHaveBeenCalled();
+    expect(h.session.sendCallback).toHaveBeenCalledWith(expect.stringContaining(NOTICE));
+    expectTurnKept(h);
+  });
+
+  it('does so for a slash command that goes straight to the screen mid-turn', async () => {
+    const h = refused();
+    h.context.isIvSlashPassthrough = (text) => text === '/usage';
+    await h.context.journalRouteTextToSession(h.session, '/usage');
+    expect(h.session.iv.sendText).not.toHaveBeenCalled();
+    expect(h.session.sendCallback).toHaveBeenCalledWith(expect.stringContaining(NOTICE));
+    expectTurnKept(h);
+    // The turn is still running, so the next plain message waits in the queue.
+    await h.context.journalRouteTextToSession(h.session, 'and then this');
+    expect(h.session.queuedMessages).toHaveLength(1);
+  });
+
+  it('starts no turn on an idle session', () => {
+    const h = refused({ busy: false, currentTurn: null });
+    expect(h.context.sendToSession(h.session, [{ type: 'text', text: 'hello' }])).toBe(false);
+    expect(h.session.busy).toBe(false);
+    expect(h.session.currentTurn).toBe(null);
+    expect(h.context.inflightMarker.noteTurnStart).not.toHaveBeenCalled();
+  });
+});
+
+describe('a message refused before it is sent', () => {
+  const text = (value) => [{ type: 'text', text: value }];
+  const appServer = { proc: null, agent: 'codex', codex: { transport: 'app-server' } };
+  const cases = [
+    ['a photo in interactive mode', { proc: null, iv: { alive: true, sendText: vi.fn() } }, [{ type: 'image' }], /non-text attachment/],
+    ['a message while Codex sign-in waits', { ...appServer, _codexLoginId: 'login' }, text('hello'), /Complete Codex sign-in/],
+    ['a Codex /compact with instructions', appServer, text('/compact keep the plan'), /does not accept custom instructions/],
+    ['empty Codex input', appServer, text(''), /needs a text prompt/],
+  ];
+  function refuse(overrides, blocks) {
+    const h = setup({ session: { sendCallback: vi.fn(), ...overrides } });
+    h.context.codexInput = (input) => input.filter((block) => block.text);
+    expect(h.context.sendToSession(h.session, blocks)).toBe(false);
+    return h;
+  }
+
+  it.each(cases)('%s keeps the marker of a background job on an idle session', (_, overrides, blocks, notice) => {
+    const h = refuse({ ...overrides, busy: false, currentTurn: null }, blocks);
+    expect(h.session.sendCallback).toHaveBeenCalledWith(expect.stringMatching(notice));
+    expect(h.context.inflightMarker.noteTurnEnd).not.toHaveBeenCalled();
+    expect(h.context.inflightMarker.noteTurnStart).not.toHaveBeenCalled();
+    expect(h.session.busy).toBe(false);
+    expect(h.session.currentTurn).toBe(null);
+  });
+
+  it.each(cases)('%s leaves a running turn as it is', (_, overrides, blocks) => {
+    const turn = { causes: [{ kind: 'user' }] };
+    const h = refuse({ ...overrides, currentTurn: turn }, blocks);
+    expect(h.session.busy).toBe(true);
+    expect(h.session.currentTurn).toBe(turn);
+    expect(h.context.inflightMarker.noteTurnEnd).not.toHaveBeenCalled();
+  });
+});

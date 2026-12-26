@@ -314,6 +314,32 @@ describe('background work markers', () => {
     expect(new Set([first, second, end()]).size).toBe(3);
   });
 
+  // A turn the agent starts by itself (a background task reported back, a
+  // scheduled wakeup) writes no turn start, so there may be no marker to keep.
+  it('writes the marker at turn end when the turn had none and left work running', () => {
+    const { marker, state } = harness();
+    marker.noteTurnEnd('alice', { hasWork: true });
+    expect(state.data.alice).toEqual({
+      roomId: null, bootId: 'boot-2', kind: 'background', startedAt: 1_000_000, endedAt: 1_000_000, touchedAt: 1_000_000,
+    });
+    marker.noteTurnEnd('bob');
+    marker.noteTurnEnd(null, { hasWork: true });
+    expect(Object.keys(state.data)).toEqual(['alice']);
+  });
+
+  it('a marker written at turn end names the other person who started the last turn, until the user starts one', () => {
+    const { marker, state } = harness();
+    marker.noteTurnStart('alice', 'room-a', { foreignPerson: 'bob' });
+    marker.noteTurnEnd('alice');
+    marker.noteTurnEnd('alice', { hasWork: true });
+    expect(state.data.alice).toMatchObject({ kind: 'background', foreignPerson: 'bob' });
+    marker.noteTurnStart('alice', 'room-a');
+    marker.noteTurnEnd('alice');
+    marker.noteTurnEnd('alice', { hasWork: true });
+    expect(state.data.alice?.kind).toBe('background');
+    expect(state.data.alice).not.toHaveProperty('foreignPerson');
+  });
+
   it('returns a seven-hour background job from its recent touch and defaults legacy records to turns', () => {
     const { marker } = harness({ clock: 7 * 3600 * 1000,
       initial: { alice: background(7 * 3600 * 1000 - 1), bob: { ...background(7 * 3600 * 1000 - 1), kind: undefined } } });

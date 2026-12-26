@@ -17,7 +17,7 @@ describe('turn causes reach sendToSession from every turn source', () => {
     expect(fnBody('function journalOnText(')).toContain('const causes = seq != null && convoId ? [userMessageCause(convoId, seq)] : null;');
     expect(fnBody('function journalOnText(')).toContain('journalRouteTextToSession(session, body, { causes })');
     const route = fnBody('async function journalRouteTextToSession(');
-    expect(route).toContain('{ keepRestartBudget = false, causes = null, bridgeOrigin = false } = {}');
+    expect(route).toContain('{ keepRestartBudget = false, causes = null, bridgeOrigin = false, untilDelivered = false } = {}');
     expect(route).toContain('const entry = tagCauses(markJournalOrigin([{ type: \'text\', text: trimmed }]), causes);');
     expect(route.match(/sendTextToSession\(session, trimmed, \{ skipJournalMirror: true, causes \}\)/g)).toHaveLength(2);
   });
@@ -112,10 +112,11 @@ describe('a running turn only ever gains causes', () => {
     // The five dispatch failures after the turn starts pass the flag (the
     // fifth: a turn another person started that has no Codex guest thread to
     // run in, refused after the turn began); the validation rejects before it
-    // pass nothing, so they never end a turn (one of them: a message refused
-    // while an interactive permission dialog waits on its card).
+    // pass nothing, so they never end a turn (among them: a message refused
+    // while an interactive permission dialog waits on its card, or while the
+    // answer to a menu is still going in).
     expect(send.match(/\{ restoreJournalState: true, beganTurn(, preserveRunningTurn: steering)? \}/g)).toHaveLength(5);
-    expect(send.match(/reportSessionSendFailure\(/g)).toHaveLength(10);
+    expect(send.match(/reportSessionSendFailure\(/g)).toHaveLength(11);
   });
 
   it('agent output, or the CLI opening a turn (system/init), with no turn on the session begins one of unknown origin', () => {

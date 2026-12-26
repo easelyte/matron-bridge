@@ -346,6 +346,64 @@ describe('background work markers in the bridge', () => {
     expect(h.file().alice).toBeUndefined();
   });
 
+  // The conversation has no marker: its last job finished and the marker was
+  // dropped, or nothing had run since the session was resumed. Then the agent
+  // starts a turn by itself, and that turn leaves a job running.
+  function selfStartedAfter(before) {
+    let now = 1_000;
+    let file = {};
+    const store = (bootId) => createInflightMarker({ load: () => file, save: (d) => { file = JSON.parse(JSON.stringify(d)); }, now: () => now, bootId });
+    const marker = store('b1');
+    const table = { current: live([]) };
+    const { dropBackgroundMarkerWhenNoWork: drop } = load(['dropBackgroundMarkerWhenNoWork'], {
+      ...hasWorkFns(), inflightMarker: marker, shuttingDown: false, journalConvoIdFor: (s) => s.id, readProcessTableAsync: async () => table.current,
+      backgroundScanner: { schedule: vi.fn() }, BACKGROUND_SETTLE_MS: 5000,
+    });
+    const end = async (processes) => {
+      now += 1_000;
+      table.current = live(processes);
+      marker.noteTurnEnd('alice', { hasWork: true });
+      drop({ id: 'alice', pid: 10 });
+      await flush();
+    };
+    return {
+      run: async (processes) => {
+        await before?.({ marker, end });
+        expect(file.alice).toBeUndefined();
+        await end(processes);
+      },
+      restart: () => { now += 60_000; return store('b2').takeStale(6 * 3600 * 1000); },
+    };
+  }
+  const job = [{ pid: 11, ppid: 10, args: 'sleep 3600' }];
+
+  it('a job left by a turn the agent started by itself is found after a restart, though the chat had no marker', async () => {
+    const h = selfStartedAfter();
+    await h.run(job);
+    expect(h.restart()).toMatchObject([{ convoId: 'alice', kind: 'background', bootId: 'b1', ageMs: 60_000 }]);
+  });
+
+  it('a turn the agent started by itself that leaves nothing running gives no card', async () => {
+    const h = selfStartedAfter();
+    await h.run([]);
+    expect(h.restart()).toEqual([]);
+  });
+
+  it.each([
+    ['its job finished and the marker was dropped', async ({ marker, end }) => {
+      marker.noteTurnStart('alice', 'room', { foreignPerson: 'bob' });
+      await end([]);
+    }],
+    ['it was cancelled and its end arrives late', async ({ marker }) => {
+      marker.noteTurnStart('alice', 'room', { foreignPerson: 'bob' });
+      marker.noteTurnEnd('alice');
+    }],
+  ])('after another person\'s turn the new marker still names them: %s', async (_name, before) => {
+    const h = selfStartedAfter(before);
+    await h.run(job);
+    expect(h.restart()).toMatchObject([{ kind: 'background', foreignPerson: 'bob' }]);
+  });
+
   it('a turn end does not read the process table synchronously', () => {
     const body = src.slice(src.indexOf('function dropBackgroundMarkerWhenNoWork'), src.indexOf('function startBackgroundMarkerMaintenance'));
     expect(body).toMatch(/readProcessTableAsync\(\)/);

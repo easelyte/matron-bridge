@@ -207,7 +207,7 @@ import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
 import { promptCardQuestion, takesSeveralAnswers, SEVERAL_ANSWERS_NOTE, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
-import { sendDelayedPromptAnswer, writePromptAnswer } from './lib/prompt-answer-delivery.js';
+import { sendDelayedPromptAnswer, sendPromptPick, writePromptAnswer } from './lib/prompt-answer-delivery.js';
 import { SubagentWatcher, routeWorkflowStreamEvent } from './lib/subagent-watcher.js';
 import {
   setupCodexWatcherForSession,
@@ -4920,12 +4920,13 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   // such a hidden dialog may be up.
   iv.inputGuard = () => permissionDialogHidden(session);
   iv.permissionDialogs = session.permissionGated === true;
-  // The user was already told these went in.
+  // The sender of a message was already told that it went in.
   iv.on('enter-withheld', () => session.sendCallback?.(MESSAGE_NOT_SUBMITTED_NOTICE));
   iv.on('answer-not-taken', () => {
     iv.redraw();
     session.sendCallback?.(ANSWER_NOT_TAKEN_NOTICE);
   });
+  iv.on('answer-delivery-ended', () => flushWhenMenuCloses(session));
   const routeIvPrompt = (prompt, held = false) => {
     if (!held && session._permHeldPrompt) {
       clearTimeout(session._permHoldTimer);
@@ -4969,11 +4970,12 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // rather than hand the user a question they never asked. The menu
     // answer settles the write exactly as a typed "1" would.
     const autoConfirm = effortAutoConfirmResponse(session, prompt);
-    if (autoConfirm && session.iv.respondToPrompt(autoConfirm.response) === true) {
+    if (autoConfirm && sendPromptPick(session, autoConfirm.response, () => {
       console.log(`[effort] ${session.roomId}: accepted the effort confirmation for the Coordinator's switch`);
-      session.pendingInteractivePrompt = null;
       if (noteEffortConfirmationAnswer(session, prompt, autoConfirm.label)) persistEffortLevel(session);
       journalStatus(session);
+    })) {
+      session.pendingInteractivePrompt = null;
       return;
     }
     // A TUI prompt means claude has stopped processing and is awaiting
@@ -5381,7 +5383,7 @@ function maybeResolveInteractivePrompt(session, userText) {
   // Select the free-text slot ("Tell Claude what to change" / "Type something"),
   // then — after the TUI transitions from the menu into the text input — paste
   // the user's reply (sendText does the bracketed-paste + delayed Enter dance).
-  const routeFreeText = (replyText) => {
+  const routeFreeText = (replyText, onSent) => {
     const idx = p.freeTextIdx;
     const opt = p.options[idx];
     const ftResponse = p.kind === 'arrow-menu'
@@ -5391,8 +5393,11 @@ function maybeResolveInteractivePrompt(session, userText) {
       response: ftResponse,
       text: replyText,
       // The reply goes in via iv.sendText (not sendToSession), so record it
-      // only after that delayed PTY send accepts the text.
-      onDelivered: () => mirrorAnswer(replyText),
+      // only after that delayed PTY send has pressed Enter.
+      onDelivered: () => {
+        mirrorAnswer(replyText);
+        onSent?.();
+      },
       onError: (error) => reportPromptAnswerDeliveryFailure(session, error),
     });
     if (dispatched) session.pendingInteractivePrompt = null;
@@ -5406,11 +5411,12 @@ function maybeResolveInteractivePrompt(session, userText) {
     else if (/^(n|no|2)$/.test(trimmed)) { response = { kind: 'yes-no', key: 'n' }; label = 'No'; }
     if (!response) { session.pendingInteractivePrompt = null; return false; }
     console.log(`[IV-DEBUG] Resolving yes-no prompt reply="${userText}" → key=${response.key}`);
-    if (session.iv.respondToPrompt(response) !== true) return false;
-    session.pendingInteractivePrompt = null;
-    mirrorAnswer(label);
-    ack(label);
-    return true;
+    const sent = sendPromptPick(session, response, () => {
+      mirrorAnswer(label);
+      ack(label);
+    });
+    if (sent) session.pendingInteractivePrompt = null;
+    return sent;
   }
 
   // numbered / lettered / arrow-menu. Split the reply into a leading option
@@ -5438,11 +5444,7 @@ function maybeResolveInteractivePrompt(session, userText) {
       // reply ("1. also use compiled css…") already names the option.
       if (hasFreeText) {
         console.log(`[IV-DEBUG] Resolving prompt reply="${userText}" → option ${optIdx + 1} + remark via free-text slot`);
-        if (routeFreeText(userText)) {
-          ack(opt.label, { numberPrefix, note: '(with your note)' });
-          return true;
-        }
-        return false;
+        return routeFreeText(userText, () => ack(opt.label, { numberPrefix, note: '(with your note)' }));
       }
       // No free-text channel on this menu — the choice goes through but the
       // remark can't ride along. Send the pick and tell the user.
@@ -5450,26 +5452,28 @@ function maybeResolveInteractivePrompt(session, userText) {
         ? { kind: 'arrow-menu', key: String(optIdx) }
         : { kind: p.kind, key: opt.key };
       console.log(`[IV-DEBUG] Resolving prompt reply="${userText}" → option ${optIdx + 1} (remark dropped: no free-text slot)`);
-      if (session.iv.respondToPrompt(response) !== true) return false;
-      if (noteEffortConfirmationAnswer(session, p, opt.label)) persistEffortLevel(session);
-      session.pendingInteractivePrompt = null;
-      mirrorAnswer(`${numberPrefix}${opt.label}`);
-      ack(opt.label, { numberPrefix, note: "— couldn't attach your note to this menu; send it as a separate message" });
-      return true;
+      const sent = sendPromptPick(session, response, () => {
+        if (noteEffortConfirmationAnswer(session, p, opt.label)) persistEffortLevel(session);
+        mirrorAnswer(`${numberPrefix}${opt.label}`);
+        ack(opt.label, { numberPrefix, note: "— couldn't attach your note to this menu; send it as a separate message" });
+      });
+      if (sent) session.pendingInteractivePrompt = null;
+      return sent;
     }
     // Bare option pick.
     const response = p.kind === 'arrow-menu'
       ? { kind: 'arrow-menu', key: String(optIdx) }
       : { kind: p.kind, key: opt.key };
     console.log(`[IV-DEBUG] Resolving prompt reply="${userText}" → kind=${response.kind} key=${response.key} label="${opt.label}"`);
-    if (session.iv.respondToPrompt(response) !== true) return false;
-    // An answered "Change effort level?" menu is the only confirmation the
-    // effort tracker gets — accept commits the pending write, decline drops it.
-    if (noteEffortConfirmationAnswer(session, p, opt.label)) persistEffortLevel(session);
-    session.pendingInteractivePrompt = null;
-    mirrorAnswer(`${numberPrefix}${opt.label}`);
-    ack(opt.label, { numberPrefix });
-    return true;
+    const sent = sendPromptPick(session, response, () => {
+      // An answered "Change effort level?" menu is the only confirmation the
+      // effort tracker gets — accept commits the pending write, decline drops it.
+      if (noteEffortConfirmationAnswer(session, p, opt.label)) persistEffortLevel(session);
+      mirrorAnswer(`${numberPrefix}${opt.label}`);
+      ack(opt.label, { numberPrefix });
+    });
+    if (sent) session.pendingInteractivePrompt = null;
+    return sent;
   }
 
   // No valid option named. Route to the free-text slot if present; otherwise
@@ -6330,10 +6334,14 @@ function handleClaudeEvent(session, event) {
         }
         // The cached meters predate the stall by definition — fetch fresh
         // ones past the cache TTL and republish once the reset time is known.
+        // Already gone when a switch off an unavailable model lifted it above.
+        const since = session._stall?.since;
         const refresh = refreshUsageLimitsAfterStall(session.workdir || DEFAULT_WORKDIR);
         if (refresh) {
           refresh.then((updated) => {
-            if (!updated || !session.alive || !session._stall) return;
+            // A real answer may have ended this stall and a later one begun.
+            // That one has its own read to decide on.
+            if (!updated || !session.alive || !session._stall || session._stall.since !== since) return;
             session._stall.resets_at = stallResetsAt(usageLimitsCache.lines);
             if (session._stall.kind === 'usage_limit' && !session._stall.foreign) {
               session._autoResume = armFromStall(session._stall, session._autoResume, Date.now(), session._autoResumeRetries || 0);
@@ -7268,6 +7276,8 @@ function reportSessionSendFailure(session, message, { restoreJournalState = fals
     // dispatch failed, so no agent output is coming — clear it or the next boot
     // offers to carry on a turn that never started. A failed steer still has
     // the original turn's output coming, so it must keep that marker and state.
+    // So does a message refused before anything started: the marker may be a
+    // running turn's, or a background job's on an idle session.
     inflightMarker.noteTurnEnd(journalConvoIdFor(session));
     if (restoreJournalState) {
       journalSessionState(session, 'waiting');
@@ -7380,12 +7390,12 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   // running, so the open turn record (cleared at its result) counts too.
   if (!foreign && !session.busy && !session.currentTurn && session.foreignTurn) foreignSessions.end(session);
   if (session.codex?.transport === 'app-server' && (session._codexAccountCommandPending || session._codexLoginId)) {
-    return reportSessionSendFailure(session, 'Complete Codex sign-in in your browser first. Enter the device code there, then send your message again after Matron confirms. Use /login cancel to cancel.');
+    return reportSessionSendFailure(session, 'Complete Codex sign-in in your browser first. Enter the device code there, then send your message again after Matron confirms. Use /login cancel to cancel.', { preserveRunningTurn: true });
   }
   const nativeCompact = session.codex?.transport === 'app-server' && contentBlocks.length === 1
     && contentBlocks[0]?.type === 'text' && isCompactCommand(contentBlocks[0].text);
   if (nativeCompact && contentBlocks[0].text.trim() !== '/compact') {
-    return reportSessionSendFailure(session, 'Native Codex compaction does not accept custom instructions. Use /compact by itself.');
+    return reportSessionSendFailure(session, 'Native Codex compaction does not accept custom instructions. Use /compact by itself.', { preserveRunningTurn: true });
   }
 
   const historyText = contentBlocks
@@ -7413,7 +7423,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
     const message = nonTextCount > 0
       ? `Can't send ${nonTextCount} non-text attachment(s) in interactive mode yet — PTY input is text-only. Send a text message or switch the session out of iv-mode.`
       : 'Interactive mode needs a text prompt.';
-    return reportSessionSendFailure(session, message);
+    return reportSessionSendFailure(session, message, { preserveRunningTurn: true });
   }
 
   // Reject unsupported Codex inputs before changing activity state or
@@ -7424,6 +7434,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
     return reportSessionSendFailure(
       session,
       'Codex programmatic mode needs a text prompt or a saved-file path.',
+      { preserveRunningTurn: true },
     );
   }
 
@@ -7431,7 +7442,13 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   // Typing now would land in that dialog, so refuse before anything changes:
   // the turn the dialog belongs to is still running and stays as it is.
   if (session.iv && permissionDialogHidden(session)) {
-    return reportSessionSendFailure(session, permissionDialogNotice(session, 'Send your message again after that.'));
+    return reportSessionSendFailure(session, permissionDialogNotice(session, 'Send your message again after that.'), { preserveRunningTurn: true });
+  }
+
+  // The menu is still open while its answer is on its way, so a message typed
+  // now could land in it. The turn that asked keeps running.
+  if (session.iv && session._pendingPromptAnswerDelivery) {
+    return reportSessionSendFailure(session, ANSWER_GOING_IN_NOTICE, { preserveRunningTurn: true });
   }
 
   // Resume-hold gate: while a just-resumed iv session isn't input-ready yet,
@@ -10829,7 +10846,7 @@ function armOperatorCompact(session, text) {
 // causes: what started the turn this text starts (lib/turn-cause.js), or
 // null when nothing identifiable did; a queued message keeps them on its
 // queue entry for the flush.
-async function journalRouteTextToSession(session, body, { keepRestartBudget = false, causes = null, bridgeOrigin = false } = {}) {
+async function journalRouteTextToSession(session, body, { keepRestartBudget = false, causes = null, bridgeOrigin = false, untilDelivered = false } = {}) {
   const trimmed = (body || '').trim();
   if (!trimmed) return;
   // The user is back in the loop, so restart_session gets a fresh budget.
@@ -10878,8 +10895,9 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
       session.pendingUnclassifiedPrompt = false;
       joinHeldTurn(session, causes);
     }
-    // /wake reads false as "not delivered".
-    return interactiveAnswer === 'blocked' ? false : undefined;
+    // /wake reads false as "not delivered", and waits to know (untilDelivered).
+    if (interactiveAnswer === 'blocked') return false;
+    return untilDelivered ? session._pendingPromptAnswerDelivery?.outcome : undefined;
   }
 
   if (session.pendingUnclassifiedPrompt && session.iv && session.iv.alive && !trimmed.startsWith('!')) {
@@ -10938,6 +10956,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           ctx.sendReply(INCOMPLETE_PROMPT_NOTICE);
           return;
         }
+        if (session._pendingPromptAnswerDelivery) {
+          ctx.sendReply(ANSWER_GOING_IN_NOTICE);
+          return;
+        }
         try {
           if (session.iv.sendKeystroke('enter') !== true) {
             ctx.sendReply(permissionDialogNotice(session));
@@ -10957,8 +10979,8 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
         if (session.busy) {
           session.busy = false;
           // Esc cancels the turn: the user deliberately ended it, so there is
-          // nothing to carry on. (If the Stop hook still fires, onTurnEnd's
-          // noteTurnEnd is a harmless no-op.) The turn's causes are cleared
+          // nothing to carry on. (If the Stop hook still fires, onTurnEnd
+          // keeps a marker only for work still running.) The turn's causes are cleared
           // here too, not left to the Stop hook — it does not run when the
           // user interrupts, and a later turn must not ask with these causes.
           inflightMarker.noteTurnEnd(journalConvoIdFor(session));
@@ -11125,13 +11147,15 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null } = 
       if (resolved) {
         const resp = promptResponseForButton(p, resolved.index);
         if (resp) {
-          if (session.iv.respondToPrompt(resp) !== true) return null;
+          const sent = sendPromptPick(session, resp, () => {
+            // Same effort-confirmation settle as the typed-reply path.
+            if (noteEffortConfirmationAnswer(session, p, resolved.option.label)) persistEffortLevel(session);
+            recordUserAnswer(session, resolved.option.label);
+          });
+          if (!sent) return null;
           joinHeldTurn(session, causes);
-          // Same effort-confirmation settle as the typed-reply path.
-          if (noteEffortConfirmationAnswer(session, p, resolved.option.label)) persistEffortLevel(session);
           session.pendingInteractivePrompt = null;
           session.pendingUnclassifiedPrompt = false;
-          recordUserAnswer(session, resolved.option.label);
           return resolved.option.label;
         }
       }
@@ -12491,14 +12515,15 @@ function pendingPeerFor(roomId) {
 // setting busy — without this second check every room message during a
 // resume hold would take the idle branch and be injected individually,
 // defeating coalescing (Task 5 review, finding 9). `waitingForAnswer` and
-// `pendingInteractivePrompt` cover open prompts: the prompt-surfacing paths
+// `pendingInteractivePrompt` cover open prompts, `_pendingPromptAnswerDelivery`
+// one whose answer is still going in: the prompt-surfacing paths
 // deliberately CLEAR busy so the user's answer types into the PTY, and an
 // "idle-branch" room injection there would answer a permission or
 // AskUserQuestion prompt with `[room …] peer: …` (Task 6 review, C2).
 function sessionOccupiedForRoomDelivery(session) {
   return !!session.busy || !!session._awaitingInputReady
     || !!session.waitingForAnswer || !!session.pendingInteractivePrompt
-    || !!session.pendingUnclassifiedPrompt
+    || !!session.pendingUnclassifiedPrompt || !!session._pendingPromptAnswerDelivery
     || effortFlowHoldsInput(session) || signInDialogHoldsInput(session);
 }
 
@@ -13146,6 +13171,33 @@ function maybeFlushRoomDelivery(session) {
   // (lib/pre-reap-handoff.js); it starts a turn, so the inbox waits too.
   if (drainPreReapCompact(session)) return;
   flushRoomInbox(session);
+}
+
+const MENU_CLOSE_LOOK_MS = 500;
+const MENU_CLOSE_WAIT_MS = 5000;
+
+// What arrived while a menu's answer was going in waits for the turn to end.
+// A menu the user opened with a slash command has no such end, so look for
+// Claude's idle screen after the answer and deliver then. During a turn Claude
+// does not show that screen. A later answer starts the look afresh.
+function flushWhenMenuCloses(session) {
+  const { iv } = session;
+  const watch = session._menuCloseWatch = {};
+  const until = Date.now() + MENU_CLOSE_WAIT_MS;
+  let drawn = '';
+  const onData = (data) => { drawn = (drawn + data).slice(-32768); };
+  iv.on('pty-data', onData);
+  const look = () => {
+    const closed = isIdleReadyScreen(drawn);
+    const current = session.alive && session._menuCloseWatch === watch;
+    if (current && !closed && Date.now() < until) {
+      setTimeout(look, MENU_CLOSE_LOOK_MS);
+      return;
+    }
+    iv.off('pty-data', onData);
+    if (current && closed) maybeFlushRoomDelivery(session);
+  };
+  setTimeout(look, MENU_CLOSE_LOOK_MS);
 }
 
 // The room-delivery half of the free gate (lib/room-delivery.js flush +
@@ -14756,6 +14808,7 @@ function promptLeftScreen(session) {
     && session.iv.promptOnScreen?.(session.pendingInteractivePrompt) === false;
 }
 const PROMPT_SCREEN_CHANGING_NOTICE = "Claude's screen is changing, so your answer was not typed. Try again in a few seconds.";
+const ANSWER_GOING_IN_NOTICE = 'Your last answer is still going in to Claude, so nothing was typed. Try again in a few seconds.';
 const ANSWER_NOT_TAKEN_NOTICE = "Claude did not take that answer. If Claude still needs it, the question will show up here again: try again then.";
 const MESSAGE_NOT_SUBMITTED_NOTICE = "Claude asked for a permission just as your message went in, so the message is in Claude's input box but was not submitted. Answer the permission first, then send !enter.";
 const PROMPT_OFF_SCREEN_NOTICE = "Claude's screen has moved on from that question, so your answer was not typed. If Claude still needs it, the question will show up here again.";
@@ -14814,7 +14867,7 @@ function makeWakeHandler(convoId, text) {
     resumeConvo: (id) => journalResumeConvo(id),
     routeText: (session, t) => {
       const finishInput = beginInflightInput(session);
-      return journalRouteTextToSession(session, t, { bridgeOrigin: true }).finally(finishInput);
+      return journalRouteTextToSession(session, t, { bridgeOrigin: true, untilDelivered: true }).finally(finishInput);
     },
     publishNotice: (message, session) => journalPublishNotice(
       session ? journalConvoIdFor(session) : convoId, message),
