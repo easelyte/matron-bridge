@@ -280,6 +280,6 @@ describe('index.js wiring', () => {
     expect(iv).toMatch(/iv\.on\('answer-not-taken', \(\) => \{\s*iv\.redraw\(\);\s*session\.sendCallback\?\.\(ANSWER_NOT_TAKEN_NOTICE\);/);
     // A typed message is refused before it starts or joins a turn.
     const send = index.slice(index.indexOf('function sendToSession('), index.indexOf('const beganTurn = beginOrJoinTurn(session, causes);'));
-    expect(send).toMatch(/if \(session\.iv && permissionDialogHidden\(session\)\) \{\s*return reportSessionSendFailure\(session, permissionDialogNotice\(session, 'Send your message again after that\.'\)\);/);
+    expect(send).toMatch(/if \(session\.iv && permissionDialogHidden\(session\)\) \{\s*return reportSessionSendFailure\(session, permissionDialogNotice\(session, 'Send your message again after that\.'\), \{ preserveRunningTurn: true \}\);/);
   });
 });

@@ -47,7 +47,7 @@ describe('validateControlParams', () => {
 describe('occupied', () => {
   it('counts a running turn, a resume hold, an open question and an open prompt', () => {
     expect(occupied(idle())).toBe(false);
-    for (const k of ['busy', '_awaitingInputReady', 'waitingForAnswer', 'pendingInteractivePrompt']) expect(occupied(idle({ [k]: true }))).toBe(true);
+    for (const k of ['busy', '_awaitingInputReady', 'waitingForAnswer', 'pendingInteractivePrompt', '_pendingPromptAnswerDelivery']) expect(occupied(idle({ [k]: true }))).toBe(true);
     expect(occupied(idle({ queuedMessages: ['x'] }))).toBe(false);
   });
 });

@@ -128,6 +128,48 @@ describe('a Fable stall while a /usage read is already running', () => {
   });
 });
 
+it('leaves a later stall to its own read, after a real answer ended the first', async () => {
+  const h = setup();
+  const now = vi.spyOn(Date, 'now');
+  const at = Date.now();
+  h.stall();
+  h.session._stall = null; // a real answer
+  now.mockReturnValue(at + 1000);
+  h.stall();
+  now.mockRestore();
+  await h.read(0, usage(100));
+  await vi.waitFor(() => { expect(h.reads).toHaveLength(2); });
+  expect(h.switched()).toEqual([]);
+  expect(h.session._stall.resets_at).toBeUndefined();
+  await h.read(1, usage(50));
+  await h.settled();
+  await new Promise((r) => setTimeout(r, 5));
+  expect(h.switched()).toEqual([]);
+  expect(h.session._stall.resets_at).toEqual(expect.any(String));
+});
+
+it('decides a later stall on its own read', async () => {
+  const h = setup();
+  h.stall();
+  h.session._stall = null;
+  await new Promise((r) => setTimeout(r, 5));
+  h.stall();
+  await h.read(0, usage(50));
+  await h.read(1, usage(100));
+  await vi.waitFor(() => { expect(h.switched()).toEqual(['opus']); });
+});
+
+it('does nothing for a stall that a model switch lifted before the read began', async () => {
+  const h = setup();
+  h.session._stall = null;
+  h.context.onStall(h.session);
+  await h.read(0, usage(100));
+  await h.settled();
+  await new Promise((r) => setTimeout(r, 5));
+  expect(h.session._stall).toBeNull();
+  expect(h.switched()).toEqual([]);
+});
+
 it('a stall with no read running makes one read and decides on it', async () => {
   const h = setup();
   h.stall();

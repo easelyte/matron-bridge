@@ -85,6 +85,6 @@ describe('Codex authentication recovery in the bridge', () => {
     expect(() => { dispatched = context.sendToSession(session, [{ type: 'text', text: 'ABCD-1234' }]); }).not.toThrow();
     expect(dispatched).toBe(false);
     expect(session.codex.send).not.toHaveBeenCalled();
-    expect(reportSessionSendFailure).toHaveBeenCalledWith(session, expect.stringContaining('Enter the device code there'));
+    expect(reportSessionSendFailure).toHaveBeenCalledWith(session, expect.stringContaining('Enter the device code there'), { preserveRunningTurn: true });
   });
 });
