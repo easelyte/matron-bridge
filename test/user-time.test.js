@@ -27,6 +27,10 @@ describe('private user time', () => {
     expect(sentNote({ ts: 'bad' }, home)).toBeNull();
   });
 
+  it('never shows an Etc/GMT zone as the opposite offset', () => {
+    expect(sentNote({ ts, sentTz: 'Etc/GMT+5' })).toBe('[Matron: sent Sat Dec 26, 9:15 AM in Etc/GMT+5 (Etc/GMT+5)]');
+  });
+
   it('keeps command input intact, including a queued edit to a command', () => {
     for (const command of ['/compact', '/context full', '/help', '!stop', '!echo x']) {
       const blocks = tagSentNote(text(command), 'private');

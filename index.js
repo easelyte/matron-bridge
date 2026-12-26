@@ -127,7 +127,7 @@ import { createMemoryLookup } from './lib/memory-lookup.js';
 import { formatProposalOutcome } from './lib/memory-format.js';
 import { createUserDefaultsLookup, defaultDeclinedText, defaultOfferFor, defaultSavedText, effectiveDefaultEffort, effectiveDefaultModel } from './lib/user-defaults.js';
 import { createBoxDefaultsStore, createBoxDefaultsSetter, resolveDefaultAgent, boxModelFor, boxEffortFor, codexEnvDefaults } from './lib/box-defaults.js';
-import { formatTimerFireAt, renderHomeZone, resetTime, resumedZone, sentNote, sessionDate, userZone } from './lib/user-time.js';
+import { formatTimerFireAt, renderHomeZone, resetTime, resumedZone, sentNote, sessionDate, stripSentNotes, userZone } from './lib/user-time.js';
 import { createUserSettings } from './lib/user-settings.js';
 import { createJournalIdentity } from './lib/journal-identity.js';
 import { trackerUrlBase, renderTrackerLinks } from './lib/tracker-links.js';
@@ -7619,9 +7619,11 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   const jsonMsg = CLAUDE_STEER_ENABLED
     ? buildSteerLine(contentBlocks, uuid)
     : JSON.stringify({ type: 'user', message: { role: 'user', content: contentBlocks } }) + '\n';
-  debug('Sending to stdin:', jsonMsg.length > 1000
-    ? jsonMsg.slice(0, 500) + `... [${jsonMsg.length} chars total]`
-    : jsonMsg.trim());
+  if (DEBUG) {
+    // The log is no place for the user's time zone.
+    const logged = JSON.stringify(contentBlocks.map(b => (b.type === 'text' ? { ...b, text: stripSentNotes(b.text) } : b)));
+    debug('Sending to stdin:', logged.length > 1000 ? logged.slice(0, 500) + `... [${logged.length} chars total]` : logged);
+  }
   if (steering) noteSteerWritten(session, uuid, { blocks: originalBlocks, historyText, causes, queuedEntries });
   try {
     session.proc.stdin.write(jsonMsg, steering ? (error) => {
@@ -11148,10 +11150,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
 // tool_result answer takes it as its turn seam (submitAnswer), and an answer
 // typed into a prompt the running turn is waiting on joins that turn
 // (joinHeldTurn), so what the agent asks for next is credited to the tap.
-function journalRoutePromptReply(session, { choice, text }, { causes = null } = {}) {
+function journalRoutePromptReply(session, { choice, text }, { causes = null, note = null } = {}) {
   if (session.codexPrompts?.active) {
     const asyncQuestion = session.codexPrompts.active.kind === 'async-question';
-    const answer = session.codexPrompts.answer({ choice, text, causes });
+    const answer = session.codexPrompts.answer({ choice, text, causes, note });
     // A synchronous answer continues the turn that asked; an async one is
     // sent as a message of its own (submitCodexAsyncAnswer) that carries
     // the reply's causes.
@@ -11243,7 +11245,7 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null } = 
     }
     if (!answerText) return null;
     const header = q.header ? `${q.header}: ` : '';
-    submitAnswer(session, `${header}${answerText}`, { causes });
+    submitAnswer(session, `${header}${answerText}`, { causes, note });
     return answerText;
   }
 
@@ -11577,7 +11579,7 @@ function journalOnItem(session, item, ctx) {
   // Fire-and-forget, matching routeMediaToSession's contract — the route
   // swallows its own failures, so this catch is belt-and-braces.
   const finishItemInput = beginInflightInput(session);
-  itemTurnRouter(session, item, { ...ctx, note: integrationText ? null : sentNote(ctx, userSettings.timeZone()) }).catch((e) => {
+  itemTurnRouter(session, item, { ...ctx, note: sentNote(ctx, userSettings.timeZone()) }).catch((e) => {
     try { console.warn(`[items-turn] ${e?.message ?? e}`); } catch { /* logging must never throw */ }
   }).finally(finishItemInput);
 }
@@ -11811,7 +11813,7 @@ function postEditedQueueCard(session, { index, text }) {
 
 // Adapts journalRoutePromptReply to the router's routePromptReply(session,
 // {target_seq, choice, text}, {seq, convoId}) interface.
-function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId }) {
+function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId, sentTz, ts }) {
   rearmPreReapHandoff(session);
   // Command-replay guard: a prompt answer has side effects (keystrokes into
   // the TUI / a tool_result write), so an ungraceful crash inside the
@@ -11939,7 +11941,7 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId }) {
   }
   let label;
   try {
-    label = journalRoutePromptReply(session, answer, { causes });
+    label = journalRoutePromptReply(session, answer, { causes, note: sentNote({ sentTz, ts }, userSettings.timeZone()) });
   } catch (e) {
     console.warn(`[journal-input] routing prompt_reply failed: ${e.message}`);
     journalPublishNotice(journalConvoIdFor(session), plain('answerNotSent', { error: e.message }) ?? `⚠️ Could not deliver your answer: ${e.message}`);
