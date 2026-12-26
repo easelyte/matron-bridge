@@ -99,7 +99,7 @@ function setup(prompt) {
   };
   const lifted = ['permissionDialogNotice', 'promptLeftScreen', 'refusePromptOffScreen', 'journalRouteTextToSession', 'maybeResolveInteractivePrompt', 'journalRoutePromptReply', 'journalOnPromptReply']
     .map(sourceOf).join('\n');
-  const context = { ...explicit };
+  const context = { sentNote: () => null, userSettings: { timeZone: () => null }, ...explicit };
   for (const [, name] of lifted.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
     if (['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'await'].includes(name)) continue;
     if (!(name in context) && !(name in globalThis) && !lifted.includes(`function ${name}(`)) context[name] = vi.fn();

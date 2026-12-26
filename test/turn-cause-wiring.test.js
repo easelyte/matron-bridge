@@ -25,11 +25,11 @@ describe('turn causes reach sendToSession from every turn source', () => {
   it('a tap on a question card names the user\'s reply row, on every answer path', () => {
     const onReply = fnBody('function journalOnPromptReply(');
     expect(onReply).toContain('const causes = seq != null && replyConvoId ? [userMessageCause(replyConvoId, seq)] : null;');
-    expect(onReply).toContain('journalRoutePromptReply(session, answer, { causes })');
+    expect(onReply).toContain('journalRoutePromptReply(session, answer, { causes, note:');
     const route = fnBody('function journalRoutePromptReply(');
-    expect(route).toContain('{ causes = null } = {}');
+    expect(route).toContain('{ causes = null, note = null } = {}');
     // print mode: the raw tool_result answer takes the turn seam with them.
-    expect(route).toContain('submitAnswer(session, `${header}${answerText}`, { causes });');
+    expect(route).toContain('submitAnswer(session, `${header}${answerText}`, { causes, note });');
     // iv and Codex: the answer joins the turn that is waiting on it.
     expect(route.match(/joinHeldTurn\(session, causes\);/g)).toHaveLength(3);
     // A typed answer into a classified iv prompt or a Codex one joins it the same way.
@@ -37,7 +37,7 @@ describe('turn causes reach sendToSession from every turn source', () => {
   });
 
   it('a Codex async question\'s answer, sent as a message of its own, carries the replies\' causes', () => {
-    expect(fnBody('function journalRoutePromptReply(')).toContain('session.codexPrompts.answer({ choice, text, causes });');
+    expect(fnBody('function journalRoutePromptReply(')).toContain('session.codexPrompts.answer({ choice, text, causes, note });');
     expect(fnBody('async function journalRouteTextToSession(')).toContain('session.codexPrompts.answer({ text: trimmed, causes, note });');
     const submit = fnBody('function submitCodexAsyncAnswer(');
     expect(submit).toContain('function submitCodexAsyncAnswer(session, text, causes = null, note = null) {');

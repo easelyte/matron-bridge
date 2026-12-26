@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  nextDailyOccurrence, resolveTimeZone, localTimeZone, normalizeRepeat, formatRepeat,
+  nextDailyOccurrence, nextOneOffOccurrence, resolveTimeZone, localTimeZone, normalizeRepeat, formatRepeat,
 } from '../lib/daily-repeat.js';
 
 // Every fixture is a UTC literal and every zone is named explicitly, so these
@@ -55,6 +55,14 @@ describe('nextDailyOccurrence', () => {
     // October 2026. It fires at the first; the second is NOT a second fire.
     expect(after(1, 30, 'Europe/London', '2026-10-24T00:30:00Z')).toBe(utc('2026-10-25T00:30:00Z'));
     expect(after(1, 30, 'Europe/London', '2026-10-25T00:30:00Z')).toBe(utc('2026-10-26T01:30:00Z'));
+  });
+
+  it('a one-off takes the second of the two when the first has passed', () => {
+    const at = { hour: 1, minute: 30, tz: 'Europe/London' };
+    expect(nextOneOffOccurrence(at, utc('2026-10-25T00:15:00Z'))).toBe(utc('2026-10-25T00:30:00Z'));
+    expect(nextOneOffOccurrence(at, utc('2026-10-25T01:15:00Z'))).toBe(utc('2026-10-25T01:30:00Z'));
+    expect(nextOneOffOccurrence(at, utc('2026-10-25T01:31:00Z'))).toBe(utc('2026-10-26T01:30:00Z'));
+    expect(nextOneOffOccurrence(at, utc('2026-03-29T00:15:00Z'))).toBe(utc('2026-03-29T01:00:00Z'));
   });
 
   it('America/New_York: its own change dates, both directions, and its own gap', () => {

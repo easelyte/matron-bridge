@@ -26,11 +26,11 @@ function userLine(text) {
 }
 
 describe('extractSummaryFromContent (format pinned to the old sync implementation)', () => {
-  it('removes only the final sent line before shortening the title', () => {
+  it('removes the sent lines before shortening the title, also between messages sent together', () => {
     const ts = Date.UTC(2026, 11, 26, 14, 15);
     for (const note of [sentNote({ ts, sentTz: 'Europe/Paris' }), sentNote({ ts }, 'America/New_York')]) {
       expect(extractSummaryFromContent(userLine('hello\n\n' + note))).toBe('hello');
-      expect(extractSummaryFromContent(userLine('hello\n' + note + '\nmore'))).toContain('hello\n[Matron: sent');
+      expect(extractSummaryFromContent(userLine('hello\n' + note + '\nmore'))).toBe('hello\nmore');
     }
     const words = 'hello\n[Matron: sent a message in Paris (Europe/Paris)]';
     expect(extractSummaryFromContent(userLine(words))).toBe(words);

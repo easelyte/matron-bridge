@@ -786,6 +786,9 @@ it('reads a clock timer in the conversation zone and lists the next local wall t
   const zone = 'Europe/Paris';
   expect(parseTimerCommand('01:30 check', now, zone)).toEqual({ kind: 'set', delayMs: HOUR, message: 'check' });
   expect(parseTimerCommand('1h check', now, zone).delayMs).toBe(HOUR);
+  // The repeated hour: today's second 01:30 is 15 minutes away.
+  expect(parseTimerCommand('01:30 check', Date.parse('2026-10-25T01:15:00Z'), 'Europe/London').delayMs).toBe(HOUR / 4);
+  expect(parseTimerCommand('01:30 check', now, 'Bad/Zone')).toEqual(parseTimerCommand('01:30 check', now));
   const record = { fireAt: now + HOUR, createdAt: now - DAY, id: 1, text: 'check' };
   expect(timerListLine(record, zone, now)).toContain('1:30 AM Paris');
   expect(timerListLine(record, null, now)).toBe('#1 — in 1h: "check"');

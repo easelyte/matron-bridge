@@ -1936,7 +1936,7 @@ describe('#165 index.js prompt-reply handler — value-shape classification reti
     // `cancel:2` — flows through to journalRoutePromptReply. No value-shape
     // early-return sits between classify and route.
     expect(body).toMatch(/queuedRelease\.state === 'live'/);
-    expect(body).toMatch(/journalRoutePromptReply\(session, answer, \{ causes \}\)/);
+    expect(body).toMatch(/journalRoutePromptReply\(session, answer, \{ causes, note: /);
     expect(body).not.toMatch(/isQueueReleaseTap/);
   });
 });

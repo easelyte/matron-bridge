@@ -288,11 +288,25 @@ describe('createJournalInputConsumer', () => {
     expect(session.lastUserZone).toBeNull();
     consume(baseFrame({ seq: 4, type: 'prompt_reply', sent_tz: 'Asia/Tokyo', payload: { choice: 'yes' } }));
     expect(session.lastUserZone).toBe('Asia/Tokyo');
-    expect(deps.routePromptReply.mock.calls[0][2]).not.toHaveProperty('sentTz');
+    expect(deps.routePromptReply.mock.calls[0][2]).toMatchObject({ sentTz: 'Asia/Tokyo', ts: 1000 });
     consume(baseFrame({ seq: 5, type: 'prompt_reply', payload: { choice: 'yes' } }));
     expect(session.lastUserZone).toBe('Asia/Tokyo');
     consume(baseFrame({ seq: 6, payload: { body: 'hi' } }));
     expect(session.lastUserZone).toBeNull();
+  });
+
+  it('takes the zone of the owner’s reply or tap on an integration’s item, not of the integration’s own comment', () => {
+    const source = { type: 'integration', name: 'CI' };
+    const act = (comment) => {
+      const session = { lastUserZone: 'Europe/Berlin' };
+      const deps = makeDeps({ findSessionByConvoId: () => session, routeItemToSession: vi.fn() });
+      const payload = { item_id: 'sample', num: 1, action: 'commented', kind: 'task', title: 'Build', source, comment };
+      createJournalInputConsumer(deps)(baseFrame({ type: 'item', sent_tz: 'Asia/Tokyo', payload }));
+      return [session.lastUserZone, deps.routeItemToSession.mock.calls[0][2].sentTz];
+    };
+    expect(act({ body: 'done' })).toEqual(['Asia/Tokyo', 'Asia/Tokyo']);
+    expect(act({ body: 'Retry', source, meta: { action: 'Retry' } })).toEqual(['Asia/Tokyo', 'Asia/Tokyo']);
+    expect(act({ body: 'failed', source })).toEqual(['Europe/Berlin', undefined]);
   });
 
   it('routes a text event for a known session to routeTextToSession with the trimmed body and username', () => {
@@ -365,7 +379,7 @@ describe('createJournalInputConsumer', () => {
     expect(session).toEqual({ claudeSessionId: 'convo-1' });
     expect(answer).toEqual({ target_seq: 5, choice: 'opt_a', text: null });
     // The reply row itself, which the answer's turn cites as its cause.
-    expect(ctx).toEqual({ username: 'alice', seq: 1, convoId: 'convo-1' });
+    expect(ctx).toEqual({ username: 'alice', ts: 1000, sentTz: null, seq: 1, convoId: 'convo-1' });
   });
 
   it('only an answer to a pending prompt names its reply row; a picker tap does not', () => {
@@ -376,7 +390,7 @@ describe('createJournalInputConsumer', () => {
     expect(deps.routePromptReply).toHaveBeenCalledTimes(1);
     const [, answer, ctx] = deps.routePromptReply.mock.calls[0];
     expect(answer.picker).toBe(true);
-    expect(ctx).toEqual({ username: 'alice' });
+    expect(ctx).toEqual({ username: 'alice', ts: 1000, sentTz: null });
   });
 
   it('a prompt_reply with a missing payload still dispatches with null-ish fields rather than throwing', () => {
@@ -386,7 +400,7 @@ describe('createJournalInputConsumer', () => {
     expect(deps.routePromptReply).toHaveBeenCalledWith(
       { claudeSessionId: 'convo-1' },
       { target_seq: undefined, choice: null, text: null },
-      { username: 'alice', seq: 1, convoId: 'convo-1' },
+      { username: 'alice', ts: 1000, sentTz: null, seq: 1, convoId: 'convo-1' },
     );
   });
 
@@ -1585,7 +1599,7 @@ describe('createJournalInputConsumer — queue-action-shaped labels are ordinary
     expect(deps.routePromptReply).toHaveBeenCalledWith(
       expect.anything(),
       { target_seq: 10, choice: 'cancel:2', text: null },
-      { username: 'alice', seq: 100, convoId: 'convo-1' },
+      expect.objectContaining({ username: 'alice', seq: 100, convoId: 'convo-1' }),
     );
   });
 

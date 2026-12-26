@@ -115,6 +115,15 @@ describe('asynchronous question answer delivery', () => {
     expect(question(h)(reply)).toBe('Tokens');
     expect(h.context.sendToSession).toHaveBeenCalledWith(h.session, [{ type: 'text', text: 'Which feature?\nTokens' }], { skipJournalMirror: true, causes: reply, queuedEntries: [[{ type: 'text', text: 'Which feature?\nTokens' }]] });
   });
+  it('a tapped answer carries its private time to the agent', () => {
+    const h = setup(); h.session.busy = false;
+    const submitAsync = vi.fn(() => true);
+    h.session.codexPrompts = new CodexPromptQueue({ publish: () => true, submitAsync });
+    h.session.codexPrompts.addAsync('question', [{ title: 'Which feature?', options: ['Models', 'Tokens'] }]);
+    const choice = h.session.codexPrompts.active.options[1].value;
+    expect(h.context.journalRoutePromptReply(h.session, { choice }, { note: 'private time' })).toBe('Tokens');
+    expect(submitAsync).toHaveBeenCalledWith('Which feature?\nTokens', null, 'private time');
+  });
   it('an answer steered into the running turn adds the user\'s reply to its causes', () => {
     const h = setup(); h.session.currentTurn = { causes: [{ kind: 'other', at: 0 }], startedAt: 0 };
     expect(question(h)(reply)).toBe('Tokens');
