@@ -121,7 +121,7 @@ describe('sessionContextWindow', () => {
     expect(sessionContextWindow({ model: 'claude-opus-5-5' })).toBe(1_000_000);
     expect(sessionContextWindow({ model: 'claude-fable-5-1', alias: 'fable' })).toBe(1_000_000);
   });
-  it('the id settles the window for the 200k models, and `sonnet`/`haiku` aliases stay 200k', () => {
+  it('the id settles the window for the 200k models, whatever the alias', () => {
     expect(sessionContextWindow({ model: 'claude-opus-4-6', alias: 'opus' })).toBe(200_000);
     expect(sessionContextWindow({ model: 'claude-sonnet-4-6', alias: 'sonnet' })).toBe(200_000);
     expect(sessionContextWindow({ model: 'claude-haiku-4-5', alias: 'haiku' })).toBe(200_000);
@@ -129,19 +129,21 @@ describe('sessionContextWindow', () => {
   it('before the first transcript id, a family alias stands in for the model it resolves to', () => {
     expect(sessionContextWindow({ alias: 'opus' })).toBe(1_000_000);
     expect(sessionContextWindow({ alias: 'fable' })).toBe(1_000_000);
-    expect(sessionContextWindow({ alias: 'sonnet' })).toBe(200_000);
+    expect(sessionContextWindow({ alias: 'sonnet' })).toBe(1_000_000);
     expect(sessionContextWindow({ alias: 'haiku' })).toBe(200_000);
   });
   it('`opusplan` is a mixed alias (Opus in plan mode, Sonnet otherwise): the id decides, and it rests on Sonnet before any id', () => {
     expect(sessionContextWindow({ model: 'claude-sonnet-4-6', alias: 'opusplan', contextTokens: 50_000 })).toBe(200_000);
     expect(sessionContextWindow({ model: 'claude-opus-5-5', alias: 'opusplan', contextTokens: 50_000 })).toBe(1_000_000);
-    expect(sessionContextWindow({ alias: 'opusplan' })).toBe(200_000);
+    expect(sessionContextWindow({ alias: 'opusplan' })).toBe(1_000_000);
     expect(sessionContextWindow({ model: 'claude-sonnet-4-6', alias: 'opusplan[1m]' })).toBe(1_000_000);
   });
   it('a switch to another family makes the previous id stale: the alias decides until the new id arrives', () => {
-    // opus[1m] -> sonnet: the alias is sonnet, the last assistant record still
-    // says claude-opus-5-5 and the gauge still belongs to the old window.
-    expect(sessionContextWindow({ model: 'claude-opus-5-5', alias: 'sonnet', contextTokens: 291_000 })).toBe(200_000);
+    // opus -> haiku: the alias is haiku, the last assistant record still says
+    // claude-opus-5-5 and the gauge still belongs to the old window.
+    expect(sessionContextWindow({ model: 'claude-opus-5-5', alias: 'haiku', contextTokens: 291_000 })).toBe(200_000);
+    // opus -> sonnet: `sonnet` is 1M too, so the gauge does not jump to 100%.
+    expect(sessionContextWindow({ model: 'claude-opus-5-5', alias: 'sonnet', contextTokens: 291_000 })).toBe(1_000_000);
     expect(sessionContextWindow({ model: 'claude-sonnet-4-6', alias: 'opus', contextTokens: 50_000 })).toBe(1_000_000);
   });
   it('treats a gauge above 200k as proof of a 1M window when nothing else names one', () => {

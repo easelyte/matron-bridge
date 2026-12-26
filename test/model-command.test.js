@@ -76,11 +76,10 @@ describe('switchModelInSession', () => {
 describe('modelButtons', () => {
   it('builds one namespaced button per switchable alias', () => {
     const buttons = modelButtons();
-    expect(buttons).toHaveLength(8);
+    expect(buttons).toHaveLength(6);
     expect(buttons[0]).toEqual({ id: 'model-default', label: 'Default', value: 'model:default' });
-    expect(buttons.find(b => b.label === 'Opus 1M')).toEqual({
-      id: 'model-opus[1m]', label: 'Opus 1M', value: 'model:opus[1m]',
-    });
+    expect(buttons.find(b => b.label === 'Opus')).toEqual({ id: 'model-opus', label: 'Opus', value: 'model:opus' });
+    expect(buttons.some(b => b.value.includes('[1m]'))).toBe(false);
   });
 });
 
