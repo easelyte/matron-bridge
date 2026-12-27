@@ -29,7 +29,7 @@ async function start({ available, onWrite }) {
     calls(req.url, req.headers['x-matron-session-token'], JSON.parse(Buffer.concat(chunks).toString()));
     if (req.url === '/docs/available') {
       const status = typeof available === 'function' ? await available(req) : available ? 204 : 404;
-      res.writeHead(status).end();
+      res.writeHead(status, { Connection: 'close' }).end();
     } else if (req.url === '/docs/read') {
       res.writeHead(200).end(JSON.stringify({
         doc: { id: 'doc_sample', version: 1 }, markdown: 'Sample text', next_cursor: null,
@@ -123,6 +123,20 @@ describe('Docs MCP discovery and calls', () => {
     ]) {
       expect(await client.callTool({ name, arguments: args }))
         .toEqual({ isError: true, content: [{ type: 'text', text: DOCS_UNCONFIRMED }] });
+    }
+  });
+
+  it('reports a plain failure for a write the bridge refused to connect for', async () => {
+    await start({ available: true });
+    await client.listTools();
+    await new Promise((resolve) => bridge.close(resolve));
+    bridge = null;
+    for (const [name, args] of [
+      ['docs_create', { title: 'Sample', markdown: 'Text' }],
+      ['docs_edit', { doc_id: 'doc_sample', base_version: 1, title: 'Sample' }],
+    ]) {
+      expect(await client.callTool({ name, arguments: args }))
+        .toEqual({ isError: true, content: [{ type: 'text', text: 'The bridge could not be reached.' }] });
     }
   });
 

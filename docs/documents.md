@@ -32,12 +32,13 @@ same version. The bridge hides private viewer links in agent reads before
 splitting the text into chunks. The agent should confirm with the owner before
 replacing a document that contains a hidden link.
 
-If the tool says **The write may have been saved**, use `docs_read` without arguments to check for a created
-document, or with the document ID to check an edit. This can happen when a
-reply is lost or the turn, session, or Docs access changes after the bridge
-sends the write. The unconfirmed result contains no document data. If the chat
-has moved to another mission since, the list no longer shows documents saved in
-the earlier one: ask the owner to check there before writing again.
+If the tool says **The write may have been saved**, use `docs_read` without
+arguments to check for a created document, or with the document ID to check an
+edit. This can happen when a reply is lost or the turn, session, or Docs access
+changes after the bridge sends the write. The unconfirmed result contains no
+document data. If the chat has moved to another mission since, the list no
+longer shows documents saved in the earlier one: ask the owner to check there
+before writing again.
 
 Use paragraphs, headings, bold, italics, inline code, lists, checkboxes,
 tables, fenced code blocks, quotes, and HTTP, HTTPS, mailto, or app links.
