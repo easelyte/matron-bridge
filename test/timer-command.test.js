@@ -783,15 +783,15 @@ describe('timerPromptId', () => {
 
 it('reads a clock timer in the conversation zone and lists the next local wall time', () => {
   const now = Date.parse('2026-09-30T22:30:00Z');
-  const zone = 'Europe/Paris';
+  const zone = 'Europe/Berlin';
   expect(parseTimerCommand('01:30 check', now, zone)).toEqual({ kind: 'set', delayMs: HOUR, message: 'check' });
   expect(parseTimerCommand('1h check', now, zone).delayMs).toBe(HOUR);
   // The repeated hour: today's second 01:30 is 15 minutes away.
   expect(parseTimerCommand('01:30 check', Date.parse('2026-10-25T01:15:00Z'), 'Europe/London').delayMs).toBe(HOUR / 4);
   expect(parseTimerCommand('01:30 check', now, 'Bad/Zone')).toEqual(parseTimerCommand('01:30 check', now));
   const record = { fireAt: now + HOUR, createdAt: now - DAY, id: 1, text: 'check' };
-  expect(timerListLine(record, zone, now)).toContain('1:30 AM Paris');
-  expect(timerListLine(record, null, now)).toBe('#1 — in 1h: "check"');
+  expect(timerListLine(record, zone, now)).toContain('1:30 AM Berlin');
+  expect(timerListLine(record, null, now)).toBe(`#${record.id} — in 1h: "check"`);
   expect(timerListLine({ ...record, repeat: { hour: 9, minute: 0, tz: 'Asia/Tokyo' } }, zone, now))
-    .toContain('daily at 09:00 Asia/Tokyo, next in 1h (at 1:30 AM Paris)');
+    .toContain('daily at 09:00 Asia/Tokyo, next in 1h (at 1:30 AM Berlin)');
 });

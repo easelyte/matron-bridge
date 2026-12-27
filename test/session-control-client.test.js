@@ -12,14 +12,14 @@ function fixture({ coordinator = true, send = true, zoneFor } = {}) {
 
 describe('session control client', () => {
   it('formats the schedule in the receiving session\'s zone', async () => {
-    const { h, sent, notices } = fixture({ zoneFor: s => s.coordinator ? 'Europe/Paris' : 'UTC' });
+    const { h, sent, notices } = fixture({ zoneFor: s => s.coordinator ? 'Europe/Berlin' : 'UTC' });
     const pending = h.carryOn({ roomId: '!coord', target_convo_id: 'tgt', message: 'go', when: 'after_limit_reset' });
     const request_id = sent[0].request_id;
     h.onSessionControlFrame({ kind: 'session_control', event: 'sent', request_id });
     await pending;
     h.onSessionControlFrame({ kind: 'session_control', event: 'result', request_id, ok: true,
       result: { applied: 'scheduled', at: '2026-09-29T15:00:00Z' } });
-    expect(notices[0][1]).toContain('scheduled for 5:00 PM Paris');
+    expect(notices[0][1]).toContain('scheduled for 5:00 PM Berlin');
   });
 
   it('refuses a non-Coordinator caller, a missing target, and self', async () => {

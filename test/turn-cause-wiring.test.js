@@ -19,7 +19,8 @@ describe('turn causes reach sendToSession from every turn source', () => {
     const route = fnBody('async function journalRouteTextToSession(');
     expect(route).toContain('{ keepRestartBudget = false, causes = null, note = null, bridgeOrigin = false, untilDelivered = false } = {}');
     expect(route).toContain('const entry = tagCauses(markJournalOrigin([{ type: \'text\', text: trimmed }]), causes);');
-    expect(route.match(/sendTextToSession\(session, trimmed, \{ skipJournalMirror: true, causes(?:, note)? \}\)/g)).toHaveLength(2);
+    expect(route).toContain('sendTextToSession(session, trimmed, { skipJournalMirror: true, causes });');
+    expect(route).toContain('sendTextToSession(session, trimmed, { skipJournalMirror: true, causes, note });');
   });
 
   it('a tap on a question card names the user\'s reply row, on every answer path', () => {

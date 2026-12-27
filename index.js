@@ -155,7 +155,7 @@ import { computeEditDiff } from './lib/edit-diff.js';
 import { resolveShareTarget } from './lib/share-target.js';
 import { createInteractiveSession } from './lib/interactive-session.js';
 import { projectDirFor, transcriptPathFor, findTranscriptBySessionId } from './lib/transcript-dir.js';
-import { extractUrls, isIdleReadyScreen, extractPreamble, preambleMatchesText, compactScreenText, AUTO_ENTER_COMPACT_RE, loginSuccessNearAutoEnterCue, stripAnsi, findInputCue, unwrapScreenUrls, newUrlsAgainst, dropCutUrls, isCutOf } from './lib/prompt-detector.js';
+import { isIdleReadyScreen, extractPreamble, preambleMatchesText, compactScreenText, AUTO_ENTER_COMPACT_RE, loginSuccessNearAutoEnterCue, stripAnsi, findInputCue, unwrapScreenUrls, newUrlsAgainst, screenUrlList, isCutOf } from './lib/prompt-detector.js';
 import { DESIGN_LOGIN_COMMAND, DESIGN_LOGIN_CODE_REFUSED_MESSAGE, classifyDesignLoginOutput, showsSignInScreen, designLoginCodeRefused, designLoginOutcomeMessage, ownsDesignLoginFinish, signInDialogHoldsInput, designLoginEndsPhantomTurn } from './lib/design-login-flow.js';
 import { formatTuiCueMessage } from './lib/tui-cue-message.js';
 import {
@@ -5525,7 +5525,7 @@ function maybeResolveInteractivePrompt(session, userText) {
 // states the user MUST see but that don't fire transcript events and
 // aren't covered by the menu detector.
 function handleInteractiveScreenUpdate(session, update) {
-  const { screen, urls, hasInputCue } = update;
+  const { screen, urls, links = [], hasInputCue } = update;
   if (!screen) return;
   if (urls.length === 0 && !hasInputCue) return;
   // Per-session URL dedup so the same OAuth URL isn't pushed twice if
@@ -5535,7 +5535,9 @@ function handleInteractiveScreenUpdate(session, update) {
   // Un-wrap URLs that claude broke across lines at terminal width so
   // the parsed URL set is correct (`...redir\nect_uri=...` → joined).
   const unwrappedScreen = unwrapScreenUrls(screen);
-  const allUrls = dropCutUrls(extractUrls(unwrappedScreen));
+  // Each is corrected against the link target Claude drew it from, so a word
+  // from the row below a link is not sent as part of it.
+  const allUrls = screenUrlList(screen, links);
   // Newness is judged on the unwrapped URLs: the detector's are cut at the
   // wrap, and a wrapped OAuth URL's first line is identical on every sign-in
   // attempt, so a retry's fresh link read as already sent and never reached
@@ -7721,9 +7723,9 @@ function requeueSteeredMessages(session, entries) {
     const queue = session.queuedMessages;
     const notifs = session.queueNotifications;
     const queued = tagCauses(markJournalOrigin([...entry.blocks]), entry.causes);
-    tagSentNote(queued, sentNoteOf(entry.blocks));
     if (entry.blocks.queuedMedia) Object.defineProperty(queued, 'queuedMedia', { value: true });
     attachQueuedCleanup(queued, entry.cleanup);
+    tagSentNote(queued, sentNoteOf(entry.blocks));
     if (bridgeOrigin) markBridgeOrigin(queued);
     if (entry.source) queued.steerSource = entry.source;
     // A reply that must never steer (attachments, a handover) keeps that
@@ -11443,9 +11445,9 @@ const journalMediaRouter = createJournalMediaRouter({
 // media message's) rides on the entry for the flush (lib/turn-cause.js).
 async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, note = null, bridgeOrigin = false, noSteer = false }) {
   const entry = tagCauses([...blocks], cause);
-  tagSentNote(entry, note);
   // Saved file paths and voice transcripts can be represented by text blocks.
   Object.defineProperty(entry, 'queuedMedia', { value: true });
+  tagSentNote(entry, note);
   if (!mirrorToJournal) markJournalOrigin(entry);
   // Bridge-composed text queues silently: the card is for text a person wrote.
   if (bridgeOrigin) markBridgeOrigin(entry);
@@ -12930,7 +12932,7 @@ function heapCensus() {
   if (codexThreadLists.size) parts.push(`codex thread lists ${codexThreadLists.size} (${threadItems} items)`);
   try {
     const q = journalPublisher.queueStats();
-    parts.push(`journal queue ${q.queued}${q.repairs ? ` + ${q.repairs} repairs` : ''}`);
+    parts.push(`journal queue ${q.queued}${q.repairs ? ` + ${q.repairs} repairs` : ''}${q.unsentBytes >= 1024 * 1024 ? `, ${toMb(q.unsentBytes)} MB unsent in the socket` : ''}`);
   } catch { /* the census must never break the check */ }
   return parts.join(', ');
 }

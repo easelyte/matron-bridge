@@ -94,7 +94,8 @@ describe('the instruction files, rendered', () => {
     });
 
     it(`${name} renders the https form when the user name is known`, () => {
-      const out = renderHomeZone(renderTrackerLinks(raw, BASE), 'Europe/Paris');
+      const out = renderHomeZone(renderTrackerLinks(raw, BASE), 'Europe/Berlin');
+      if (name.startsWith('BRIDGE_')) expect(out).toContain('home zone Europe/Berlin');
       expect(out).not.toContain('{{');
       expect(out).toMatch(/\]\(https:\/\/chat\.example\/u\/alice\/(12|N)\)/);
       expect(out).not.toContain('matron://item');

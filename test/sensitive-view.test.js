@@ -188,6 +188,6 @@ describe('closing View cards whose value the box no longer holds', () => {
 });
 
 it('gives the owner a local expiry on the private view card', () => {
-  expect(viewItemBody({ label: 'key', expiresAt: Date.UTC(2026, 11, 26, 23, 15), zone: 'Europe/Paris' }))
-    .toContain('Expires Dec 27, 2026, 12:15 AM Paris.');
+  expect(viewItemBody({ label: 'key', expiresAt: Date.UTC(2026, 11, 26, 23, 15), zone: 'Europe/Berlin' }))
+    .toContain('Expires Dec 27, 2026, 12:15 AM Berlin.');
 });

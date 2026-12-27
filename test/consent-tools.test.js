@@ -21,8 +21,8 @@ describe('consent handlers', () => {
   it('shows the lock start in the calling conversation’s zone', async () => {
     const pending = { status: 403, data: { error: 'forbidden', detail: 'account_locked', since: Date.UTC(2026, 11, 5, 23, 9) } };
     const { h, session } = fixture({ pending, zoneFor: s => s.lastUserZone });
-    session.lastUserZone = 'Europe/Paris';
-    expect((await h.list({ roomId: '!r:s' })).body.error).toContain('(since Dec 6, 2026, 12:09 AM Paris)');
+    session.lastUserZone = 'Europe/Berlin';
+    expect((await h.list({ roomId: '!r:s' })).body.error).toContain('(since Dec 6, 2026, 12:09 AM Berlin)');
   });
 
   it('refuse a non-Coordinator session before any journal call, and the usual session guards', async () => {
