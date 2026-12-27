@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createDocsClient, createDocsHandlers } from '../lib/docs-tools.js';
+import { DOCS_UNCONFIRMED, createDocsClient, createDocsHandlers } from '../lib/docs-tools.js';
 import { actionHash, decideForeignCall } from '../lib/foreign-turn.js';
 import { permissionInputRefusal } from '../lib/permission-prompt.js';
 
@@ -11,7 +11,7 @@ const write = { title: doc.title, markdown: 'Sample text' };
 const edit = { doc_id: doc.id, markdown: 'Revised', base_version: 1 };
 const unconfirmed = {
   status: 502,
-  body: { error: 'The write may have been saved. List or read Docs before trying again.' },
+  body: { error: DOCS_UNCONFIRMED },
 };
 const caller = { kind: 'session', roomId: 'session-a' };
 const json = (body, status = 200) => Response.json(body, { status });
@@ -47,6 +47,8 @@ describe('Docs authority', () => {
   ])('refuses discovery and mutations before contacting the journal (%o)', async (options) => {
     const { handle, fetchImpl } = setup(vi.fn(), options);
     expect((await handle('available', {})).status).toBe(404);
+    expect((await handle('read', {})).status).toBe(404);
+    expect((await handle('read', { doc_id: doc.id })).status).toBe(404);
     expect((await handle('create', write)).status).toBe(404);
     expect((await handle('edit', edit)).status).toBe(404);
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -87,8 +89,10 @@ describe('Docs authority', () => {
     expect(await handle('available', {})).toEqual({ status: 204 });
   });
 
-  it('keeps Docs arguments out of permission cards and foreign turns even with an allowance', async () => {
-    const toolName = 'mcp__ask-user__docs_create';
+  it.each([
+    'mcp__ask-user__docs_create', 'mcp__ask-user__docs_read', 'mcp__ask-user__docs_edit',
+    'mcp__ask_user__docs_create', 'mcp__ask_user__docs_read', 'mcp__ask_user__docs_edit',
+  ])('keeps %s out of permission cards and foreign turns even with an allowance', async (toolName) => {
     const allowances = new Map([[actionHash(toolName, write), { itemId: 'item-sample' }]]);
     expect(await decideForeignCall({ turn: { person: 'alice' }, toolName, toolInput: write, allowances }))
       .toMatchObject({ decision: 'deny' });
@@ -177,6 +181,16 @@ describe('Docs journal calls', () => {
       .mockImplementation(() => json({ error: 'refused' }, status));
     const { handle } = setup(f);
     expect(await handle(op, input)).toEqual(unconfirmed);
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['create', 400, write, { error: 'bad_request', reason: 'Sample reason.' }, 'Sample reason.'],
+    ['edit', 409, edit, { error: 'mutation_key_reused' }, 'This mutation key was already used.'],
+  ])('reports a definite %s result when the retry after a lost reply returns %i', async (op, status, input, reply, error) => {
+    const f = vi.fn().mockRejectedValueOnce(new Error('connection lost')).mockImplementation(() => json(reply, status));
+    const { handle } = setup(f);
+    expect(await handle(op, input)).toEqual({ status, body: { error } });
     expect(f).toHaveBeenCalledTimes(2);
   });
 

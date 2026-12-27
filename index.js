@@ -4266,7 +4266,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     debug('Codex event:', event.type);
     handleCodexEvent(session, event);
   });
-  codex.on('parse-error', ({ line }) => debug('Failed to parse Codex JSON line:', line));
+  codex.on('parse-error', () => debug('Failed to parse Codex JSON line'));
   codex.on('spawn-error', error => {
     session._codexLastError = error?.message || String(error);
   });
@@ -5032,8 +5032,8 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     handleInteractivePrompt(session, prompt);
   };
 
-  iv.on('parseError', err => {
-    debug('IV transcript parse error:', err.line?.slice(0, 80));
+  iv.on('parseError', () => {
+    debug('IV transcript parse error');
   });
 
   iv.on('exit', exitCode => {
@@ -6147,7 +6147,7 @@ function handleSubagentEvent(session, { agentId, label, agentType, workflowRunId
     }
 
     for (const block of content) {
-      if (block.type !== 'tool_use') continue;
+      if (block.type !== 'tool_use' || isDocsTool(block.name)) continue;
       // A subagent spawning its own subagent: trigger another discovery burst
       // so the nested agent-<id>.jsonl gets a tail. nested:true keeps this
       // Task's id OUT of the parent FIFO — its tool_result lands in this

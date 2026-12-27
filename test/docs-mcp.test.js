@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { createDocsClient, createDocsHandlers } from '../lib/docs-tools.js';
+import { createDocsClient, createDocsHandlers, DOCS_UNCONFIRMED } from '../lib/docs-tools.js';
 import { createRpcRequestHandler } from '../lib/journal-rpc.js';
 import { beginOrJoinTurn } from '../lib/turn-cause.js';
 
@@ -21,7 +21,7 @@ afterEach(async () => {
   client = bridge = dir = null;
 });
 
-async function start({ available }) {
+async function start({ available, onWrite }) {
   const calls = vi.fn();
   bridge = http.createServer(async (req, res) => {
     const chunks = [];
@@ -34,6 +34,8 @@ async function start({ available }) {
       res.writeHead(200).end(JSON.stringify({
         doc: { id: 'doc_sample', version: 1 }, markdown: 'Sample text', next_cursor: null,
       }));
+    } else if (onWrite) {
+      onWrite(res);
     } else {
       res.writeHead(409).end(JSON.stringify({ error: 'This doc changed. Read the latest version and try again.' }));
     }
@@ -107,6 +109,21 @@ describe('Docs MCP discovery and calls', () => {
       [`https://example.com/conversations/${convoId}/docs`, 'GET'],
       [`https://example.com/conversations/${convoId}/docs`, 'GET'],
     ]);
+  });
+
+  it.each([
+    ['the connection drops', (res) => res.destroy()],
+    ['the reply is unreadable', (res) => res.writeHead(201).end('{"doc":')],
+    ['the bridge fails without a reason', (res) => res.writeHead(500).end()],
+  ])('says a write may have been saved when %s', async (_, onWrite) => {
+    await start({ available: true, onWrite });
+    for (const [name, args] of [
+      ['docs_create', { title: 'Sample', markdown: 'Text' }],
+      ['docs_edit', { doc_id: 'doc_sample', base_version: 1, title: 'Sample' }],
+    ]) {
+      expect(await client.callTool({ name, arguments: args }))
+        .toEqual({ isError: true, content: [{ type: 'text', text: DOCS_UNCONFIRMED }] });
+    }
   });
 
   it('sends only Docs arguments and returns a chunk or the stale-version error', async () => {
