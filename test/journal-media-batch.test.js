@@ -570,3 +570,33 @@ describe('createJournalMediaRouter — multi-attachment batches', () => {
     }
   });
 });
+
+describe('onIdle: nothing left in flight for the conversation', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('fires once a single frame has settled', async () => {
+    const onIdle = vi.fn();
+    const { route } = makeRouter({ onIdle });
+    await route(session, frame('a.png'), ctx);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+    expect(onIdle).toHaveBeenCalledWith(session);
+  });
+
+  it('waits for an incomplete batch to be let go by its quiet timer', async () => {
+    vi.useFakeTimers();
+    const onIdle = vi.fn();
+    const { route } = makeRouter({ onIdle, batchQuietMs: 5_000 });
+    await route(session, frame('a.png', { id: 'BI', index: 1, total: 3 }), ctx);
+    expect(onIdle).not.toHaveBeenCalled();
+    expect(route.hasInflightMedia(session)).toBe(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+    expect(route.hasInflightMedia(session)).toBe(false);
+  });
+
+  it('a callback that throws does not break delivery', async () => {
+    const { route, deps } = makeRouter({ onIdle: () => { throw new Error('boom'); } });
+    await route(session, frame('a.png'), ctx);
+    expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
+  });
+});

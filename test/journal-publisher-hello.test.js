@@ -48,10 +48,10 @@ describe('journal publisher hello extras', () => {
     return ControlledWebSocket.instances[i].sent.find((frame) => frame.op === 'hello');
   };
 
-  it('without extras the hello is exactly what it was', async () => {
+  it('advertises Docs alongside the required hello fields', async () => {
     ControlledWebSocket.instances.length = 0;
     const publisher = make({});
-    expect(await hello()).toEqual({ op: 'hello', token: 'test-token', cursor: null });
+    expect(await hello()).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs'] });
     publisher.close();
   });
 
@@ -59,22 +59,41 @@ describe('journal publisher hello extras', () => {
     ControlledWebSocket.instances.length = 0;
     let locked = { on: true, until: null };
     const publisher = make({ helloExtras: () => ({ locked, token: 'other', op: 'nope' }) });
-    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, locked: { on: true, until: null } });
+    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, locked: { on: true, until: null }, features: ['docs'] });
     locked = { on: false, until: 123 };
     ControlledWebSocket.instances[0].close();
     expect((await hello(1)).locked).toEqual({ on: false, until: 123 });
     publisher.close();
   });
 
-  it('a helloExtras that throws or returns nothing leaves the hello as it was', async () => {
+  it('sends the default hello when helloExtras throws or returns nothing', async () => {
     ControlledWebSocket.instances.length = 0;
     const a = make({ helloExtras: () => { throw new Error('boom'); } });
-    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null });
+    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs'] });
     a.close();
     ControlledWebSocket.instances.length = 0;
     const b = make({ helloExtras: () => null });
-    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null });
+    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs'] });
     b.close();
+  });
+
+  it('only uses Docs support from the current journal handshake', async () => {
+    ControlledWebSocket.instances.length = 0;
+    const publisher = make({ helloExtras: () => ({ features: ['integration_text'] }) });
+    try {
+      expect((await hello()).features).toEqual(['integration_text', 'docs']);
+      const ws = ControlledWebSocket.instances[0];
+      expect(publisher.docsSupported()).toBe(false);
+      ws.emit('message', JSON.stringify({ op: 'hello_ok', features: { docs: true } }));
+      expect(publisher.docsSupported()).toBe(true);
+      ws.close();
+      expect(publisher.docsSupported()).toBe(false);
+      expect((await hello(1)).features).toEqual(['integration_text', 'docs']);
+      ControlledWebSocket.instances[1].emit('message', JSON.stringify({ op: 'hello_ok' }));
+      expect(publisher.docsSupported()).toBe(false);
+    } finally {
+      publisher.close();
+    }
   });
 });
 

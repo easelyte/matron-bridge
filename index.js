@@ -98,7 +98,7 @@ import { createItemsHandlers } from './lib/items-tools.js';
 import { redactViewerLinkFields } from './lib/viewer-link-redaction.js';
 import { createReminderHandlers } from './lib/reminder-tools.js';
 import { createRestartNotes, takeNoteDeliveries, restartNoteTurnText } from './lib/restart-notes.js';
-import { createNoteDelivery } from './lib/restart-note-delivery.js';
+import { createNoteDelivery, createHeldNotes } from './lib/restart-note-delivery.js';
 import { createMissionsClient } from './lib/missions-client.js';
 import { createMissionsHandlers } from './lib/missions-tools.js';
 import { createSearchHandlers } from './lib/search-tools.js';
@@ -120,6 +120,7 @@ import { createBriefingsClient } from './lib/briefings-client.js';
 import { createBriefingHandlers } from './lib/briefings-tools.js';
 import { createTimelineClient } from './lib/timeline-client.js';
 import { createTimelineHandlers } from './lib/timeline-tools.js';
+import { createDocsClient, createDocsHandlers, isDocsTool } from './lib/docs-tools.js';
 import { createMemoryClient } from './lib/memory-client.js';
 import { createMemoryHandlers } from './lib/memory-tools.js';
 import { memoryRecallEntry } from './lib/memory-recall-hook.js';
@@ -597,6 +598,7 @@ let restartAutoCarryOnBackEarly = new Set();
 function showRestartAutoCarryOnNote(rec) {
   if (!rec?.note) return;
   journalPublishNotice(rec.convoId, `📝 This chat was resumed another way, so the note it left before the restart was not sent to it: "${rec.note}"`);
+  heldRestartNotes.sent(heldRestartNotes.peek(rec.convoId));
 }
 // Take a chat out of the wait, in memory and on disk. Every way out goes
 // through here, so the file never names a chat that is no longer waiting.
@@ -644,6 +646,13 @@ const silentNotices = createSilentNotices({
 });
 // Notes a session left itself with reminder_create restart_note (lib/restart-notes.js).
 const restartNotes = createRestartNotes({ file: path.join(os.homedir(), '.matron-bridge-restart-notes.json') });
+// The notes of chats whose background work a restart cut off: each stays in
+// the file until that chat's "Carry on" card is published, then waits here
+// for the tap, which sends the whole note (carryOnFromButton).
+const heldRestartNotes = createHeldNotes({
+  discard: (entries) => restartNotes.discard(entries),
+  log: (m) => { try { console.warn(m); } catch { /* logging must never throw */ } },
+});
 
 // Resume-readiness gate (iv-mode). A freshly-spawned `claude --resume` takes
 // several seconds to load the transcript — and longer if it auto-compacts —
@@ -3827,11 +3836,20 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
       try {
         event = JSON.parse(trimmed);
       } catch (_e) {
-        debug('Failed to parse JSON line:', trimmed);
+        debug('Failed to parse Claude JSON line');
         continue;
       }
 
-      debug('Event:', JSON.stringify(event));
+      // Tool arguments can arrive in unnamed deltas, and tool results are
+      // keyed by call ID. Keep payloads from those records out of diagnostics.
+      if (event.event?.delta?.type === 'input_json_delta'
+          || event.message?.content?.some?.((b) => b?.type === 'tool_result' || isDocsTool(b?.name))
+          || isDocsTool(event.event?.content_block?.name)
+          || event.permission_denials?.some?.((d) => isDocsTool(d?.tool_name))) {
+        debug('Event:', event.type);
+      } else {
+        debug('Event:', JSON.stringify(event));
+      }
       handleClaudeEvent(session, event);
     }
   });
@@ -4351,6 +4369,7 @@ function codexToolIndicator(item) {
   }
   if (item.type === 'web_search') return `🌐 ${item.query || 'Web search'}`;
   if (item.type === 'mcp_tool_call') {
+    if (isDocsTool(`mcp__${item.server}__${item.tool}`)) return null;
     const name = [item.server, item.tool].filter(Boolean).join('/') || item.name || 'MCP tool';
     return `🔌 ${name}`;
   }
@@ -4482,6 +4501,9 @@ function flushPendingSessionQueue(session) {
   // The front message is held for editing (lib/queue-edit-hold.js): nothing
   // goes until the edit is saved or cancelled, or the hold expires.
   if (batchSize === 0) return false;
+  // A Coordinator role still waiting for a spawn is applied first: the
+  // replacement carries this queue and flushes it (applyPendingCoordinatorRole).
+  if (applyPendingCoordinatorRole(session)) return true;
   const queued = queue.slice(0, batchSize);
   const deferred = queue.slice(batchSize);
   // Snapshot before detaching: snapshotQueuedReleaseBatch reads the batch's
@@ -6272,7 +6294,7 @@ function handleClaudeEvent(session, event) {
   // Log all event types for plan mode debugging
   if (event.type) {
     const extras = [];
-    if (event.permission_denials?.length) extras.push(`denials=${JSON.stringify(event.permission_denials)}`);
+    if (event.permission_denials?.length) extras.push(`denials=${JSON.stringify(event.permission_denials.map(d => d.tool_name))}`);
     if (event.subtype) extras.push(`subtype=${event.subtype}`);
     debug(`[PLAN-DEBUG] Event type=${event.type}${extras.length ? ' | ' + extras.join(' | ') : ''}`);
   }
@@ -6480,6 +6502,7 @@ function handleClaudeEvent(session, event) {
         }
 
         const toolName = block.name;
+        if (isDocsTool(toolName)) continue;
         const input = block.input || {};
 
         // Arm the slow-tool notice for this call. Print-mode stream only
@@ -6842,7 +6865,7 @@ function handleClaudeEvent(session, event) {
 
       // Check for ExitPlanMode permission denial — present Build prompt
       const denials = event.permission_denials || [];
-      debug(`[PLAN-DEBUG] Room ${session.roomId} | result event | denials: ${JSON.stringify(denials)} | pendingPlan: ${!!session.pendingPlan}`);
+      debug(`[PLAN-DEBUG] Room ${session.roomId} | result event | denials: ${JSON.stringify(denials.map(d => d.tool_name))} | pendingPlan: ${!!session.pendingPlan}`);
       const planDenial = denials.find(d => d.tool_name === 'ExitPlanMode');
       // Never during a steer hold: supersedePromptsForSteerHold already
       // retired this plan, since the CLI runs the steered message next.
@@ -7177,7 +7200,7 @@ function handleClaudeEvent(session, event) {
             foreignSessions.onToolResult(session, block).catch(() => {});
           }
           if (block.type === 'tool_result' && block.is_error) {
-            debug(`Auto tool_result: tool_use_id=${block.tool_use_id}, content=${JSON.stringify(block.content).slice(0, 100)}`);
+            debug(`Auto tool_result error: tool_use_id=${block.tool_use_id}`);
           }
         }
       }
@@ -8471,6 +8494,18 @@ function flushQueue(session, queued, releaseSnapshot = null) {
       session.queueNotifications = [...current.slice(0, at), ...missing, ...current.slice(at)];
     }
   };
+  // A Coordinator role is waiting for this free session to respawn (see
+  // applyPendingCoordinatorRole), and this send did not come through
+  // flushPendingSessionQueue: a Send now on a queued card, the "send now"
+  // word. Nothing may be typed into the session that still has the old role.
+  // The batch goes back, the caller puts its cards back as for any deferred
+  // send, and the whole queue then goes through the usual flush, which
+  // respawns first.
+  if (session._coordinatorPending && coordinatorRoleRespawnDue(session)) {
+    restore();
+    setImmediate(() => queueEditHoldReleased(session));
+    return 'deferred';
+  }
   // A parked restart must keep the queue for the replacement, including
   // native Codex steering; never send into a process about to be replaced.
   if (typeof session._deferredCommandText === 'string' && session._deferredCommandText.startsWith('!restart')) {
@@ -8487,7 +8522,7 @@ function flushQueue(session, queued, releaseSnapshot = null) {
   if (session._codexSteerPending) { restore(); return false; }
   session._codexUncertainSteer = false; // an explicit retry may release held input
   if (session.codex?.transport === 'app-server' && session.busy && !hasQueuedCompact(queued)) {
-    const { blocks, mirrorText } = planQueueFlush(queued);
+    const { blocks: plainBlocks, mirrorText } = planQueueFlush(queued);
     const notifications = snapshot.notifications || (session.queueNotifications || []).slice(0, queued.length);
     // The steered entries join the running turn: their causes merge into it
     // (lib/turn-cause.js) before the dispatch, so an unconfirmed steer the
@@ -8518,8 +8553,8 @@ function flushQueue(session, queued, releaseSnapshot = null) {
       };
       published.then(release, release);
     };
-    const input = session.foreignTurn ? blocks : planQueueFlush(queued, agentBlocks).blocks;
-    void session.codex.steer(input).then(sent => {
+    const blocks = session.foreignTurn ? plainBlocks : planQueueFlush(queued, agentBlocks).blocks;
+    void session.codex.steer(blocks).then(sent => {
       session._codexSteerPending = false;
       if (!session.alive || sessions.get(session.roomId) !== session) {
         // The replacement session may still hold these entries (restart with
@@ -8535,7 +8570,7 @@ function flushQueue(session, queued, releaseSnapshot = null) {
         return;
       }
       if (sent) {
-        commitDispatchedUserTurn(session, blocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n'), null);
+        commitDispatchedUserTurn(session, plainBlocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n'), null);
         if (mirrorText) journalPublishUserItem(session, 'publishText', { body: mirrorText, from: 'user' });
         for (const entry of queued) for (const payload of pendingMediaMirror(entry)) journalMirrorUserMedia(session, payload);
         finalizeSentQueue(snapshot.convoId, snapshot.entries);
@@ -10918,7 +10953,13 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     const answer = session.codexPrompts.answer({ text: trimmed, causes, note });
     if (answer && !asyncQuestion) joinHeldTurn(session, causes);
     if (answer && !asyncQuestion) recordUserAnswer(session, answer);
-    if (!answer) journalPublishNotice(journalConvoIdFor(session), plain('codexPickOption') ?? 'Choose one of Codex’s offered options, or use !esc to interrupt.');
+    if (!answer) {
+      journalPublishNotice(journalConvoIdFor(session), plain('codexPickOption') ?? 'Choose one of Codex’s offered options, or use !esc to interrupt.');
+      // Refused, not delivered: a caller that keeps what it sent until it
+      // has been taken (a restart note, the Carry on of a held note) must
+      // not count this as sent.
+      return false;
+    }
     return;
   }
 
@@ -10929,13 +10970,17 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
       joinHeldTurn(session, causes);
     }
     // /wake reads false as "not delivered", and waits to know (untilDelivered).
-    if (interactiveAnswer === 'blocked') return false;
+    // 'refused' (a question drawn only in part got the notice, not the
+    // text) is not delivered either: a restart note or a held note's Carry
+    // on sent then must be kept.
+    if (interactiveAnswer === 'blocked' || interactiveAnswer === 'refused') return false;
     return untilDelivered ? session._pendingPromptAnswerDelivery?.outcome : undefined;
   }
 
   if (session.pendingUnclassifiedPrompt && session.iv && session.iv.alive && !trimmed.startsWith('!')) {
     journalPublishNotice(journalConvoIdFor(session), INCOMPLETE_PROMPT_NOTICE);
-    return;
+    // Refused, not delivered (see the Codex branch above).
+    return false;
   }
 
   if (session.waitingForAnswer) {
@@ -11013,7 +11058,8 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           session.busy = false;
           // Esc cancels the turn: the user deliberately ended it, so there is
           // nothing to carry on. (If the Stop hook still fires, onTurnEnd
-          // keeps a marker only for work still running.) The turn's causes are cleared
+          // writes a background-work marker, and the check that follows it
+          // drops the marker when no work is left.) The turn's causes are cleared
           // here too, not left to the Stop hook — it does not run when the
           // user interrupts, and a later turn must not ask with these causes.
           inflightMarker.noteTurnEnd(journalConvoIdFor(session));
@@ -11291,6 +11337,7 @@ function journalOnText(session, body, ctx) {
 const hasLocalWhisper = () => localWhisperAvailable({ modelPath: WHISPER_MODEL_PATH });
 const journalMediaRouter = createJournalMediaRouter({
   beginInput: beginInflightInput,
+  onIdle: flushAfterMediaIdle,
   fetchMedia: (blobRef) => journalPublisher.fetchMedia(blobRef),
   transcribe: async (buffer, mime) => transcribeAudio(buffer, mime, { modelPath: WHISPER_MODEL_PATH, language: WHISPER_LANGUAGE, prompt: await whisperPrompt() }),
   // The journal is the transcriber: it has the words already (transcribed at
@@ -11593,7 +11640,9 @@ function journalOnItem(session, item, ctx) {
 // the /model and /restart path — so the block and the no-edit tools apply
 // now, moving onto opus[1m] on the way when nobody picked a model; a busy one
 // gets the model switch through applyModelSwitch (parked until the turn
-// ends) and the role at its next spawn. Either way it is then told, as an
+// ends) and the role at its next spawn; one that is occupied but not busy
+// is respawned when it is free, before its queue is flushed
+// (applyPendingCoordinatorRole). Either way it is then told, as an
 // injected turn (queued behind a running turn, never dropped). A Coordinator
 // that is not running only has its persisted model updated; its next resume
 // reads the role from the cache.
@@ -11656,9 +11705,7 @@ async function journalOnCoordinator(convoId, { role }) {
     parkedCommand: session._deferredCommandText,
   });
   if (plan.action === 'respawn') {
-    const switchLine = role === 'assigned'
-      ? '🧭 This chat is now the Coordinator — restarting the session to apply it (history preserved).'
-      : '🧭 This chat is no longer the Coordinator — restarting the session to lift its restrictions (history preserved).';
+    const switchLine = coordinatorSwitchLine(role);
     // Tagged so a client can show it as a short notice row without matching the wording.
     if (!sendKindNotice(session, 'control', switchLine)) ctx.sendReply(switchLine);
     const next = recreateSession(roomId, plan.model ? { model: plan.model } : {}, ctx);
@@ -11683,10 +11730,12 @@ async function journalOnCoordinator(convoId, { role }) {
     // parks only on `busy`.
     //
     // Occupied but not busy (a pending question or prompt, the iv resume
-    // hold): nothing is parked. No turn end is coming to replay it, and
-    // flushQueue refuses to deliver past a parked restart, so it would strand
-    // the queued turn below. The turn is delivered by the normal queue
-    // flush; the role and the model apply at the next spawn.
+    // hold, a menu answer going in): nothing is parked. No turn end is
+    // coming to replay it, and flushQueue refuses to deliver past a parked
+    // restart, so it would strand the queued turn below. The turn waits in
+    // the normal queue, and the flush that would send it respawns the
+    // session into the role first, once it is free
+    // (applyPendingCoordinatorRole).
     //
     // Either way the model is persisted now (a reap-and-resume reads the
     // record) and held pending on the session, which recreateSession prefers
@@ -11701,6 +11750,8 @@ async function journalOnCoordinator(convoId, { role }) {
       persistSession(roomId, session.claudeSessionId, session.workdir, session.originRoomId, { model: plan.model, modelExplicit: false });
     }
     session._coordinatorPending = role;
+    // A new role gets its own respawn attempt, whatever was refused before.
+    session._coordinatorRespawnRefused = false;
     if (session.busy && !session._deferredCommandText) session._deferredCommandText = '!restart --force';
   }
   const target = sessions.get(roomId) || session;
@@ -11720,7 +11771,10 @@ async function journalOnCoordinator(convoId, { role }) {
 // carries turn_causes and the apps can read it as a background turn.
 async function deliverCoordinatorTurn(session, text, cause = null) {
   if (!text || !session?.alive) return;
-  if (sessionOccupiedForRoomDelivery(session)) {
+  // A role still pending means the session could not respawn (occupied, or
+  // an attachment in flight on an otherwise idle session): the turn waits in
+  // the queue either way, so the flush that sends it can respawn first.
+  if (sessionOccupiedForRoomDelivery(session) || session._coordinatorPending) {
     await journalQueueMedia(session, {
       blocks: [{ type: 'text', text }],
       mirrorToJournal: false,
@@ -11729,11 +11783,71 @@ async function deliverCoordinatorTurn(session, text, cause = null) {
       bridgeOrigin: true,
       cause,
     });
+    // Queued only for the pending role, on a session that is free: nothing
+    // else would flush it, so flush now. That respawns first when a respawn
+    // is due, and otherwise types the turn into the session as it is (a
+    // refused respawn, or a parked command that left the role pending). An
+    // attachment in flight waits for flushAfterMediaIdle instead, and a
+    // turn still running with busy cleared waits for its own end, whose
+    // queue flush respawns first.
+    if (!sessionOccupiedForRoomDelivery(session) && !session.currentTurn && !mediaGateActive(session)) queueEditHoldReleased(session);
     return;
   }
   if (!sendTextToSession(session, text, { skipJournalMirror: true, causes: cause ? [cause] : null })) {
     console.warn(`[coordinator] could not deliver the coordinator turn to ${session.roomId}`);
   }
+}
+
+function coordinatorSwitchLine(role) {
+  return role === 'assigned'
+    ? '🧭 This chat is now the Coordinator — restarting the session to apply it (history preserved).'
+    : '🧭 This chat is no longer the Coordinator — restarting the session to lift its restrictions (history preserved).';
+}
+
+// A role change that found the session occupied but not busy could not
+// respawn it then (that would have killed the question or the answer) and
+// parked nothing, so the session still runs with the tools of its old role.
+// The Coordinator's turn waits in the queue; this runs at the head of the
+// flush that would send it (flushPendingSessionQueue). Once the session is
+// free and no turn is running, it is respawned into the role, the way an
+// idle session is in journalOnCoordinator: recreateSession carries the queue
+// to the replacement and flushes it there, so the turn is typed into a
+// session that already has the role. The replacement is a new object with no
+// role pending, so this happens once. Returns true when it respawned; the
+// caller must then send nothing to the old session.
+// Left alone: a parked command (it respawns the session itself, or re-parks
+// behind the held messages; the turn then goes to the old session, as it
+// did before), and a role that was taken back before it applied, which only
+// clears the mark.
+// coordinatorRoleRespawnDue is the test alone, for flushQueue, which sends
+// queued messages for callers that do not come through
+// flushPendingSessionQueue.
+function coordinatorRoleRespawnDue(session) {
+  const role = session._coordinatorPending;
+  if (!role || session._coordinatorRespawnRefused) return false;
+  if (!session.alive || sessions.get(session.roomId) !== session) return false;
+  if (sessionOccupiedForRoomDelivery(session) || session.currentTurn || mediaGateActive(session)) return false;
+  if (session._deferredCommandText) return false;
+  return (role === 'assigned') !== !!session.coordinator;
+}
+
+function applyPendingCoordinatorRole(session) {
+  const role = session._coordinatorPending;
+  if (role && (role === 'assigned') === !!session.coordinator) session._coordinatorPending = null;
+  if (!coordinatorRoleRespawnDue(session)) return false;
+  const roomId = session.roomId;
+  const ctx = journalSessionCommandCtx(session);
+  const switchLine = coordinatorSwitchLine(role);
+  if (!sendKindNotice(session, 'control', switchLine)) ctx.sendReply(switchLine);
+  // The pending model (session._coordinatorModel) is already persisted, and
+  // recreateSession prefers it over the live one.
+  const model = session._coordinatorModel || null;
+  const next = recreateSession(roomId, {}, ctx);
+  if (next && model) next.currentModel = model;
+  // Refused (recreateSession has said why): the session stays as it is and
+  // its queue is delivered to it, rather than asking again at every flush.
+  if (!next) session._coordinatorRespawnRefused = true;
+  return !!next;
 }
 
 // A Coordinator assigned while its session is not running: move the
@@ -11764,6 +11878,21 @@ function journalOnMedia(session, media, ctx) {
   session._agentRestartCount = 0;
   rearmPreReapHandoff(session);
   journalMediaRouter(session, media, { ...ctx, note: sentNote(ctx, userSettings.timeZone()) });
+}
+
+// The media router's onIdle: nothing is in flight for this conversation any
+// more. An attachment in flight holds back a Coordinator respawn, and the
+// Coordinator's turn waits in the queue meanwhile. If the attachments ended
+// without starting a turn, nothing else would flush that queue. On the next
+// tick, so whatever the delivery started is visible; the session may have
+// been replaced since the attachment arrived.
+function flushAfterMediaIdle(session) {
+  setImmediate(() => {
+    const current = sessions.get(session?.roomId);
+    // A turn still running with busy cleared: its own end flushes the queue,
+    // and that flush respawns first.
+    if (current?._coordinatorPending && !current.currentTurn && !mediaGateActive(current)) queueEditHoldReleased(current);
+  });
 }
 
 // How long a queued message stays held while the user edits it before it is
@@ -11919,7 +12048,7 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId, sen
       cancelTimer: cancelTimerFromButton,
       sendTimerNow: sendTimerNowFromButton,
       answerPermission: answerPermissionFromButton,
-      carryOnConvo,
+      carryOnConvo: carryOnFromButton,
       confirmSleep: confirmSleepFromButton,
       cancelSleep: cancelSleepFromButton,
       sendReply: ctx.sendReply,
@@ -12095,6 +12224,7 @@ function sleepingConvoIdFor(roomId) {
 // chat is told while it comes back (the automatic path after a self-restart
 // says why — the default "session was idle, your message will be delivered"
 // copy would be wrong there: no message is coming).
+// -> true when the text was handed to the session, false when it was not.
 async function carryOnConvo(convoId, session, _sendReply, text = 'carry on', resumeNotice = undefined, { causes = null, keepRestartBudget = false } = {}) {
   try {
     let target = session && session.alive ? session : findSessionByClaudeSessionId(convoId);
@@ -12119,6 +12249,23 @@ async function carryOnConvo(convoId, session, _sendReply, text = 'carry on', res
     journalPublishNotice(convoId, plain('carryOnFailed', { error: e.message }) ?? `⚠️ Could not carry on: ${e.message}`);
     return false;
   }
+}
+
+// A tap on "Carry on". The card of a chat whose background work a restart cut
+// off shows only the start of the note the chat left itself; the tap sends
+// the whole note, as the turn the note would have started. Any other card
+// sends the standard text. The note is given up only once the session has
+// it: a send that fails keeps it for the next "Carry on" in that chat.
+async function carryOnFromButton(convoId, session, sendReply) {
+  const note = heldRestartNotes.peek(convoId);
+  if (!note) return carryOnConvo(convoId, session, sendReply);
+  const sent = await carryOnConvo(convoId, session, sendReply,
+    // The age at boot, not at the tap: the text says how long before the
+    // restart the note was written.
+    restartNoteTurnText(note.text, note.ageMs, frameSafeBody, 'background'),
+    undefined, { causes: mergeCauses([bridgeCause('restart_note'), note.causes]) });
+  if (sent) heldRestartNotes.sent(note);
+  return sent;
 }
 
 // --- /timer scheduled messages ---
@@ -15220,6 +15367,16 @@ const timelineHandlers = createTimelineHandlers({
   isCoordinator: (session, convoId) => session?.coordinator === true || (!!convoId && coordinatorLookup.snapshot().convoId === convoId),
 });
 
+const docsHandlers = createDocsHandlers({
+  sessions,
+  journalConvoIdFor,
+  client: createDocsClient({ baseUrl: journalHttpBase, token: _journalToken }),
+  docsSupported: () => journalPublisher.docsSupported(),
+  isRoom: (id) => id === JOURNAL_CONTROL_CONVO_ID || !!agentRooms.get(id),
+  isCoordinator: (session, convoId) => session.coordinator === true || coordinatorLookup.snapshot().convoId === convoId,
+  accountLocked: () => accountLock.isLocked(),
+});
+
 // A journal `{kind:'unseen', event:'pending'}` frame (spec: matron-journal
 // 2026-09-30 read state): important things the user hasn't seen for 2 h or
 // more. Delivered to the Coordinator exactly like a consent nudge — resumed
@@ -15720,6 +15877,15 @@ const apiServer = createServer(async (req, res) => {
       return;
     }
     try {
+      const docsRoute = url.pathname.match(/^\/docs\/(available|create|read|edit)$/);
+      if (docsRoute) {
+        // Use the authenticated caller alone, including when legacy loopback
+        // auth is disabled. A foreign Allow once cannot open these routes.
+        const { status, body: result } = await docsHandlers(docsRoute[1], apiCaller, data);
+        res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(result === undefined ? undefined : JSON.stringify(result));
+        return;
+      }
       if (refuseApiCall(apiNamedRoom(url, data))) return;
 
       // Foreign turns (lib/foreign-turn.js): the hook's question, answered
@@ -17929,6 +18095,7 @@ function publishRestartCarryOnCards() {
     log: (m) => { try { console.log(m); } catch { /* logging must never throw */ } },
   });
   stale = noteResult.stale;
+  heldRestartNotes.hold(noteResult.held);
   const restartNoteDelivery = createNoteDelivery({
     deliver: deliverRestartNote,
     recover: (note) => publishNoteRecoveryCard(note.convoId),
@@ -17939,7 +18106,7 @@ function publishRestartCarryOnCards() {
     // were not dealt with stay on disk for the next boot.
     halted: () => shuttingDown,
   });
-  restartNoteDelivery.start(noteResult.deliveries, taken);
+  restartNoteDelivery.start(noteResult.deliveries, taken, noteResult.held);
   if (!stale.length) return;
   // The previous process's self-restart onto new code cut these turns off;
   // with the option on they carry on by themselves (lib/code-update-restart.js
@@ -17986,6 +18153,12 @@ function publishRestartCarryOnCards() {
       question,
       options: [{ id: `resume-${rec.convoId}`, label: (rec.foreignPerson ? undefined : plain('restartContinue')) ?? '▶️ Carry on', value: `resume:${rec.convoId}` }],
     });
+    // A note held for the card leaves the notes file only once a card is out;
+    // the tap then sends the whole of it. Without a card the next boot
+    // delivers it.
+    if (published) {
+      heldRestartNotes.carded(rec.convoId);
+    }
     return published;
   };
   if (unplanned.held === 'loop') {
@@ -18025,7 +18198,8 @@ function publishRestartCarryOnCards() {
         // A turn that carries the note names what a delivered note would.
         const causes = rec.note ? mergeCauses([bridgeCause('restart_note'), rec.noteCauses]) : null;
         void carryOnConvo(rec.convoId, null, null, restartAutoCarryOnText(rec, frameSafeBody), notice, { causes }).then((sent) => {
-          if (!sent && rec.kind === 'background') publishCard(rec);
+          if (sent) heldRestartNotes.sent(heldRestartNotes.peek(rec.convoId));
+          else if (rec.kind === 'background') publishCard(rec);
         });
       }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS + i * RESTART_AUTO_CARRY_ON_STAGGER_MS);
       if (typeof timer.unref === 'function') timer.unref();
@@ -18042,6 +18216,10 @@ function publishRestartCarryOnCards() {
         waitingRestartAutoCarryOn.delete(rec.convoId);
         publishCard(rec);
       }
+    } else {
+      // The waiting list has their notes now, so the notes file lets go of
+      // them: two copies on disk could each reach the chat.
+      for (const rec of unplanned.auto) heldRestartNotes.carded(rec.convoId);
     }
     // journalResumeConvo is not the only way back (a room message, /resume):
     // while chats wait, any that turns up live by whatever route is taken
@@ -18081,7 +18259,9 @@ function publishRestartCarryOnCards() {
     // The marker for this convo was already cleared by takeStale above, so a
     // false here isn't just "log it wrong" — it means this interruption's
     // card is gone for good; there is no marker left to retry from on a
-    // later boot (see the fire-once comment above this loop).
+    // later boot (see the fire-once comment above this loop). A note held
+    // for the card is not lost with it: it leaves the notes file only once
+    // the card is out, so the next boot delivers it.
     if (published) {
       try { console.log(`[inflight] published carry-on card for convo=${rec.convoId} (age ${Math.round(rec.ageMs / 1000)}s)`); } catch { /* logging must never throw */ }
     } else {

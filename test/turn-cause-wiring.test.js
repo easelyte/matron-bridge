@@ -130,7 +130,7 @@ describe('a running turn only ever gains causes', () => {
     const flush = fnBody('function flushQueue(');
     const merge = flush.indexOf('const steerCauses = queueCauses(queued);\n    if (steerCauses) mergeIntoTurn(session, steerCauses);');
     expect(merge).toBeGreaterThan(-1);
-    expect(merge).toBeLessThan(flush.indexOf('session.codex.steer(input)'));
+    expect(merge).toBeLessThan(flush.indexOf('session.codex.steer(blocks)'));
   });
 
   it('Send now on a busy Claude session reaches sendToSession with the queue\'s causes (merged there)', () => {
