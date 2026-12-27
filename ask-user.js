@@ -1920,6 +1920,61 @@ server.tool(
   async (args) => callMemory('delete', args, formatDeleteAck),
 );
 
+async function docsAvailable() {
+  if (!process.env.MATRON_BRIDGE_API_HEADER_FILE) return false;
+  try {
+    const res = await bridgeFetch(`${BRIDGE_API}/docs/available`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      signal: AbortSignal.timeout(1000),
+    });
+    return res.status === 204;
+  } catch {
+    return false;
+  }
+}
+
+async function callDocs(op, args) {
+  const failure = (text) => ({ isError: true, content: [{ type: 'text', text }] });
+  try {
+    const res = await bridgeFetch(`${BRIDGE_API}/docs/${op}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(args),
+      signal: AbortSignal.timeout(25_000),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return failure(data?.error || `Docs request failed (HTTP ${res.status}).`);
+    if (!data) return failure('The bridge did not return a Docs result.');
+    const { markdown, ...metadata } = data;
+    const content = [{ type: 'text', text: JSON.stringify(metadata) }];
+    if (markdown) content.push({ type: 'text', text: markdown });
+    return { content };
+  } catch {
+    return failure('The bridge could not be reached.');
+  }
+}
+
+if (await docsAvailable()) {
+  const docId = z.string().describe('Document ID returned by Docs.');
+  const title = z.string().describe('Document title, up to 120 characters.');
+  const markdown = z.string().describe('Complete document in Markdown, up to 48 KiB. Keep document text in Docs.');
+  server.registerTool('docs_create', {
+    description: 'Create a private document for your user in this chat or its current open mission.',
+    inputSchema: z.strictObject({ title, markdown, scope: z.enum(['chat', 'mission']).optional() }),
+  }, (args) => callDocs('create', args));
+  server.registerTool('docs_read', {
+    description: 'List private documents in this chat and its eligible current mission, or read one by doc_id. Pass next_cursor as cursor to continue reading the same version. If it changed, start over with doc_id.',
+    inputSchema: z.strictObject({ doc_id: docId.optional(), cursor: z.string().optional() }),
+  }, (args) => callDocs('read', args));
+  server.registerTool('docs_edit', {
+    description: 'Rename a private document, replace its complete Markdown, or both. Use the version from docs_read as base_version. Before replacing Markdown, read every chunk and confirm with the owner if a viewer link was hidden.',
+    inputSchema: z.strictObject({ doc_id: docId, base_version: z.number().int().positive(), markdown: markdown.optional(), title: title.optional() })
+      .refine(({ markdown, title }) => markdown !== undefined || title !== undefined, 'Specify title or markdown.'),
+  }, (args) => callDocs('edit', args));
+}
+
 const transport = new StdioServerTransport();
 await server.connect(transport);
 

@@ -197,6 +197,40 @@ describe('live coordinator events — occupied but not busy (fix round 2)', () =
     expect(fn).not.toContain("if (!session._deferredCommandText) session._deferredCommandText = '!restart --force';");
   });
 
+  it('the queue flush applies a pending role before it detaches the batch, and sends nothing once it has respawned', () => {
+    const fn = body('function flushPendingSessionQueue(session) {', '\nfunction ');
+    const applyAt = fn.indexOf('if (applyPendingCoordinatorRole(session)) return true;');
+    expect(applyAt).toBeGreaterThan(fn.indexOf('if (batchSize === 0) return false;'));
+    expect(applyAt).toBeLessThan(fn.indexOf('session.queuedMessages = deferred.length ? deferred : null;'));
+  });
+
+  it('a pending role respawns only a free session with no turn running and nothing parked', () => {
+    const due = body('function coordinatorRoleRespawnDue(session) {', '\nfunction ');
+    expect(due).toContain('if (sessionOccupiedForRoomDelivery(session) || session.currentTurn || mediaGateActive(session)) return false;');
+    expect(due).toContain('if (session._deferredCommandText) return false;');
+    expect(due).toContain('if (!session.alive || sessions.get(session.roomId) !== session) return false;');
+    const fn = body('function applyPendingCoordinatorRole(session) {', '\nfunction ');
+    expect(fn).toContain('if (!coordinatorRoleRespawnDue(session)) return false;');
+    expect(fn).toContain('recreateSession(roomId, {}, ctx)');
+  });
+
+  it('a send that skips the turn-end flush defers to it while a role is due, before anything is typed', () => {
+    const fn = body('function flushQueue(session, queued, releaseSnapshot = null) {', '\nfunction ');
+    const dueAt = fn.indexOf('if (session._coordinatorPending && coordinatorRoleRespawnDue(session)) {');
+    expect(dueAt).toBeGreaterThan(-1);
+    expect(dueAt).toBeLessThan(fn.indexOf('session.codex.steer(blocks)'));
+    expect(dueAt).toBeLessThan(fn.indexOf('dispatchMergedFlush(session, queued)'));
+  });
+
+  it('the Coordinator turn is queued whenever a role is pending, and an attachment that ends flushes it', () => {
+    const fn = body('async function deliverCoordinatorTurn(', '\nfunction ');
+    expect(fn).toContain('if (sessionOccupiedForRoomDelivery(session) || session._coordinatorPending) {');
+    expect(fn).toContain('if (!sessionOccupiedForRoomDelivery(session) && !session.currentTurn && !mediaGateActive(session)) queueEditHoldReleased(session);');
+    const idle = body('function flushAfterMediaIdle(session) {', '\nfunction ');
+    expect(idle).toContain('if (current?._coordinatorPending && !current.currentTurn && !mediaGateActive(current)) queueEditHoldReleased(current);');
+    expect(body('const journalMediaRouter = createJournalMediaRouter({', '\n});')).toContain('onIdle: flushAfterMediaIdle,');
+  });
+
   it("a /model typed over the Coordinator's parked restart does not claim to replace a /restart the user never asked for", () => {
     const fn = body('function applyModelSwitch(', '\nfunction ');
     expect(fn).toContain("const parkedByCoordinator = !!session._coordinatorPending && previousParked === '!restart --force';");

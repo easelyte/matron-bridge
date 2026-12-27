@@ -719,6 +719,14 @@ The journal also exposes an HTTP **search API** (`GET /search?q=` on the https b
 
 The `item_*` MCP tools and the `/items` HTTP routes they wrap (the task & decision tracker, described for sessions in `BRIDGE_CLAUDE.md` / `BRIDGE_CODEX.md`) need a matron-journal with the items routes. Against an older journal, the tools answer `journal unreachable` or the routes answer `HTTP 404`.
 
+### Private documents
+
+Ask your agent to write a document in an eligible chat. It appears in that
+chat's Docs list. Ask for a mission document when you want to open it from
+other eligible chats on the same open mission. The owner can read and delete
+documents in a Docs-capable Matron client. For tool availability, Markdown
+limits, and the wire format, see [Documents](docs/documents.md).
+
 ### System notice tags
 
 Bridge notices can include `payload.notice` with a `kind`, an `icon`, and a one-line `summary`. Clients can use the optional fields below to render notice state directly.
