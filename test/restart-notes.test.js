@@ -159,6 +159,24 @@ describe('takeNoteDeliveries', () => {
     expect(auto.concat(card).map(x => x.convoId)).toEqual(['c1']);
   });
 
+  it('a note held back for its card is returned whole, so the card can hand it on', () => {
+    const long = 'x'.repeat(NOTE_MAX_CHARS);
+    const store = setup([['c1', long]]);
+    const stale = [{ convoId: 'c1', kind: 'background', bootId: 'b1', ageMs: 5 }];
+    const r = takeNoteDeliveries({ store, stale, resumable, now: () => NOW });
+    expect(r.deliveries).toEqual([]);
+    expect(r.held.map(h => [h.convoId, h.text.length, Number.isFinite(h.writtenAt)])).toEqual([['c1', NOTE_MAX_CHARS, true]]);
+    // The age at this boot, which the turn text names however late the tap.
+    expect(r.held[0].ageMs).toBe(NOW - r.held[0].writtenAt);
+  });
+
+  it('the turn a held note starts says background work was stopped, not a turn', () => {
+    const text = restartNoteTurnText('check the export', 5 * MIN, (s) => s, 'background');
+    expect(text).toContain('check the export');
+    expect(text).toContain('background work');
+    expect(text).not.toContain('cut your turn off');
+  });
+
   it('delivers a note even when no turn was interrupted', () => {
     const store = setup([['c3', 'idle note']]);
     const r = takeNoteDeliveries({ store, stale: [], resumable, now: () => NOW });

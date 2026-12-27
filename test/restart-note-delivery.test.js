@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  createNoteDelivery, NOTE_FIRST_DELAY_MS, NOTE_RETRY_MS, NOTE_MAX_ATTEMPTS,
+  createNoteDelivery, createHeldNotes, NOTE_FIRST_DELAY_MS, NOTE_RETRY_MS, NOTE_MAX_ATTEMPTS,
 } from '../lib/restart-note-delivery.js';
 import { createRestartNotes, takeNoteDeliveries } from '../lib/restart-notes.js';
 
@@ -33,6 +33,12 @@ function clock() {
 
 const note = (convoId, extra = {}) => ({ convoId, text: `note for ${convoId}`, writtenAt: 1, ageMs: 0, interrupted: false, ...extra });
 const key = (n) => ({ convoId: n.convoId, writtenAt: n.writtenAt });
+
+function tmpStore() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'note-delivery-'));
+  const file = path.join(dir, 'notes.json');
+  return { file, store: createRestartNotes({ file, now: () => NOW }) };
+}
 
 // results: per-convo list of outcomes for deliver, in order.
 function setup(results, opts = {}) {
@@ -77,6 +83,29 @@ describe('resume note delivery', () => {
     expect(t.calls).toHaveLength(2);
     expect(t.discards).toHaveLength(1);
     expect(t.cards).toEqual([]);
+  });
+
+  it('a note the session refused (the router answered false) is retried, then delivered', async () => {
+    // What deliverRestartNote makes of the router's answer: false is a
+    // refusal (an open approval or an unfinished prompt got a notice
+    // instead), anything else was taken.
+    const router = [false, undefined];
+    const c = clock();
+    const discards = [];
+    const cards = [];
+    createNoteDelivery({
+      deliver: async () => router.shift() !== false,
+      recover: (n) => { cards.push(n.convoId); return true; },
+      discard: (e) => discards.push(e),
+      schedule: c.schedule, cancelTimer: c.cancelTimer, now: c.now,
+    }).start([note('a')], [key(note('a'))]);
+    await c.advance(NOTE_FIRST_DELAY_MS);
+    expect(router).toHaveLength(1);
+    expect(discards).toEqual([]);
+    await c.advance(NOTE_RETRY_MS);
+    expect(router).toHaveLength(0);
+    expect(discards).toHaveLength(1);
+    expect(cards).toEqual([]);
   });
 
   it('counts a throw and a non-true result as failures, and numbers the attempts', async () => {
@@ -241,12 +270,6 @@ describe('resume note delivery at shutdown', () => {
 });
 
 describe('resume note delivery against the real note store', () => {
-  function tmpStore() {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'note-delivery-'));
-    const file = path.join(dir, 'notes.json');
-    return { file, store: createRestartNotes({ file, now: () => NOW }) };
-  }
-
   // One boot: peek the notes, choose deliveries, deliver with `results`.
   async function boot(store, results, { crashBeforeRemoval = false } = {}) {
     const c = clock();
@@ -337,6 +360,133 @@ describe('resume note delivery against the real note store', () => {
   });
 });
 
+describe('a note held back for a background-work card', () => {
+  const boot = (store, stale) => {
+    const c = clock();
+    let taken = [];
+    const r = takeNoteDeliveries({
+      store: { take: () => { taken = store.peek(); return taken; } }, stale, resumable: new Set(['c1', 'c2']), now: () => NOW,
+    });
+    const held = createHeldNotes({ discard: (e) => store.discard(e) });
+    held.hold(r.held);
+    createNoteDelivery({ deliver: async () => true, discard: (e) => store.discard(e), schedule: c.schedule, cancelTimer: c.cancelTimer, now: c.now })
+      .start(r.deliveries, taken, r.held);
+    return { held, r };
+  };
+  const background = [{ convoId: 'c1', kind: 'background', bootId: 'b1', ageMs: 5 }];
+
+  it('stays on disk until its card has been published', () => {
+    const { store } = tmpStore();
+    store.put('c1', 'finish the deploy check');
+    const { held } = boot(store, background);
+    expect(store.peek().map(n => n.convoId)).toEqual(['c1']);
+    held.carded('c1');
+    expect(store.peek()).toEqual([]);
+  });
+
+  it('a card that was not published leaves the note for the next boot, which delivers it', () => {
+    const { store } = tmpStore();
+    store.put('c1', 'finish the deploy check');
+    const { held } = boot(store, background);
+    expect(held.peek('c1')).toBe(null);
+    // Next boot: the marker is gone, so the note is an ordinary delivery.
+    const next = takeNoteDeliveries({ store: { take: () => store.peek() }, stale: [], resumable: new Set(['c1']), now: () => NOW });
+    expect(next.deliveries.map(d => d.text)).toEqual(['finish the deploy check']);
+  });
+
+  it('Carry on gets the whole note, and keeps it until it has been sent', () => {
+    const { store } = tmpStore();
+    const long = `${'a'.repeat(1990)} the end`;
+    store.put('c1', long);
+    const { held } = boot(store, background);
+    held.carded('c1');
+    const got = held.peek('c1');
+    expect(got.text).toBe(long);
+    expect(Number.isFinite(got.writtenAt)).toBe(true);
+    // A send that failed: the note is still there for the next tap.
+    expect(held.peek('c1')).toBe(got);
+    held.sent(got);
+    expect(held.peek('c1')).toBe(null);
+  });
+
+  it('keeps the causes stored with the note', () => {
+    const { store } = tmpStore();
+    store.put('c1', 'n', [{ kind: 'user_message', ref: 'c1:3', at: 5 }]);
+    const { held } = boot(store, background);
+    held.carded('c1');
+    expect(held.peek('c1').causes.map(c => c.kind)).toEqual(['user_message']);
+  });
+
+  it('a note written for the next restart after the card survives', () => {
+    const { store } = tmpStore();
+    store.put('c1', 'old');
+    const { held } = boot(store, background);
+    store.put('c2', 'for the next restart');
+    held.carded('c1');
+    expect(store.peek().map(n => n.convoId)).toEqual(['c2']);
+  });
+
+  it('a failed removal is logged, not thrown, and Carry on still gets the note', () => {
+    const logs = [];
+    const held = createHeldNotes({ discard: () => { throw new Error('disk full'); }, log: (m) => logs.push(m) });
+    held.hold([{ convoId: 'c1', text: 'n', writtenAt: 1 }]);
+    expect(() => held.carded('c1')).not.toThrow();
+    expect(logs.join(' ')).toMatch(/disk full/);
+    expect(held.peek('c1').text).toBe('n');
+  });
+
+  // What the Carry on tap does with the result of its send (index.js
+  // carryOnFromButton), over the real held-note registry.
+  const tap = async (held, convoId, send) => {
+    const note = held.peek(convoId);
+    if (!note) return null;
+    const sent = (await send(note)) !== false;
+    if (sent) held.sent(note);
+    return sent;
+  };
+
+  it('a send the session refused keeps the note for the next Carry on', async () => {
+    const { store } = tmpStore();
+    store.put('c1', 'finish the deploy check');
+    const { held } = boot(store, background);
+    held.carded('c1');
+    // The router answers false when it only posted a notice (an open
+    // approval or an unfinished prompt took the place of the turn).
+    expect(await tap(held, 'c1', async () => false)).toBe(false);
+    expect(held.peek('c1').text).toBe('finish the deploy check');
+    const seen = [];
+    expect(await tap(held, 'c1', async (n) => { seen.push(n.text); })).toBe(true);
+    expect(seen).toEqual(['finish the deploy check']);
+    expect(held.peek('c1')).toBe(null);
+  });
+
+  it('Carry on with a question drawn only in part on screen keeps the note', async () => {
+    // The router's own mapping of the resolver's answer, lifted from
+    // index.js so the test runs the line that decides it.
+    const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    const line = index.match(/if \(interactiveAnswer === [^\n]*\) return false;/)[0];
+    const route = new Function('interactiveAnswer', `${line} return undefined;`);
+    expect(route(true)).toBe(undefined);
+    expect(route('blocked')).toBe(false);
+    const { store } = tmpStore();
+    store.put('c1', 'finish the deploy check');
+    const { held } = boot(store, background);
+    held.carded('c1');
+    expect(await tap(held, 'c1', async () => route('refused'))).toBe(false);
+    expect(held.peek('c1').text).toBe('finish the deploy check');
+    // The question finished drawing and was answered; the next Carry on is taken.
+    expect(await tap(held, 'c1', async () => route(false))).toBe(true);
+    expect(held.peek('c1')).toBe(null);
+  });
+
+  it('a chat with no held note has nothing to take', () => {
+    const held = createHeldNotes({});
+    held.carded('nope');
+    expect(held.peek('nope')).toBe(null);
+    held.sent({ convoId: 'nope' });
+  });
+});
+
 describe('resume note delivery wiring', () => {
   it('a delivered note keeps its causes through the retry layer and merges with the bridge cause', async () => {
     const { mergeCauses, bridgeCause } = await import('../lib/turn-cause.js');
@@ -355,6 +505,38 @@ describe('resume note delivery wiring', () => {
   });
 
   const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  it('removes a held note only once its card is published, and Carry on sends the whole note', () => {
+    expect(index).toMatch(/heldRestartNotes\.hold\(noteResult\.held\)/);
+    expect(index).toMatch(/restartNoteDelivery\.start\(noteResult\.deliveries, taken, noteResult\.held\)/);
+    const loop = index.slice(index.indexOf('const published = journalPublishCardForConvo(rec.convoId'));
+    expect(loop.slice(0, 900)).toMatch(/if \(published\) \{\s*heldRestartNotes\.carded\(rec\.convoId\);/);
+    expect(index).toMatch(/carryOnConvo: carryOnFromButton,/);
+    const fn = index.slice(index.indexOf('function carryOnFromButton'), index.indexOf('function carryOnFromButton') + 900);
+    expect(fn).toMatch(/heldRestartNotes\.peek\(convoId\)/);
+    expect(fn).toMatch(/if \(sent\) heldRestartNotes\.sent\(note\);/);
+    expect(fn).toMatch(/restartNoteTurnText\(note\.text, note\.ageMs, /);
+    expect(fn).not.toMatch(/Date\.now\(\)/);
+    expect(fn).toMatch(/causes: mergeCauses\(\[bridgeCause\('restart_note'\), note\.causes\]\)/);
+  });
+
+  it('the text router reports a text it only answered with a notice as not delivered', () => {
+    const fn = index.slice(index.indexOf('async function journalRouteTextToSession('));
+    const codex = fn.slice(fn.indexOf('if (session.codexPrompts?.active'), fn.indexOf('const interactiveAnswer ='));
+    expect(codex).toMatch(/if \(!answer\) \{\s*journalPublishNotice\([^\n]*Choose one of Codex[^\n]*\n(\s*\/\/[^\n]*\n)*\s*return false;\s*\}\s*return;\s*\}/);
+    const incomplete = fn.slice(fn.indexOf('INCOMPLETE_PROMPT_NOTICE);'), fn.indexOf('INCOMPLETE_PROMPT_NOTICE);') + 200);
+    expect(incomplete).toMatch(/INCOMPLETE_PROMPT_NOTICE\);\n(\s*\/\/[^\n]*\n)*\s*return false;\n\s*\}/);
+    // A question drawn only in part: the resolver posts the notice itself and
+    // answers 'refused', which the router must not pass on as delivered.
+    const resolver = index.slice(index.indexOf('function maybeResolveInteractivePrompt('), index.indexOf('function maybeResolveInteractivePrompt(') + 500);
+    expect(resolver).toMatch(/if \(p\.questionComplete === false\) \{[\s\S]*?INCOMPLETE_PROMPT_NOTICE\);\s*return 'refused';/);
+    expect(fn.slice(0, fn.indexOf('if (session.waitingForAnswer)'))).toMatch(/if \(interactiveAnswer === 'blocked' \|\| interactiveAnswer === 'refused'\) return false;/);
+    // Both callers that keep a note until it is taken read false as "not sent".
+    const carry = index.slice(index.indexOf('async function carryOnConvo('), index.indexOf('async function carryOnFromButton'));
+    expect(carry).toMatch(/return result !== false;/);
+    const deliver = index.slice(index.indexOf('async function deliverRestartNote'), index.indexOf('function publishNoteRecoveryCard'));
+    expect(deliver).toMatch(/return result !== false;/);
+  });
+
   it('reads the notes with peek and removes them only through the delivery', () => {
     expect(index).toMatch(/store: \{ take: \(\) => \{ taken = restartNotes\.peek\(\)/);
     expect(index).toMatch(/discard: \(entries\) => restartNotes\.discard\(entries\)/);

@@ -78,14 +78,15 @@ describe('writePromptAnswer', () => {
 });
 
 describe('sendDelayedPromptAnswer', () => {
-  it('gates handoffs across the delay and records immediately after the PTY accepts the text', () => {
+  it('gates handoffs across the delay and records only once the text has had its Enter', () => {
     vi.useFakeTimers();
     const actions = [];
+    let ended;
     const session = {
       iv: {
         alive: true,
         respondToPrompt: vi.fn(() => { actions.push('select'); return true; }),
-        sendText: vi.fn(() => { actions.push('send'); return true; }),
+        sendText: vi.fn((_text, onAnswerEnd) => { actions.push('send'); ended = onAnswerEnd; return true; }),
       },
     };
 
@@ -98,6 +99,11 @@ describe('sendDelayedPromptAnswer', () => {
     expect(session._pendingPromptAnswerDelivery).toBeTruthy();
 
     vi.advanceTimersByTime(250);
+
+    expect(actions).toEqual(['select', 'send']);
+    expect(session._pendingPromptAnswerDelivery).toBeTruthy();
+
+    ended('done');
 
     expect(actions).toEqual(['select', 'send', 'record']);
     expect(session._pendingPromptAnswerDelivery).toBeNull();

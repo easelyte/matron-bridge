@@ -30,8 +30,8 @@ describe('session control wiring (source inspection)', () => {
     expect(fn).toContain("code: known ? 'gone' : 'not_found'");
     expect(fn).toContain('planSessionControl({ params, session, canSwitch: canSwitchAgent })');
     expect(fn).toContain("session._deferredControls = { ...(session._deferredControls || {}), [plan.slot.kind]: { ...mergeParkedSlot(session._deferredControls?.[plan.slot.kind], plan.slot), id: randomUUID() } };");
-    // The scheduled slot keeps the journal's record of the carry-on for the turn it fires.
-    expect(fn).toContain("session._autoResume = { at: plan.at, text: plan.text, kind: 'usage_limit', source: 'coordinator', ...(plan.carryOnId ? { carryOnId: plan.carryOnId } : {}) };");
+    // The slot itself: test/coordinator-carry-on-slot.test.js.
+    expect(fn).toContain('session._autoResume = armFromCoordinator(plan, session._autoResume);');
   });
   it('authorizes a journal-originated alert against the current Coordinator before resolving the target', () => {
     const fn = body('async function journalControlSession(rawParams, { fromDeviceId } = {}) {', '\nasync function applyControlSteps(');
@@ -135,27 +135,27 @@ describe('automatic carry-on wiring (source inspection)', () => {
     expect(fire).toContain('if (!live._autoResume) { live._autoResume = slot; persistControlState(live); }');
   });
   it('recovers a bad model once with the default model, then carries on; a second failure is left for a person', () => {
-    const fn = body('function recoverBadModel(session) {', '\n// --- Coordinator session control');
+    const fn = body('function recoverBadModel(session, { prior = undefined } = {}) {', '\n// --- Coordinator session control');
     expect(fn).toContain('if (session._badModelRecovered) {');
     expect(fn).toContain("&& applyModelSwitch(session.roomId, session, 'default', { sendReply: ctx.sendReply, explicit: false });");
     // Delivery goes through the sweep: nothing is typed on the heels of /model.
-    expect(fn).toContain("next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', text: BAD_MODEL_RECOVERY_TEXT };");
+    expect(fn).toContain("next._autoResume = { at: new Date().toISOString(), kind: 'model_recovery', ...carryOnAfterSwitch(displaced, BAD_MODEL_RECOVERY_TEXT) };");
     expect(fn).not.toContain('journalRouteTextToSession(');
     // The one recovery is spent only by an ACCEPTED switch; a refusal retries.
     expect(fn.indexOf('next._badModelRecovered = true;')).toBeGreaterThan(fn.indexOf("applyModelSwitch("));
-    expect(fn).toContain("kind: 'bad_model', text: BAD_MODEL_RECOVERY_TEXT };");
+    expect(fn).toContain("kind: 'bad_model', text: BAD_MODEL_RECOVERY_TEXT, ...(displaced ? { prior: displaced } : {}) };");
   });
   it('an accepted model switch brings a pending automatic carry-on forward; a bad-model recovery replaces it', () => {
     const ams = body('function applyModelSwitch(', '\nfunction ');
     expect(ams.match(/bringAutoResumeForward\(session\);/g)).toHaveLength(2);
     const fn = body('function bringAutoResumeForward(session) {', '\n}');
-    expect(fn).toContain('session._autoResume = { ...session._autoResume, at: new Date().toISOString() };');
-    const rec = body('function recoverBadModel(session) {', '\n// --- Coordinator session control');
+    expect(fn).toContain('session._autoResume = { ...(carryOnOf(session._autoResume) || session._autoResume), at: new Date().toISOString() };');
+    const rec = body('function recoverBadModel(session, { prior = undefined } = {}) {', '\n// --- Coordinator session control');
     // State lands on the REPLACEMENT session after a print-mode recreate.
     expect(rec).toContain('const next = sessions.get(session.roomId) || session;\n  next._badModelRecovered = true;');
     expect(rec.indexOf("kind: 'model_recovery'")).toBeGreaterThan(rec.indexOf('next._badModelRecovered = true;'));
     const fire = body('async function fireAutoResume(roomId, convoId, slot) {', '\nfunction runAutoResumeSweep(');
-    expect(fire).toContain("if (slot.kind === 'bad_model') { recoverBadModel(session); return; }");
+    expect(fire).toContain("if (slot.kind === 'bad_model') { recoverBadModel(session, { prior: slot.prior || null }); return; }");
     expect(index).toContain('if (live) derived._autoResumeRetries = live._autoResumeRetries || 0;');
   });
   it('persists the recovery flag', () => {

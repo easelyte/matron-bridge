@@ -10,8 +10,8 @@ import {
 } from '../lib/restart-auto-carry-on.js';
 import * as carry from '../lib/restart-auto-carry-on.js';
 import { createInflightMarker } from '../lib/inflight-marker.js';
-import { createRestartNotes, takeNoteDeliveries } from '../lib/restart-notes.js';
-import { createNoteDelivery } from '../lib/restart-note-delivery.js';
+import { createRestartNotes, takeNoteDeliveries, restartNoteTurnText } from '../lib/restart-notes.js';
+import { createNoteDelivery, createHeldNotes } from '../lib/restart-note-delivery.js';
 import { selectAutoCarryOn, takeSelfRestartStamp } from '../lib/code-update-restart.js';
 import { bridgeCause, mergeCauses, userMessageCause } from '../lib/turn-cause.js';
 
@@ -355,7 +355,7 @@ describe('restart notes across boots', () => {
   const functions = [
     'saveRestartAutoCarryOnWaitingNow', 'showRestartAutoCarryOnNote', 'dropRestartAutoCarryOn',
     'supersedeRestartAutoCarryOn', 'publishRestartCarryOnCards',
-  ].map(source).join('\n') + `\nasync ${source('carryOnConvo')}`;
+  ].map(source).join('\n') + ['carryOnConvo', 'carryOnFromButton'].map(name => `\nasync ${source(name)}`).join('');
   const NOTE = 'check the build log';
 
   let dir;
@@ -388,15 +388,16 @@ describe('restart notes across boots', () => {
   const waitingFile = () => path.join(dir, 'waiting.json');
   const historyFile = () => path.join(dir, 'history.json');
 
-  function boot({ background = true, cardsPublish = true, router = 'accepts' } = {}) {
+  function boot({ background = true, cardsPublish = true, router = 'accepts', waitingSaves = true } = {}) {
     const live = new Set();
+    let route = router;
     const deps = {
       JOURNAL_ENABLED: true,
       console: { log() {}, warn() {} },
       inflightMarker: marker(`boot-${++boots}`),
       RESTART_CARRY_ON_MAX_AGE_MS: MAX_AGE_MS,
       takeRestartAutoCarryOnWaiting: carry.takeWaiting,
-      saveRestartAutoCarryOnWaiting: carry.saveWaiting,
+      saveRestartAutoCarryOnWaiting: (...args) => waitingSaves && carry.saveWaiting(...args),
       mergeRestartAutoCarryOnWaiting: carry.mergeWaiting,
       RESTART_AUTO_CARRY_ON_WAITING_FILE: waitingFile(),
       RESTART_AUTO_CARRY_ON_FILE: historyFile(),
@@ -416,6 +417,8 @@ describe('restart notes across boots', () => {
       restartNotes: notes,
       takeNoteDeliveries,
       createNoteDelivery,
+      heldRestartNotes: createHeldNotes({ discard: (entries) => notes.discard(entries) }),
+      restartNoteTurnText,
       deliverRestartNote: async (note) => { turns.push(note.text); return true; },
       publishNoteRecoveryCard: () => true,
       loadPersistedSessions: () => ({ room: { journalConvoId: 'a' } }),
@@ -424,8 +427,8 @@ describe('restart notes across boots', () => {
       accountLock: { isLocked: () => false },
       journalResumeConvo: () => ({ alive: true }),
       journalRouteTextToSession: async (_session, text, { causes }) => {
-        if (router === 'throws') throw new Error('router down');
-        if (router === 'refuses') return false;
+        if (route === 'throws') throw new Error('router down');
+        if (route === 'refuses') return false;
         turns.push(text);
         turnCauses.push(causes);
         return undefined;
@@ -447,7 +450,7 @@ describe('restart notes across boots', () => {
       const pendingRestartAutoCarryOn = new Map();
       const waitingRestartAutoCarryOn = new Map();
       ${functions}
-      return { start: publishRestartCarryOnCards, registered: supersedeRestartAutoCarryOn };
+      return { start: publishRestartCarryOnCards, registered: supersedeRestartAutoCarryOn, tap: carryOnFromButton };
     `)(...Object.values(deps));
     return {
       start: () => bridge.start(),
@@ -455,6 +458,8 @@ describe('restart notes across boots', () => {
       resumeByHandAndStop: () => { live.add('a'); bridge.registered({ journalConvoId: 'a' }); live.delete('a'); },
       run: () => vi.advanceTimersByTimeAsync(5 * 60_000),
       die: () => vi.clearAllTimers(),
+      // The router takes messages again, and the user taps Carry on.
+      tap: () => { route = 'accepts'; return bridge.tap('a'); },
     };
   }
   const shown = () => notices.filter(n => n.includes(NOTE));
@@ -495,6 +500,22 @@ describe('restart notes across boots', () => {
     expect(turns).toEqual([]);
     expect(cards).toHaveLength(1);
     expect(cards[0]).toContain(NOTE);
+    // The tap sends the whole note, once.
+    await bridge.tap();
+    await bridge.tap();
+    expect(turns).toEqual([expect.stringContaining(NOTE), 'carry on']);
+  });
+
+  it('chats that cannot be written to the waiting list get a card, whose tap sends the note', async () => {
+    dieWithBackgroundWork();
+    const bridge = boot({ waitingSaves: false });
+    bridge.start();
+    await bridge.run();
+    expect(turns).toEqual([]);
+    expect(cards).toHaveLength(1);
+    expect(notes.peek()).toEqual([]);
+    await bridge.tap();
+    expect(turns).toEqual([expect.stringContaining(NOTE)]);
   });
 
   it('a send that succeeds is one turn and no card', async () => {
@@ -505,6 +526,9 @@ describe('restart notes across boots', () => {
     expect(turns).toHaveLength(1);
     expect(turns[0]).toContain(NOTE);
     expect(cards).toEqual([]);
+    // A later tap on an older card does not send the note again.
+    await bridge.tap();
+    expect(turns).toEqual([turns[0], 'carry on']);
   });
 
   it('the note\'s causes survive two boots and reach the turn', async () => {
@@ -528,17 +552,19 @@ describe('restart notes across boots', () => {
     expect(b).not.toHaveProperty('noteCauses');
   });
 
-  it('with the loop guard tripped and the card refused, a further boot sends no turn', async () => {
+  it('with the loop guard tripped and the card refused, the next boot delivers the note, once', async () => {
     dieWithBackgroundWork();
     saveHistory(historyFile(), [T0 - 120_000, T0 - 60_000]);
     const first = boot({ cardsPublish: false });
     first.start();
     await first.run();
     first.die();
+    expect(turns).toEqual([]);
     const second = boot();
     second.start();
     await second.run();
-    expect(turns).toEqual([]);
+    expect(turns).toEqual([NOTE]);
+    expect(notes.peek()).toEqual([]);
   });
 
   it('a chat resumed by hand and stopped shows its note once, and a further boot sends neither', async () => {

@@ -196,16 +196,54 @@ describe('reminderView / formatReminderLine', () => {
 // in any host TZ: 2026-09-30 05:00Z is 06:00 BST in London.
 describe('daily repeating reminders (repeat + tz)', () => {
   const T = Date.parse('2026-09-30T05:00:00Z');
-  function daily() {
+  function daily({ home, device, foreignTurn } = {}) {
     const store = createTimerStore({ load: () => null, save: () => {}, now: () => T, setTimer: () => 1, clearTimer: () => {}, onFire: () => {} });
     const announce = vi.fn(async () => {});
     const h = createReminderHandlers({
-      sessions: new Map([['!r:s', { journalConvoId: 'c1' }]]),
+      sessions: new Map([['!r:s', { journalConvoId: 'c1', lastUserZone: device, foreignTurn }]]),
+      homeZone: () => home,
       journalConvoIdFor: (s) => s.journalConvoId, timerStore: store, now: () => T, announce,
     });
     return { h, store, announce };
   }
   const create = (h, extra) => h.create({ roomId: '!r:s', text: 'run the mission and project status sweep', ...extra });
+
+  it('resolves one-offs on the device, daily check-ins at home, and reports both clocks', async () => {
+    const { h, store } = daily({ device: 'America/New_York', home: 'Europe/Paris' });
+    const once = await create(h, { at: '08:00' });
+    expect(once.body.reminder).toMatchObject({ tz: 'America/New_York', in_ms: 7 * HOUR, fire_at: '2026-09-30T12:00:00.000Z' });
+    expect(formatReminderLine(once.body.reminder)).toContain('8:00 AM New York, scheduled in America/New_York');
+    const dated = await create(h, { at: '2026-12-24 09:00' });
+    expect(dated.body.reminder.fire_at).toBe('2026-12-24T14:00:00.000Z');
+    const standing = await create(h, { at: '08:00', repeat: 'daily' });
+    expect(standing.body.reminder).toMatchObject({ tz: 'Europe/Paris', in_ms: HOUR });
+    expect(formatReminderLine(standing.body.reminder)).toContain('2:00 AM New York');
+    expect(store.listForConvo('c1')[0].repeat.tz).toBe('Europe/Paris');
+    const explicit = await create(h, { at: '08:00', repeat: 'daily', tz: 'UTC' });
+    expect(explicit.body.reminder).toMatchObject({ tz: 'UTC', in_ms: 3 * HOUR });
+    const list = await h.list({ roomId: '!r:s' });
+    expect(list.body.reminders.every(r => r.fire_local.endsWith('New York'))).toBe(true);
+    const cancelled = await h.cancel({ roomId: '!r:s', id: 'all' });
+    expect(cancelled.body.cancelled[0].fire_local).toContain('New York');
+  });
+
+  it('uses home when no device is known, and falls back to the device for a daily check-in without home', async () => {
+    const { h } = daily({ home: 'Asia/Tokyo', device: 'bad' });
+    expect((await create(h, { at: '15:00' })).body.reminder).toMatchObject({ tz: 'Asia/Tokyo', in_ms: HOUR });
+    const away = daily({ device: 'America/New_York' });
+    expect((await create(away.h, { at: '08:00', repeat: 'daily' })).body.reminder.tz).toBe('America/New_York');
+  });
+
+  it('keeps elapsed delays independent of zones and withholds local labels in foreign turns', async () => {
+    const { h } = daily({ device: 'Asia/Tokyo', home: 'Europe/Paris' });
+    const relative = await create(h, { in: '2h' });
+    expect(relative.body.reminder.in_ms).toBe(2 * HOUR);
+    expect(formatReminderLine(relative.body.reminder)).toContain('4:00 PM Tokyo');
+    expect(relative.body.reminder).not.toHaveProperty('tz');
+    const foreign = daily({ device: 'Asia/Tokyo', home: 'Europe/Paris', foreignTurn: { person: 'bob' } });
+    const other = await create(foreign.h, { in: '2h' });
+    expect(other.body.reminder).not.toHaveProperty('fire_local');
+  });
 
   it('creates a daily reminder at a wall-clock time in the named zone', async () => {
     const { h, store, announce } = daily();

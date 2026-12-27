@@ -25,7 +25,7 @@ describe('usage-limit stall wiring (source inspection)', () => {
     expect(c).toContain('model: stall.model || session.currentModel || undefined,');
     expect(c).toContain('since: session._stall?.since ?? Date.now(),');
     expect(c).toContain('resets_at: stallResetsAt(usageLimitsCache.lines),');
-    expect(c).toContain('const refresh = refreshUsageLimits(session.workdir || DEFAULT_WORKDIR, { force: true });');
+    expect(c).toContain('const refresh = refreshUsageLimitsAfterStall(session.workdir || DEFAULT_WORKDIR);');
     // Cleared only by a record with real usage (the API answered), never by
     // a zero-usage or synthetic record — so a restored stall survives resume.
     expect(c).toContain('} else if (assistantCtxTokens) {');

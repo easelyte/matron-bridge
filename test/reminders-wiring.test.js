@@ -120,7 +120,7 @@ describe('reminders wiring', () => {
     expect(announce).toMatch(/record\.repeat/);
     expect(announce).toMatch(/formatRepeat\(record\.repeat\)/);
     const list = index.slice(index.indexOf("const active = timerStore.listForConvo(convoId);"), index.indexOf("const active = timerStore.listForConvo(convoId);") + 700);
-    expect(list).toMatch(/formatRepeat\(t\.repeat\)/);
+    expect(list).toContain('timerListLine(t, zone)');
     const fire = index.slice(index.indexOf('async function fireTimer'), index.indexOf('async function fireTimer') + 1600);
     expect(fire).toMatch(/formatRepeat\(record\.repeat\)/);
     const cancelBtn = index.slice(index.indexOf('function cancelTimerFromButton'), index.indexOf('function cancelTimerFromButton') + 900);

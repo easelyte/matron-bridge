@@ -19,7 +19,7 @@ function block(startMarker, endMarker) {
 
 describe('integration wiring in index.js', () => {
   it('no bridge tap shortcut acts on an item carrying integration text', () => {
-    const onItem = block('function journalOnItem(', 'itemTurnRouter(session, item, ctx)');
+    const onItem = block('function journalOnItem(', 'itemTurnRouter(session, item,');
     expect(onItem).toContain('const integrationText = !!markerIntegrationSource(item?.payload);');
     for (const guard of [
       '!integrationText && planItems.consumedReply(item?.payload)',

@@ -19,6 +19,15 @@ function fixture({ coordinator = true, list = { status: 200, data: { routines: [
 }
 
 describe('routine handlers', () => {
+  it('leaves the default zone to the journal when creating and editing a schedule', async () => {
+    const { h, client } = fixture();
+    const { tz: _tz, ...fields } = triage;
+    await h.create({ roomId: '!r:s', ...fields });
+    await h.update({ roomId: '!r:s', name: fields.name, schedule: '5 7 * * *' });
+    expect(client.create.mock.calls[0][0]).not.toHaveProperty('tz');
+    expect(client.update.mock.calls[0][1]).not.toHaveProperty('tz');
+  });
+
   it('refuse a non-Coordinator session before any journal call, and the usual session guards', async () => {
     const { h, client } = fixture({ coordinator: false });
     for (const call of [h.list({ roomId: '!r:s' }), h.update({ roomId: '!r:s', name: 'daily-sweep', enabled: false }), h.run({ roomId: '!r:s', name: 'daily-sweep' }), h.create({ roomId: '!r:s', ...triage }), h.remove({ roomId: '!r:s', name: 'daily-sweep' })]) {

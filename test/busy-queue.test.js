@@ -1781,7 +1781,7 @@ describe('index.js journal busy caller — queued-tile notification wiring (sour
     const src = readFileSync(new URL('../index.js', import.meta.url), 'utf-8');
     const start = src.indexOf('const entry = tagCauses(markJournalOrigin([{ type: \'text\', text: trimmed }]), causes);');
     expect(start).toBeGreaterThan(-1);
-    const window = src.slice(start, start + 1200);
+    const window = src.slice(start, src.indexOf('await notifyQueuedMessage(session, preview, {', start) + 200);
     expect(window).toMatch(/notifyQueuedMessage\(session, preview, \{/);
     expect(window).toMatch(/sendReply: ctx\.sendReply/);
   });
@@ -1936,7 +1936,7 @@ describe('#165 index.js prompt-reply handler — value-shape classification reti
     // `cancel:2` — flows through to journalRoutePromptReply. No value-shape
     // early-return sits between classify and route.
     expect(body).toMatch(/queuedRelease\.state === 'live'/);
-    expect(body).toMatch(/journalRoutePromptReply\(session, answer, \{ causes \}\)/);
+    expect(body).toMatch(/journalRoutePromptReply\(session, answer, \{ causes, note: /);
     expect(body).not.toMatch(/isQueueReleaseTap/);
   });
 });

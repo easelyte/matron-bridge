@@ -1,16 +1,27 @@
 import { describe, it, expect } from 'vitest';
 import { createSessionControlHandlers, USER_ONLY_CARRY_ON } from '../lib/session-control-client.js';
 
-function fixture({ coordinator = true, send = true } = {}) {
+function fixture({ coordinator = true, send = true, zoneFor } = {}) {
   const sent = [];
   const notices = [];
   const sessions = new Map([['!coord', { alive: true, coordinator, journalConvoId: 'coord-convo' }], ['!plain', { alive: true, coordinator: false, journalConvoId: 'plain-convo' }]]);
   const publisher = { sendRoomOp: (f) => { if (send) sent.push(f); return send; } };
-  const h = createSessionControlHandlers({ sessions, publisher, journalConvoIdFor: (s) => s.journalConvoId, notify: (c, t) => notices.push([c, t]), pendingTimeoutMs: 100 });
+  const h = createSessionControlHandlers({ sessions, publisher, zoneFor, journalConvoIdFor: (s) => s.journalConvoId, notify: (c, t) => notices.push([c, t]), pendingTimeoutMs: 100 });
   return { h, sent, notices };
 }
 
 describe('session control client', () => {
+  it('formats the schedule in the receiving session\'s zone', async () => {
+    const { h, sent, notices } = fixture({ zoneFor: s => s.coordinator ? 'Europe/Paris' : 'UTC' });
+    const pending = h.carryOn({ roomId: '!coord', target_convo_id: 'tgt', message: 'go', when: 'after_limit_reset' });
+    const request_id = sent[0].request_id;
+    h.onSessionControlFrame({ kind: 'session_control', event: 'sent', request_id });
+    await pending;
+    h.onSessionControlFrame({ kind: 'session_control', event: 'result', request_id, ok: true,
+      result: { applied: 'scheduled', at: '2026-09-29T15:00:00Z' } });
+    expect(notices[0][1]).toContain('scheduled for 5:00 PM Paris');
+  });
+
   it('refuses a non-Coordinator caller, a missing target, and self', async () => {
     const { h } = fixture();
     expect((await h.compact({ roomId: '!plain', target_convo_id: 'x' })).status).toBe(403);

@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { notifyQueuedMessage } from '../lib/busy-queue.js';
-import { isBridgeOrigin, markBridgeOrigin, markJournalOrigin } from '../lib/queue-flush.js';
+import { tagSentNote, isBridgeOrigin, markBridgeOrigin, markJournalOrigin } from '../lib/queue-flush.js';
 import { tagCauses, mergeCauses, plainCause } from '../lib/turn-cause.js';
 import { hasQueuedCompact, isCompactCommand } from '../lib/compact-priority.js';
 import { createWakeHandler } from '../lib/wake-route.js';
@@ -52,7 +52,7 @@ function setup({ busy = true } = {}) {
     notifyQueuedMessage, createWakeHandler, beginInflightInput,
     attachQueuedCleanup: vi.fn(),
     sessionOccupiedForRoomDelivery: (s) => !!s.busy,
-    markJournalOrigin, markBridgeOrigin, isBridgeOrigin, tagCauses, mergeCauses, plainCause, hasQueuedCompact, isCompactCommand,
+    markJournalOrigin, markBridgeOrigin, isBridgeOrigin, tagCauses, tagSentNote, mergeCauses, plainCause, hasQueuedCompact, isCompactCommand,
     requeuedSteerAt: new WeakMap(),
     journalInputConsumer: { queueRelease },
     journalConvoIdFor: () => 'convo',

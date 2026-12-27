@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createSensitiveView, viewSubject, liveKeysFrom, sweepViewCards, LOST_CARD_COMMENT, VIEW_ACTION, VIEW_LABEL } from '../lib/sensitive-view.js';
+import { viewItemBody, createSensitiveView, viewSubject, liveKeysFrom, sweepViewCards, LOST_CARD_COMMENT, VIEW_ACTION, VIEW_LABEL } from '../lib/sensitive-view.js';
 import { createApprovalGate } from '../lib/approval-gate.js';
 import { promptDigest } from '../lib/items-approval.js';
 import { sign, otherKeyPem, vectors, SIGNED_AT, UNIX, tempKeys, PINNED } from './approval-helpers.js';
@@ -185,4 +185,9 @@ describe('closing View cards whose value the box no longer holds', () => {
     expect((await run([], { boxName: null })).r.skipped).toBe('no_identity');
     expect((await run([{ status: 0, data: null }])).r.skipped).toBe('list_failed');
   });
+});
+
+it('gives the owner a local expiry on the private view card', () => {
+  expect(viewItemBody({ label: 'key', expiresAt: Date.UTC(2026, 11, 26, 23, 15), zone: 'Europe/Paris' }))
+    .toContain('Expires Dec 27, 2026, 12:15 AM Paris.');
 });

@@ -11,9 +11,9 @@ import {
 } from '../lib/model-aliases.js';
 
 describe('SWITCHABLE_ALIASES', () => {
-  it('lists the eight switchable models with labels', () => {
+  it('lists the six switchable models with labels', () => {
     expect(SWITCHABLE_ALIASES.map(m => m.alias)).toEqual([
-      'default', 'opus', 'opus[1m]', 'sonnet', 'sonnet[1m]', 'haiku', 'opusplan', 'fable',
+      'default', 'opus', 'sonnet', 'haiku', 'opusplan', 'fable',
     ]);
     for (const m of SWITCHABLE_ALIASES) expect(typeof m.label).toBe('string');
   });
@@ -24,13 +24,14 @@ describe('modelOptions', () => {
     const options = modelOptions();
     expect(options).toHaveLength(SWITCHABLE_ALIASES.length);
     expect(options[0]).toEqual({ value: 'default', label: 'Default' });
-    expect(options.find(o => o.value === 'opus[1m]')).toEqual({ value: 'opus[1m]', label: 'Opus 1M' });
+    expect(options.find(o => o.value === 'opus')).toEqual({ value: 'opus', label: 'Opus' });
     expect(options.every(o => Object.keys(o).sort().join(',') === 'label,value')).toBe(true);
   });
 
-  it("omits 'best' — valid to type, never offered (matches the buttons)", () => {
-    expect(modelOptions().some(o => o.value === 'best')).toBe(false);
-    expect(isValidModelArg('best')).toBe(true);
+  it.each(['best', 'opus[1m]', 'sonnet[1m]'])('omits %s: valid to type, never offered', (alias) => {
+    expect(modelOptions().some(o => o.value === alias)).toBe(false);
+    expect(VALID_ALIAS_HINT.split(', ')).not.toContain(alias);
+    expect(isValidModelArg(alias)).toBe(true);
   });
 });
 
@@ -67,6 +68,8 @@ describe('aliasLabel', () => {
   it('returns the pretty label for a known alias', () => {
     expect(aliasLabel('opusplan')).toBe('Opus Plan');
     expect(aliasLabel('opus[1m]')).toBe('Opus 1M');
+    expect(aliasLabel('sonnet[1m]')).toBe('Sonnet 1M');
+    expect(aliasLabel('best')).toBe('Best');
   });
   it('falls back to the raw arg for full names', () => {
     expect(aliasLabel('claude-opus-4-8')).toBe('claude-opus-4-8');

@@ -136,7 +136,8 @@ describe('hook wiring helpers', () => {
     reg.answer(id, 'allow', 'room-1');
     expect(reg.roomOf(id)).toBe('room-1');
     expect(reg.read(id)).toMatchObject({ answered: true, behavior: 'allow' });
-    expect(reg.roomOf(id)).toBeNull();
+    // A repeat poll still names the room, so it keeps the screen guarded.
+    expect(reg.roomOf(id)).toBe('room-1');
     expect(reg.roomOf('nope')).toBeNull();
   });
 });

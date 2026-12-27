@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { trackerUrlBase, trackerLink, renderTrackerLinks, FALLBACK_TRACKER_URL } from '../lib/tracker-links.js';
+import { renderHomeZone } from '../lib/user-time.js';
 import { createJournalIdentity } from '../lib/journal-identity.js';
 import { loadCoordinatorBlock, loadNoticesBlock } from '../lib/coordinator.js';
 
@@ -93,14 +94,14 @@ describe('the instruction files, rendered', () => {
     });
 
     it(`${name} renders the https form when the user name is known`, () => {
-      const out = renderTrackerLinks(raw, BASE);
+      const out = renderHomeZone(renderTrackerLinks(raw, BASE), 'Europe/Paris');
       expect(out).not.toContain('{{');
       expect(out).toMatch(/\]\(https:\/\/chat\.example\/u\/alice\/(12|N)\)/);
       expect(out).not.toContain('matron://item');
     });
 
     it(`${name} renders the matron:// form when it is not`, () => {
-      const out = renderTrackerLinks(raw, null);
+      const out = renderHomeZone(renderTrackerLinks(raw, null), null);
       expect(out).not.toContain('{{');
       expect(out).toMatch(/\]\(matron:\/\/item\/(12|N)\)/);
       expect(out).not.toContain('/u/');

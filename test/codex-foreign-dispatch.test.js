@@ -14,6 +14,7 @@ import { CodexAppServerSession, codexInput } from '../lib/codex-app-session.js';
 import { createGuest } from '../lib/codex-foreign-gate.js';
 import { createForeignSessions } from '../lib/foreign-session.js';
 import { isCompactCommand } from '../lib/compact-priority.js';
+import { agentBlocks } from '../lib/queue-flush.js';
 import { beginOrJoinTurn } from '../lib/turn-cause.js';
 import { buildAgentHandoffPrompt, getPersistedAgentState, normalizeHistoryCursor, otherAgent, snapshotAgentState } from '../lib/agent-handoff.js';
 
@@ -78,7 +79,7 @@ function setup({ flag = true, gateLoaded = true, platform = 'linux' } = {}) {
     inflightMarker: { touch: vi.fn(), noteTurnStart: vi.fn(), noteTurnEnd: vi.fn() },
     journalConvoIdFor: () => 'convo',
     journalPublishNotice: vi.fn((c, t) => notices.push(t)),
-    contextFullToNative: () => null,
+    agentBlocks, contextFullToNative: () => null,
     applyPendingAgentHandoff: vi.fn((s, blocks) => ({ blocks: [{ type: 'text', text: `HANDOFF-OF-USER-CHAT\n${blocks[0].text}` }], pending: { toIndex: 3 } })),
     inflightTurnOrigin: (s) => ({ foreignPerson: s.foreignTurn?.person ?? null }),
     sendCallback: null,

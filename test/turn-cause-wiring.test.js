@@ -15,21 +15,21 @@ const fnBody = (sig) => {
 describe('turn causes reach sendToSession from every turn source', () => {
   it('a user\'s message names itself by convo and seq, on the direct send and on the queue entry', () => {
     expect(fnBody('function journalOnText(')).toContain('const causes = seq != null && convoId ? [userMessageCause(convoId, seq)] : null;');
-    expect(fnBody('function journalOnText(')).toContain('journalRouteTextToSession(session, body, { causes })');
+    expect(fnBody('function journalOnText(')).toContain('journalRouteTextToSession(session, body, { causes, note: sentNote(ctx, userSettings.timeZone()) })');
     const route = fnBody('async function journalRouteTextToSession(');
-    expect(route).toContain('{ keepRestartBudget = false, causes = null, bridgeOrigin = false } = {}');
+    expect(route).toContain('{ keepRestartBudget = false, causes = null, note = null, bridgeOrigin = false, untilDelivered = false } = {}');
     expect(route).toContain('const entry = tagCauses(markJournalOrigin([{ type: \'text\', text: trimmed }]), causes);');
-    expect(route.match(/sendTextToSession\(session, trimmed, \{ skipJournalMirror: true, causes \}\)/g)).toHaveLength(2);
+    expect(route.match(/sendTextToSession\(session, trimmed, \{ skipJournalMirror: true, causes(?:, note)? \}\)/g)).toHaveLength(2);
   });
 
   it('a tap on a question card names the user\'s reply row, on every answer path', () => {
     const onReply = fnBody('function journalOnPromptReply(');
     expect(onReply).toContain('const causes = seq != null && replyConvoId ? [userMessageCause(replyConvoId, seq)] : null;');
-    expect(onReply).toContain('journalRoutePromptReply(session, answer, { causes })');
+    expect(onReply).toContain('journalRoutePromptReply(session, answer, { causes, note:');
     const route = fnBody('function journalRoutePromptReply(');
-    expect(route).toContain('{ causes = null } = {}');
+    expect(route).toContain('{ causes = null, note = null } = {}');
     // print mode: the raw tool_result answer takes the turn seam with them.
-    expect(route).toContain('submitAnswer(session, `${header}${answerText}`, { causes });');
+    expect(route).toContain('submitAnswer(session, `${header}${answerText}`, { causes, note });');
     // iv and Codex: the answer joins the turn that is waiting on it.
     expect(route.match(/joinHeldTurn\(session, causes\);/g)).toHaveLength(3);
     // A typed answer into a classified iv prompt or a Codex one joins it the same way.
@@ -37,13 +37,13 @@ describe('turn causes reach sendToSession from every turn source', () => {
   });
 
   it('a Codex async question\'s answer, sent as a message of its own, carries the replies\' causes', () => {
-    expect(fnBody('function journalRoutePromptReply(')).toContain('session.codexPrompts.answer({ choice, text, causes });');
-    expect(fnBody('async function journalRouteTextToSession(')).toContain('session.codexPrompts.answer({ text: trimmed, causes });');
+    expect(fnBody('function journalRoutePromptReply(')).toContain('session.codexPrompts.answer({ choice, text, causes, note });');
+    expect(fnBody('async function journalRouteTextToSession(')).toContain('session.codexPrompts.answer({ text: trimmed, causes, note });');
     const submit = fnBody('function submitCodexAsyncAnswer(');
-    expect(submit).toContain('function submitCodexAsyncAnswer(session, text, causes = null) {');
+    expect(submit).toContain('function submitCodexAsyncAnswer(session, text, causes = null, note = null) {');
     expect(submit).toContain('const entry = tagCauses(markJournalOrigin([{ type: \'text\', text }]), causes);');
     const wiring = readFileSync(new URL('../lib/codex-app-wiring.js', import.meta.url), 'utf8');
-    expect(wiring).toContain('submitAsync: (body, causes) => submitAsyncAnswer?.(session, body, causes),');
+    expect(wiring).toContain('submitAsync: (body, causes, note) => submitAsyncAnswer?.(session, body, causes, note),');
   });
 
   it('a spawned session\'s opening turn is sent with the causes the start handler names', () => {
@@ -59,13 +59,13 @@ describe('turn causes reach sendToSession from every turn source', () => {
   });
 
   it('a user\'s media message forwards its causes to both send paths', () => {
-    expect(index).toContain('injectText: (session, text, { causes = null } = {}) => sendTextToSession(session, text, { causes }),');
-    expect(index).toContain('injectBlocks: (session, blocks, { causes = null } = {}) => sendToSession(session, blocks, { skipJournalMirror: true, causes }),\n  // A voice note sent with the typed draft');
+    expect(index).toContain('injectText: (session, text, opts) => sendTextToSession(session, text, opts),');
+    expect(index).toContain('injectBlocks: (session, blocks, { causes = null, note } = {}) => sendToSession(session, tagSentNote(blocks, note), { skipJournalMirror: true, causes }),\n  // A voice note sent with the typed draft');
   });
 
   it('an item reply\'s cause rides the inject and the queue', () => {
-    expect(index).toContain("injectBlocks: (session, blocks, { causes = null } = {}) => sendToSession(session, blocks, { skipJournalMirror: true, causes }),");
-    expect(index).toMatch(/queueText: \(session, \{ text, preview, source, cause = null, bridgeOrigin = false, noSteer = false \}\) => journalQueueMedia\(session, \{[\s\S]{0,160}?\n {4}cause,\n {4}bridgeOrigin,\n/);
+    expect(index).toContain("injectBlocks: (session, blocks, { causes = null, note } = {}) => sendToSession(session, tagSentNote(blocks, note), { skipJournalMirror: true, causes }),");
+    expect(index).toMatch(/queueText: \(session, \{ text, preview, source, cause = null, note, bridgeOrigin = false, noSteer = false \}\) => journalQueueMedia\(session, \{[\s\S]{0,160}?\n {4}cause,\n {4}note,\n {4}bridgeOrigin,\n/);
   });
 
   it('room turns forward their causes; reminders and timers are reminder turns', () => {
@@ -111,11 +111,12 @@ describe('a running turn only ever gains causes', () => {
     const send = fnBody('function sendToSession(');
     // The five dispatch failures after the turn starts pass the flag (the
     // fifth: a turn another person started that has no Codex guest thread to
-    // run in, refused after the turn began); the validation rejects before it
-    // pass nothing, so they never end a turn (one of them: a message refused
-    // while an interactive permission dialog waits on its card).
+    // run in, refused after the turn began). The refusals before it pass
+    // preserveRunningTurn instead, so they never end a turn (among them: a
+    // message refused while an interactive permission dialog waits on its card,
+    // or while the answer to a menu is still going in).
     expect(send.match(/\{ restoreJournalState: true, beganTurn(, preserveRunningTurn: steering)? \}/g)).toHaveLength(5);
-    expect(send.match(/reportSessionSendFailure\(/g)).toHaveLength(10);
+    expect(send.match(/reportSessionSendFailure\(/g)).toHaveLength(11);
   });
 
   it('agent output, or the CLI opening a turn (system/init), with no turn on the session begins one of unknown origin', () => {
@@ -140,13 +141,13 @@ describe('a running turn only ever gains causes', () => {
 describe('a user\'s answer or plan approval carries its causes', () => {
   it('a typed answer to a pending question forwards the message\'s causes to submitAnswer', () => {
     const route = fnBody('async function journalRouteTextToSession(');
-    expect(route.match(/submitAnswer\(session, [^\n]*\{ causes \}\);/g)).toHaveLength(2);
+    expect(route.match(/submitAnswer\(session, [^\n]*\{ causes, note \}\);/g)).toHaveLength(2);
   });
 
   it('submitAnswer sends the answer as text with the causes', () => {
     const answer = fnBody('function submitAnswer(');
-    expect(answer).toContain('{ causes = null } = {}');
-    expect(answer).toContain('sendTextToSession(session, answerText, { skipJournalMirror: true, causes });');
+    expect(answer).toContain('{ causes = null, note = null } = {}');
+    expect(answer).toContain('sendTextToSession(session, answerText, { skipJournalMirror: true, causes, note });');
     expect(answer).not.toContain('writePromptAnswer(');
   });
 
