@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createDocsClient, createDocsHandlers } from '../lib/docs-tools.js';
+import { DOCS_UNCONFIRMED, createDocsClient, createDocsHandlers } from '../lib/docs-tools.js';
 import { actionHash, decideForeignCall } from '../lib/foreign-turn.js';
 import { permissionInputRefusal } from '../lib/permission-prompt.js';
 
@@ -11,7 +11,7 @@ const write = { title: doc.title, markdown: 'Sample text' };
 const edit = { doc_id: doc.id, markdown: 'Revised', base_version: 1 };
 const unconfirmed = {
   status: 502,
-  body: { error: 'The write may have been saved. List or read Docs before trying again.' },
+  body: { error: DOCS_UNCONFIRMED },
 };
 const caller = { kind: 'session', roomId: 'session-a' };
 const json = (body, status = 200) => Response.json(body, { status });
@@ -181,6 +181,16 @@ describe('Docs journal calls', () => {
       .mockImplementation(() => json({ error: 'refused' }, status));
     const { handle } = setup(f);
     expect(await handle(op, input)).toEqual(unconfirmed);
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['create', 400, write, { error: 'bad_request', reason: 'Sample reason.' }, 'Sample reason.'],
+    ['edit', 409, edit, { error: 'mutation_key_reused' }, 'This mutation key was already used.'],
+  ])('reports a definite %s result when the retry after a lost reply returns %i', async (op, status, input, reply, error) => {
+    const f = vi.fn().mockRejectedValueOnce(new Error('connection lost')).mockImplementation(() => json(reply, status));
+    const { handle } = setup(f);
+    expect(await handle(op, input)).toEqual({ status, body: { error } });
     expect(f).toHaveBeenCalledTimes(2);
   });
 

@@ -7,6 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { SECRET_CONTEXT_MAX_LENGTH } from './lib/secret-context.js';
 import { resolvePermissionTimeoutMs, classifyPermissionPostResponse, permissionInputRefusal } from './lib/permission-prompt.js';
+import { DOCS_UNCONFIRMED } from './lib/docs-tools.js';
 import { formatBox } from './lib/agent-boxes-format.js';
 import { formatUsageHistory } from './lib/usage-history-tool.js';
 import { itemLine, formatItemList, formatItemDetail, formatCommentAck, formatHandoverAck, withImageWarnings, withStepUpNote, withMultiSelectNote, withRecommendationNote } from './lib/items-format.js';
@@ -1937,6 +1938,8 @@ async function docsAvailable() {
 
 async function callDocs(op, args) {
   const failure = (text) => ({ isError: true, content: [{ type: 'text', text }] });
+  // Once a write is sent, a lost or unreadable answer does not mean it failed.
+  const lost = (text) => failure(op === 'read' ? text : DOCS_UNCONFIRMED);
   try {
     const res = await bridgeFetch(`${BRIDGE_API}/docs/${op}`, {
       method: 'POST',
@@ -1945,14 +1948,18 @@ async function callDocs(op, args) {
       signal: AbortSignal.timeout(25_000),
     });
     const data = await res.json().catch(() => null);
-    if (!res.ok) return failure(data?.error || `Docs request failed (HTTP ${res.status}).`);
-    if (!data) return failure('The bridge did not return a Docs result.');
+    if (!res.ok) {
+      const text = data?.error || `Docs request failed (HTTP ${res.status}).`;
+      return res.status >= 500 && !data?.error ? lost(text) : failure(text);
+    }
+    if (!data) return lost('The bridge did not return a Docs result.');
     const { markdown, ...metadata } = data;
     const content = [{ type: 'text', text: JSON.stringify(metadata) }];
     if (markdown) content.push({ type: 'text', text: markdown });
     return { content };
-  } catch {
-    return failure('The bridge could not be reached.');
+  } catch (err) {
+    const text = 'The bridge could not be reached.';
+    return err?.cause?.code === 'ECONNREFUSED' ? failure(text) : lost(text);
   }
 }
 
