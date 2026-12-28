@@ -196,12 +196,13 @@ describe('talk requests: asking another person by name', () => {
 
   it('BRIDGE_CLAUDE.md: "can we talk to bob" is agent_chat_start with person and topic, nothing first', () => {
     const rooms = section(claudeMd, '## Rooms with other people');
-    expect(rooms).toMatch(/talk to bob/);
+    expect(rooms).toMatch(/talk to another person/);
     expect(rooms).toMatch(/`agent_chat_start` with `person` and `topic`/);
     expect(rooms).toMatch(/Don't call `contact_add` or `session_share` first/);
     expect(rooms).toMatch(/one card each/i);
     expect(rooms).toMatch(/`session_share`[^\n]*standing/);
-    expect(rooms).toMatch(/Neither Coordinator can/);
+    expect(rooms).toMatch(/Neither Coordinator can approve/);
+    expect(rooms).toContain('Both people must approve those invites too');
     expect(section(claudeMd, '## Sharing with other people')).toMatch(/neither can the Coordinator/);
   });
 
@@ -213,7 +214,10 @@ describe('talk requests: asking another person by name', () => {
     expect(triage).toMatch(/never yours to answer/);
   });
 
-  it('BRIDGE_CODEX.md keeps Codex out of rooms with other people', () => {
-    expect(section(codexMd, '## Sharing with other people')).toMatch(/Codex session cannot hold a room with another person/);
+  it('Codex tries the room when asked and explains a transport refusal', () => {
+    const sharing = section(codexMd, '## Sharing with other people');
+    expect(sharing).toContain('Try `agent_chat_start` when the user asks');
+    expect(sharing).toMatch(/refus.*ask from Claude/i);
+    expect(section(codexMd, '## Rooms with other people')).toContain('`foreign_action_request`');
   });
 });

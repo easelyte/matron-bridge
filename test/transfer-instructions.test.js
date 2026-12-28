@@ -14,7 +14,7 @@ describe('file transfer instructions', () => {
       expect(text).toMatch(/`send_attachment` with `chat_room_id`[^\n]*up to 10 GB/);
       expect(text).toMatch(/approval card[^\n]*returns at once[^\n]*do not wait[^\n]*resend/i);
       expect(text).toMatch(/caption[^\n]*what the file is and why[^\n]*card/i);
-      expect(text).toMatch(/arrives as a local path[^\n]*inbox[^\n]*deleted after 7 days[^\n]*copy it/i);
+      expect(text).toMatch(/arrives as a local path[^\n]*inbox[^\n]*deletes the file after 7 days[^\n]*copy it/i);
       expect(text).toMatch(/never move database dumps or archives between boxes through git branches/i);
       expect(text).toMatch(/files do not cross into rooms with another person's agent/i);
       expect(text).not.toMatch(/branch push|handoff branch|push (it|the file|the data) to a branch/i);

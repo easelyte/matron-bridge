@@ -58,7 +58,9 @@ describe('memory renderers', () => {
     expect(formatProposalOutcome({ ...p, action: 'delete' })).toContain('is now deleted');
     expect(formatProposalOutcome({ ...p, outcome: 'declined' })).toContain('The user declined it: memory `avoid-elm` was not saved');
     expect(formatProposalOutcome({ ...p, outcome: 'replaced', item: null })).toBe('[Matron: memory proposal] A newer proposal for memory `avoid-elm` took its place; this one was set aside and nothing changed.');
-    expect(formatProposalOutcome({ ...p, outcome: 'expired' })).toContain('Nobody answered within 7 days');
+    for (const [action, verb] of [['save', 'save'], ['delete', 'delete']]) {
+      expect(formatProposalOutcome({ ...p, action, outcome: 'expired' })).toContain(`The question lapsed unanswered (7 days passed, or the memory changed or went first), so this proposal did not ${verb} memory \`${p.name}\`.`);
+    }
     expect(formatProposalOutcome({ ...p, outcome: 'stale' })).toMatch(/had changed since you proposed, so nothing was saved\..*propose it once more/);
     expect(formatProposalOutcome({ ...p, outcome: 'stale', action: 'delete' })).toContain('nothing was deleted');
     for (const bad of [null, 'x', {}, { ...p, outcome: 'saved' }, { ...p, outcome: undefined }, { ...p, action: undefined }, { ...p, action: 'update' }, { ...p, action: 'Save' }, { ...p, action: null }, { ...p, name: 'Not A Slug' }, { ...p, name: 'a`b' }, { ...p, name: 'a\nb' }]) {

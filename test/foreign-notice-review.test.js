@@ -544,7 +544,11 @@ describe('duplicate_of', () => {
   it('the review turn and the tool tell the agent about it', () => {
     expect(reviewTurnText(review)).toContain('duplicate_of');
     expect(readFileSync(new URL('../ask-user.js', import.meta.url), 'utf8')).toContain('duplicate_of');
-    expect(readFileSync(new URL('../BRIDGE_CLAUDE.md', import.meta.url), 'utf8')).toContain('duplicate_of');
+    for (const file of ['BRIDGE_CLAUDE.md', 'BRIDGE_CODEX.md']) {
+      expect(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')).toContain('foreign_notice_review');
+    }
+    expect(reviewTurnText(review)).toMatch(/private open item|open private item/);
+    expect(reviewTurnText(review)).toContain('Never point to a shared item');
   });
 });
 
