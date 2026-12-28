@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as steer from '../lib/claude-steer.js';
 import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { sendPrintInterrupt, applyInterruptAck } from '../lib/print-interrupt.js';
+import * as replyBackground from '../lib/reply-background.js';
 import { contextFullToNative } from '../lib/context-command.js';
 import { tagSentNote, sentNoteOf, agentBlocks, markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, planQueueFlush } from '../lib/queue-flush.js';
 import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginTurn, beginOrJoinTurn, plainCause, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from '../lib/turn-cause.js';
@@ -52,6 +53,8 @@ function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steer
     Date, JSON, Map, Set, Promise, Math, Number, String, Object, Array, Boolean, Error,
     setTimeout, clearTimeout,
     ...steer,
+    ...replyBackground,
+    REPLY_BACKGROUND_AFTER_MS: 20_000,
     claudePublish: createClaudePublishGuard(),
     sendPrintInterrupt, applyInterruptAck,
     CLAUDE_CHAT_STEER_ENABLED: chatSteer,
@@ -1950,5 +1953,45 @@ describe('a message refused before it is sent', () => {
     expect(h.session.busy).toBe(true);
     expect(h.session.currentTurn).toBe(turn);
     expect(h.context.inflightMarker.noteTurnEnd).not.toHaveBeenCalled();
+  });
+});
+
+describe('a steered message behind a long step', () => {
+  const entry = () => Object.assign([{ type: 'text', text: 'are you there?' }], { cause: userCause });
+  const sent = (h) => h.stdinWrite.mock.calls.map(([line]) => JSON.parse(line)).filter((l) => l.type === 'control_request');
+  const steered = () => {
+    vi.useFakeTimers();
+    const h = setup();
+    h.context.setTimeout = setTimeout;
+    expect(h.context.trySteerEntry(h.session, entry())).toBe(true);
+    return h;
+  };
+
+  it('asks the CLI to move the step to the background after 20 s', async () => {
+    const h = steered();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sent(h).map((l) => l.request.subtype)).toEqual(['background_tasks']);
+  });
+
+  it('takes the answer without treating it as an interrupt receipt', async () => {
+    const h = steered();
+    const ack = vi.fn();
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.session.pendingInterrupt = { requestId: 'interrupt-1', ack };
+    const log = vi.fn();
+    h.context.console.warn = log;
+    const answer = { type: 'control_response', response: { subtype: 'error', request_id: sent(h)[0].request_id, error: 'Unsupported' } };
+    h.context.handleClaudeEvent(h.session, answer);
+    expect(ack).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks nothing once an interrupt is sent', async () => {
+    const h = steered();
+    h.context.sendPrintInterrupt = () => ({ requestId: 'i', cancel() {}, ack() {} });
+    expect(vi.getTimerCount()).toBe(1);
+    await h.context.printModeInterrupt(h.session, async () => {});
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent(h)).toEqual([]);
   });
 });

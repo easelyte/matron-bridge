@@ -260,6 +260,7 @@ import {
 } from './lib/command-dispatch.js';
 import { stopSessionAndConfirm } from './lib/stop-command.js';
 import { sendPrintInterrupt, applyInterruptAck } from './lib/print-interrupt.js';
+import { replyBackgroundAfterMs, armReplyBackground, cancelReplyBackground, noteReplyBackgroundResponse } from './lib/reply-background.js';
 import {
   checkFileLink,
   validateAndOpen,
@@ -681,6 +682,9 @@ const INTERACTIVE_MODE = process.env.MATRON_INTERACTIVE_MODE === '1';
 // bookkeeping every steered write needs (lifecycle uuids, steer holds).
 const CLAUDE_CHAT_STEER_ENABLED = claudeSteerEnabled(process.env);
 const CLAUDE_ITEM_STEER_ENABLED = claudeItemSteerEnabled(process.env);
+// How long a steered message may wait unread before the running step is moved
+// to the background (lib/reply-background.js). 0 turns that off.
+const REPLY_BACKGROUND_AFTER_MS = replyBackgroundAfterMs(process.env);
 const CLAUDE_STEER_ENABLED = CLAUDE_CHAT_STEER_ENABLED || CLAUDE_ITEM_STEER_ENABLED;
 const CLAUDE_STEER_CAUSE_KINDS = steerCauseKinds({ chat: CLAUDE_CHAT_STEER_ENABLED, items: CLAUDE_ITEM_STEER_ENABLED });
 // Both switches also cover a running Codex app-server turn, which takes input
@@ -6763,6 +6767,7 @@ function handleClaudeEvent(session, event) {
           // The process exits after a failed resume: leave unstarted steers to
           // the exit path, which queues them again only if the session respawns.
           endSteerHold(session);
+          cancelReplyBackground(session);
           // This early break skips the normal turn-end seam below, so in
           // print mode a /restart parked mid-turn must fire here —
           // otherwise it would sit dormant (or fire surprisingly at the
@@ -7088,6 +7093,7 @@ function handleClaudeEvent(session, event) {
             inflightMarker.noteTurnEnd(journalConvoIdFor(session), { hasWork: true });
             // endTurn first: the background scan dropBackgroundMarkerWhenNoWork
             // schedules runs only for a session with no turn on it.
+            cancelReplyBackground(session);
             endTurn(session);
             dropBackgroundMarkerWhenNoWork(session);
             clearPendingInterrupt(session);
@@ -7217,6 +7223,7 @@ function handleClaudeEvent(session, event) {
     }
 
     case 'control_response':
+      noteReplyBackgroundResponse(session, event, { log: console.warn });
       applyInterruptAck(session.pendingInterrupt, event);
       break;
 
@@ -7670,6 +7677,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
       { restoreJournalState: true, beganTurn, preserveRunningTurn: steering },
     );
   }
+  if (steering) armReplyBackground(session, { afterMs: REPLY_BACKGROUND_AFTER_MS, log: console.warn });
   if (!steering) commitDispatchedUserTurn(session, historyText, preparedHandoff.pending);
   // The handoff went into stdin with this message; consume it now so another
   // write cannot prepend it again. User history still waits for CLI start.
@@ -17568,6 +17576,8 @@ async function printModeInterrupt(session, sendReply) {
   });
   session.pendingInterrupt = interruptHandle;
   if (session.pendingInterrupt) {
+    // The step is being stopped, not moved aside.
+    cancelReplyBackground(session);
     await sendReply(plain('stopping') ?? '⏹ Interrupt sent — waiting for claude to stop this turn.');
   }
 }
