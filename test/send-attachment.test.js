@@ -309,7 +309,19 @@ describe('createSendAttachmentHandler', () => {
       expect(res.body.masked).toMatch(/secret.*masked/);
       expect(JSON.stringify(res.body)).not.toContain(value);
       expect(sender.start.mock.calls[0][0]).toMatchObject({ absPath, name: res.body.name });
-      expect(res.body.name).toContain('[REDACTED');
+      expect(res.body.name).toContain('[masked]');
+    });
+
+    it('refuses oversized checked names and captions before starting a transfer', async () => {
+      const { handler, sender, workdir } = makeRoomFixture({ sessionRoomId: '!room1', role: 'guest', state: 'joined' });
+      const send = (name, caption) => handler({ roomId: '!room1', path: name, chat_room_id: 'room-1', caption });
+      const name = 'a'.repeat(246) + ' token=x';
+      writeFileSync(path.join(workdir, name), 'report');
+      expect((await send(name)).status).toBe(400);
+      expect((await send('report.pdf', 'a'.repeat(990) + ' token=x')).status).toBe(400);
+      expect((await send('report.pdf', 'a'.repeat(1001))).status).toBe(400);
+      expect(sender.start).not.toHaveBeenCalled();
+      expect((await send('report.pdf', 'a'.repeat(1000))).status).toBe(200);
     });
 
     it('checks captions before queuing the room transfer', async () => {
