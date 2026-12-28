@@ -3,7 +3,7 @@ import { steerOriginFromCauses } from '../lib/claude-steer.js';
 import {
   CAUSE_KINDS, CAUSES_MAX, CAUSE_REF_MAX,
   cause, userMessageCause, itemCause, routineCause, spawnOutcomeCause, roomMessageCause, roomBatchCauses, roomIdemCause, roomFrameCause, bridgeCause, carryOnCause, plainCause, spawnedCause,
-  mergeCauses, mergeTurnCauses, mergeIntoTurn, queueCauses, tagCauses, tappedAction, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, causesForAsk, replyTurnCauses,
+  mergeCauses, mergeTurnCauses, mergeIntoTurn, noteInputRead, causesForMemoryWrite, queueCauses, tagCauses, tappedAction, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, causesForAsk, replyTurnCauses,
 } from '../lib/turn-cause.js';
 
 const NOW = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
@@ -477,5 +477,86 @@ describe('replyTurnCauses', () => {
     expect(replyTurnCauses(session)).toEqual([{ kind: 'user_message', ref: 'c1:42' }]);
     beginTurn(session, [plainCause('alert')]);
     expect(replyTurnCauses(session)).toEqual([{ kind: 'alert' }]);
+  });
+});
+
+describe('causesForMemoryWrite', () => {
+  const user = [userMessageCause('c', 5)];
+  const turn = (session = {}) => {
+    beginTurn(session, [cause('routine', 'routine:n@x')]);
+    mergeIntoTurn(session, user);
+    return session;
+  };
+  const read = (session = turn()) => { noteInputRead(session, user); return session; };
+  const whole = (session) => expect(causesForMemoryWrite(session)).toEqual(causesForAsk(session));
+
+  it('is the whole turn until the user\'s input is read, then that input\'s', () => {
+    const s = turn();
+    whole(s);
+    noteInputRead(s, user);
+    expect(causesForMemoryWrite(s)).toEqual(user);
+    expect(causesForAsk(s).map((c) => c.kind)).toEqual(['routine', 'user_message']);
+  });
+
+  it.each(['item_reply', 'item_tap'])('takes an %s', (kind) => {
+    const s = turn();
+    noteInputRead(s, [cause(kind, 'item:1@x')]);
+    expect(causesForMemoryWrite(s).map((c) => c.kind)).toEqual([kind]);
+  });
+
+  it.each([
+    ['an integration tap', [cause('integration', 'item:1@x')]],
+    ['user and other causes mixed', [userMessageCause('c', 6), cause('room_message', 'room:r')]],
+    ['no causes', null],
+    ['an empty list', []],
+    ['a cut list', Array.from({ length: CAUSES_MAX + 1 }, (_, i) => userMessageCause('c', i))],
+  ])('never takes %s, and drops what was recorded', (_name, causes) => {
+    const s = read();
+    noteInputRead(s, causes);
+    whole(s);
+    expect(causesForMemoryWrite(s).length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['mergeIntoTurn', (s) => mergeIntoTurn(s, [cause('reminder')])],
+    ['mergeIntoTurn with nothing', (s) => mergeIntoTurn(s, null)],
+    ['joinHeldTurn', (s) => joinHeldTurn(s, [cause('room_message', 'room:r')])],
+    ['joinHeldTurn with nothing', (s) => joinHeldTurn(s, null)],
+    ['beginOrJoinTurn while busy, no causes', (s) => { s.busy = true; beginOrJoinTurn(s, null); }],
+    ['beginOrJoinTurn while busy', (s) => { s.busy = true; beginOrJoinTurn(s, [cause('other')]); }],
+    ['an integration merged in', (s) => mergeIntoTurn(s, [cause('integration', 'item:1@x')])],
+  ])('is dropped by %s', (_name, merge) => {
+    const s = read();
+    expect(causesForMemoryWrite(s)).toEqual(user);
+    merge(s);
+    whole(s);
+  });
+
+  it('survives more of the user\'s own input joining', () => {
+    const s = read();
+    joinHeldTurn(s, [userMessageCause('c', 7)]);
+    expect(causesForMemoryWrite(s)).toEqual(user);
+  });
+
+  it('never counts in a turn another person started', () => {
+    const both = ['routine', 'user_message'];
+    const s = turn({ foreignTurn: { person: 'p' } });
+    noteInputRead(s, user);
+    expect(causesForMemoryWrite(s).map((c) => c.kind)).toEqual(both);
+    const later = read();
+    later.foreignTurn = { person: 'p' };
+    expect(causesForMemoryWrite(later).map((c) => c.kind)).toEqual(both);
+  });
+
+  it('dies with the turn', () => {
+    const ended = read();
+    endTurn(ended);
+    expect(causesForMemoryWrite(ended)).toBeNull();
+    const next = read();
+    beginTurn(next, [cause('reminder')]);
+    whole(next);
+    const none = {};
+    noteInputRead(none, user);
+    expect(causesForMemoryWrite(none)).toBeNull();
   });
 });

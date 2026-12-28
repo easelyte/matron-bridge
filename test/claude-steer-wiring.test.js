@@ -11,7 +11,7 @@ import { sendPrintInterrupt, applyInterruptAck } from '../lib/print-interrupt.js
 import * as replyBackground from '../lib/reply-background.js';
 import { contextFullToNative } from '../lib/context-command.js';
 import { tagSentNote, sentNoteOf, agentBlocks, markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, planQueueFlush } from '../lib/queue-flush.js';
-import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginTurn, beginOrJoinTurn, plainCause, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from '../lib/turn-cause.js';
+import { causesForAsk, causesForMemoryWrite, noteInputRead, endTurn, queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginTurn, beginOrJoinTurn, plainCause, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from '../lib/turn-cause.js';
 import { hasQueuedCompact, isCompactCommand, isCompactEntry, compactBatchSize } from '../lib/compact-priority.js';
 import { handleBusyQueueMagicWord, notifyQueuedMessage as realNotifyQueuedMessage } from '../lib/busy-queue.js';
 
@@ -67,6 +67,7 @@ function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steer
     sessions: new Map(),
     journalMediaRouter: { hasInflightMedia: () => false },
     tagSentNote, sentNoteOf, agentBlocks, markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, hasQueuedCompact, isCompactCommand, isCompactEntry, planQueueFlush, queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginTurn, beginOrJoinTurn, plainCause, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn,
+    noteInputRead, endTurn: vi.fn(endTurn),
     pendingMediaMirror: () => [],
     contextFullToNative,
     AGENT_CLAUDE: 'claude',
@@ -1993,5 +1994,75 @@ describe('a steered message behind a long step', () => {
     await h.context.printModeInterrupt(h.session, async () => {});
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sent(h)).toEqual([]);
+  });
+});
+
+describe('memory writes after the user replies mid-turn', () => {
+  const routine = { kind: 'routine', ref: 'routine:nightly@x', at: 1 };
+  const reply = () => Object.assign([{ type: 'text', text: 'always do it that way' }], { cause: userCause });
+  const kinds = (causes) => causes.map((c) => c.kind);
+  const WHOLE = ['routine', 'user_message'];
+  const running = (extra = {}) => {
+    const h = setup({ session: { currentTurn: { causes: [routine], startedAt: 1 }, ...extra } });
+    expect(h.context.trySteerEntry(h.session, reply())).toBe(true);
+    return h;
+  };
+
+  it('counts the reply once the CLI says it started, not when it is written', () => {
+    const h = running();
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
+    h.context.handleClaudeEvent(h.session, lifecycle('queued'));
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(causesForMemoryWrite(h.session)).toEqual(userCause);
+    expect(kinds(causesForAsk(h.session))).toEqual(WHOLE);
+  });
+
+  it('counts it on completed when no started came', () => {
+    const h = running();
+    h.context.handleClaudeEvent(h.session, lifecycle('completed'));
+    expect(causesForMemoryWrite(h.session)).toEqual(userCause);
+  });
+
+  it('forgets it when a bridge message with no cause goes into the turn', () => {
+    const h = running();
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(causesForMemoryWrite(h.session)).toEqual(userCause);
+    h.context.sendToSession(h.session, [{ type: 'text', text: 'notice' }], { skipJournalMirror: true });
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
+    // completed arrives at the turn's end and must not bring it back.
+    h.context.handleClaudeEvent(h.session, lifecycle('completed'));
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
+  });
+
+  it('forgets it when words from a room go into the turn, even if read after them', () => {
+    const h = running();
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(causesForMemoryWrite(h.session)).toEqual(userCause);
+    h.context.sendToSession(h.session, [{ type: 'text', text: 'peer says' }],
+      { skipJournalMirror: true, causes: [{ kind: 'room_message', ref: 'room:r@1', at: 2 }] });
+    h.context.handleClaudeEvent(h.session, lifecycle('started', 'steer-uuid-2'));
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual([...WHOLE, 'room_message']);
+  });
+
+  it('holds across a reply that runs as a turn of its own', () => {
+    const h = running();
+    h.context.handleClaudeEvent(h.session, lifecycle('queued'));
+    h.context.handleClaudeEvent(h.session, result());
+    expect(h.session.busy).toBe(true);
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(causesForMemoryWrite(h.session)).toEqual(userCause);
+    h.context.handleClaudeEvent(h.session, result());
+    expect(causesForMemoryWrite(h.session)).toBeNull();
+  });
+
+  it('does not count a message only inferred to have started', () => {
+    const h = running();
+    h.context.handleClaudeEvent(h.session, lifecycle('queued'));
+    h.context.handleClaudeEvent(h.session, result());
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
   });
 });
