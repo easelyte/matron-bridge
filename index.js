@@ -308,7 +308,7 @@ import { keepAwakeMode, powerHoldFlags, createPowerHold, POWER_HOLD_TICK_MS } fr
 import { unmuteChoiceValue, ROOM_MUTE_ACTION_ID, ROOM_MUTE_KIND } from './lib/room-mute-cards.js';
 import { quotedField, peerField, frameSafeBody, PEER_NAME_MAX } from './lib/peer-text.js';
 import { createRoomReplyWaiters } from './lib/room-reply-waiters.js';
-import { checkOutboundText, sendCheckError } from './lib/outbound-text.js';
+import { checkOutboundText } from './lib/outbound-text.js';
 import { createAgentChatHandlers, probeJoinedRoom, roomAgentLabel } from './lib/agent-chat.js';
 import { createJournalMediaRouter, chooseNarration } from './lib/journal-media.js';
 import { beginInflightInput, hasInflightInput } from './lib/inflight-input.js';
@@ -13989,9 +13989,9 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
   let who;
   try {
     who = checkOutboundText(roomMuteAgentLabel(session));
-  } catch (error) {
-    journalPublishNotice(convoId, sendCheckError(error).body.error);
-    return;
+  } catch {
+    // The card is already retired. A label failure must never veto the tap.
+    who = 'An agent';
   }
   const line = formatUserUnmuteAnnouncement({ who });
   agentRooms.setMuted(roomId, sessionKey, false);
