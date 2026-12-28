@@ -556,6 +556,29 @@ describe('causesForMemoryWrite', () => {
     expect(causesForMemoryWrite(s).map((c) => c.kind)).toEqual(['integration', 'user_message']);
   });
 
+  it('sends the turn\'s other item causes along, so the journal can check who filed them', () => {
+    const s = {};
+    const first = cause('item_reply', 'item:9@x');
+    beginTurn(s, [first, cause('routine', 'routine:n@x')]);
+    mergeIntoTurn(s, user);
+    noteInputRead(s, user);
+    expect(causesForMemoryWrite(s)).toEqual([...user, first]);
+  });
+
+  it.each([[CAUSES_MAX, 'item_tap'], [CAUSES_MAX + 1, 'other']])('with %i causes in the turn, a cut list is sent whole', (n, last) => {
+    const s = {};
+    // The last slot holds an item tap until one cause too many replaces it.
+    beginTurn(s, [cause('routine', 'routine:n@x'), ...Array.from({ length: CAUSES_MAX - 3 }, (_, i) => userMessageCause('c', 100 + i))]);
+    mergeIntoTurn(s, user);
+    mergeIntoTurn(s, [cause('item_tap', 'item:1@x')]);
+    if (n > CAUSES_MAX) mergeIntoTurn(s, [userMessageCause('c', 6)]);
+    noteInputRead(s, user);
+    expect(causesForAsk(s)).toHaveLength(CAUSES_MAX);
+    expect(causesForAsk(s).at(-1).kind).toBe(last);
+    if (n > CAUSES_MAX) whole(s);
+    else expect(causesForMemoryWrite(s).map((c) => c.kind)).toEqual(['user_message', 'item_tap']);
+  });
+
   it('dies with the turn', () => {
     const ended = read();
     endTurn(ended);

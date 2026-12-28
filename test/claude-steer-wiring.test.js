@@ -2018,10 +2018,10 @@ describe('memory writes after the user replies mid-turn', () => {
     expect(kinds(causesForAsk(h.session))).toEqual(WHOLE);
   });
 
-  it('counts it on completed when no started came', () => {
+  it('does not count it on completed alone, which can come after other input was read', () => {
     const h = running();
     h.context.handleClaudeEvent(h.session, lifecycle('completed'));
-    expect(causesForMemoryWrite(h.session)).toEqual(userCause);
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
   });
 
   it('forgets it when a bridge message with no cause goes into the turn', () => {

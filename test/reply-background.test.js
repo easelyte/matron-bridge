@@ -169,5 +169,16 @@ describe('moving a long step aside for a steered message', () => {
     h.steerOne('a');
     await tick(20_000);
     expect(h.log).toHaveBeenCalledWith(expect.stringContaining('EPIPE'));
+    expect(h.session._replyBackgroundRequests.size).toBe(0);
+  });
+
+  it('forgets its open requests when the process is replaced', async () => {
+    const h = setup();
+    h.steerOne('a');
+    await tick(20_000);
+    expect(h.session._replyBackgroundRequests.size).toBe(1);
+    steer.resetClaudeSteer(h.session);
+    expect(h.answer('error')).toBe(false);
+    expect(h.log).not.toHaveBeenCalled();
   });
 });
