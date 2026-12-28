@@ -21,7 +21,7 @@ describe('promptCardQuestion', () => {
   it('says how to finish a question that takes several answers', () => {
     const boxed = { kind: 'numbered', question: 'Which databases?', options: [{ label: '[ ] SQLite' }, { label: '[✔] Postgres' }] };
     expect(promptCardQuestion(boxed, buttons('[ ] SQLite', '[✔] Postgres'))).toBe(`Which databases?\n\n${SEVERAL_ANSWERS_NOTE}`);
-    expect(SEVERAL_ANSWERS_NOTE).toContain('!enter');
+    expect(SEVERAL_ANSWERS_NOTE).toContain('Tap Submit');
     const plain = { ...boxed, options: [{ label: '[ ] SQLite' }, { label: 'Postgres' }] };
     expect(promptCardQuestion(plain, buttons('a', 'b'))).toBe('Which databases?');
   });

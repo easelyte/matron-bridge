@@ -1,0 +1,15 @@
+{
+ "claudeCode": "2.1.358",
+ "downFromRow": {
+  "1": "\u001b(B\u000f\u001b[?2004h\u001b[2D\u001b[10B\r\u001b[2C\u001b[10A \u001b[12GSQLite\r\u001b[2C\u001b[2B\u001b[38;5;153m❯\u001b[12GPostgres\u001b[39m\r\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\u001b[2C\u001b[8A",
+  "2": "\u001b[2D\u001b[8B\r\u001b[2C\u001b[8A \u001b[12GPostgres\r\u001b[2C\u001b[2B\u001b[38;5;153m❯\u001b[12GMySQL\u001b[39m\r\r\n\r\n\r\n\r\n\r\n\r\n\u001b[2C\u001b[6A",
+  "3": "\u001b[2D\u001b[6B\r\u001b[2C\u001b[6A \u001b[12GMySQL\r\u001b[2C\u001b[2B\u001b[38;5;153m❯\u001b[12G\u001b[39m\u001b[2mType something else\r\u001b[20C\u001b[3B\u001b[22m\u001b[38;5;248menter\u001b[30Gc\u001b[32Gnfirm · ctrl+g to \u001b[51Gdit in Vim · esc to cancel\u001b[39m\r\r\n\u001b[11C\u001b[4A\u001b[?25h",
+  "4": "\u001b[?25l\u001b[11D\u001b[4B\r\u001b[2C\u001b[4A \u001b[12G\u001b[38;5;248mType something else\r\u001b[2C\u001b[1B\u001b[38;5;153m❯\u001b[8G\u001b[1mSubmit\r\u001b[39C\u001b[2B\u001b[22m\u001b[38;5;248mesc to\u001b[47Gcancel\u001b[39m\u001b[K\r\r\n"
+ },
+ "upFromSubmit": "\r\u001b[2C\u001b[4A\u001b[38;5;153m❯\u001b[12G\u001b[39m\u001b[2mType something else\r\u001b[2C\u001b[1B\u001b[22m \u001b[8G\u001b[1mSubmit\r\u001b[39C\u001b[2B\u001b[22m\u001b[38;5;248mctrl+g\u001b[47Gto edit in Vim · esc to cancel\u001b[39m\r\r\n\u001b[11C\u001b[4A\u001b[?25h",
+ "upFromTextRow": "\u001b[?25l\u001b[11D\u001b[4B\r\u001b[2C\u001b[6A\u001b[38;5;153m❯\u001b[12GMySQL\r\u001b[2C\u001b[2B\u001b[39m \u001b[12G\u001b[38;5;248mType something else\r\u001b[20C\u001b[3Bspace\u001b[30Gt\u001b[32Gggle · esc to canc\u001b[51Gl\u001b[39m\u001b[K\r\r\n\u001b[2C\u001b[6A",
+ "upToTypedAnswer": "\r\u001b[2C\u001b[4A\u001b[38;5;153m❯\r\u001b[2C\u001b[1B\u001b[39m \u001b[8G\u001b[1mSubmit\r\u001b[39C\u001b[2B\u001b[22m\u001b[38;5;248mctrl+g\u001b[47Gto edit in Vim · esc to cancel\u001b[39m\r\r\n\u001b[17C\u001b[4A\u001b[?25h",
+ "downFromTypedAnswer": "\u001b[?25l\u001b[17D\u001b[4B\r\u001b[2C\u001b[4A \r\u001b[2C\u001b[1B\u001b[38;5;153m❯\u001b[8G\u001b[1mSubmit\r\u001b[39C\u001b[2B\u001b[22m\u001b[38;5;248mesc to\u001b[47Gcancel\u001b[39m\u001b[K\r\r\n",
+ "upFromTypedAnswer": "\u001b[?25l\u001b[17D\u001b[4B\r\u001b[2C\u001b[6A\u001b[38;5;153m❯\u001b[12GMySQL\r\u001b[2C\u001b[2B\u001b[39m \r\u001b[20C\u001b[3B\u001b[38;5;248mspace\u001b[30Gt\u001b[32Gggle · esc to canc\u001b[51Gl\u001b[39m\u001b[K\r\r\n\u001b[2C\u001b[6A",
+ "downToNext": "\u001b[?25l\u001b[11D\u001b[4B\r\u001b[2C\u001b[4A \u001b[12G\u001b[38;5;248mType something else\r\u001b[2C\u001b[1B\u001b[38;5;153m❯\u001b[8G\u001b[1mNext\r\u001b[39C\u001b[2B\u001b[22m\u001b[38;5;248mesc to\u001b[47Gcancel\u001b[39m\u001b[K\r\r\n"
+}

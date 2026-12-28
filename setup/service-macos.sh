@@ -170,6 +170,10 @@ EOF
   fi
 }
 
+# ProcessType Interactive: without it macOS treats the service, and every
+# session and command it starts, as background work and fires their timers
+# late (a 30 ms sleep takes about 170 ms), which slows commands and breaks
+# timing-based tests run from a session.
 write_plist() {
   local out="$1" label="$2" script="$3" process_name="$4" stdout_log="$5" via_app="${6:-0}"
   cat > "$out" <<EOF
@@ -189,6 +193,8 @@ $(program_arguments "$script" "$process_name" "$via_app")
     <key>SuccessfulExit</key>
     <false/>
   </dict>
+  <key>ProcessType</key>
+  <string>Interactive</string>
   <key>StandardOutPath</key>
   <string>$(xml_escape "$stdout_log")</string>
   <key>StandardErrorPath</key>

