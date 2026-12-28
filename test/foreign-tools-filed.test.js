@@ -39,7 +39,7 @@ describe.each(Object.keys(TOOLS))('%s', (name) => {
   it('says filed when the bridge names the item', async () => {
     expect(await call(name, { ok: true, item: 'it_41', note: 'Noted.' })).toEqual({ text: expect.stringMatching(/^Filed it_41.*Noted\.$/), isError: false });
   });
-  it.each(['', '{}', { ok: true }, { ok: false, item: 'it_41' }, { ok: true, item: {} }, { ok: true, item: '' }])('does not say filed on %j', async (body) => {
+  it.each(['', '{}', { ok: true }, { ok: false, item: 'it_41' }, { ok: true, item: {} }, { ok: true, item: '' }, { ok: true, item: ' ' }])('does not say filed on %j', async (body) => {
     const out = await call(name, body);
     expect(out.isError).toBe(true);
     expect(out.text).toMatch(/did not confirm/);

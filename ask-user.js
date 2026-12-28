@@ -54,7 +54,7 @@ function sentText(data, text, isError = false) {
 }
 
 // The bridge says a request or notice was filed only by naming its item.
-const wasFiled = (data) => data?.ok === true && typeof data.item === 'string' && data.item !== '';
+const wasFiled = (data) => data?.ok === true && typeof data.item === 'string' && data.item.trim() !== '';
 
 const POLL_INTERVAL_MS = 500;
 // Max wait for a permission tap — the bridge's registry TTL resolves from the
@@ -1660,7 +1660,7 @@ server.tool(
 
 server.tool(
   'mission_get',
-  "Read a mission: its milestones newest first, open items (awaiting the user first) and conversations. Default: this conversation's current mission, plus every mission this conversation is on (current, also on, earlier). On a hand-over read the oldest milestone first. It contains the brief. The rest of the history is plain text.",
+  "Read a mission: its milestones newest first, open items (awaiting the user first) and conversations. Default: this conversation's current mission, plus every mission this conversation is on (current, also on, earlier). A handed-over mission has a milestone \"Handed over by …\", which is the brief.",
   {
     num: z.number().int().min(1).optional().describe('A mission number; omit for this conversation\'s mission'),
     shared_by: z.string().max(PERSON_MAX).optional().describe('To read a mission another person shares with the user: their user name (name@host for someone on another journal), with num = THEIR mission number (mission_list shared: true lists both).'),

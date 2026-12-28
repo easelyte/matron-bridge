@@ -29,6 +29,9 @@ describe('Codex bridge instructions', () => {
     const marked = 'keep\n<!-- legacy-exec-only:start -->\n### Old\n```bash\n## x\n```\n<!-- legacy-exec-only:end -->\n### Local release rules\nask first';
     expect(codexBridgeInstructions(marked, true)).toBe('keep\n### Local release rules\nask first');
     expect(codexBridgeInstructions(marked, false)).toBe('keep\n### Old\n```bash\n## x\n```\n### Local release rules\nask first');
+    // Windows line endings, and a marked part that ends the file.
+    expect(codexBridgeInstructions(marked.replaceAll('\n', '\r\n'), true)).toBe('keep\r\n### Local release rules\r\nask first');
+    expect(codexBridgeInstructions('keep\n<!-- legacy-exec-only:start -->\nx\n<!-- legacy-exec-only:end -->', true)).toBe('keep\n');
     // Half a pair removes nothing.
     const half = 'a\n<!-- legacy-exec-only:start -->\nb';
     expect(codexBridgeInstructions(half, true)).toBe(half);
