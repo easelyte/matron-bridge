@@ -274,7 +274,7 @@ describe('index.js wiring', () => {
     expect(index).toMatch(/function permissionDialogHidden\(session\) \{\s*return session\?\.iv\?\.dialogJustDrawn\?\.\(\) === true \|\| permissionDialogMayBeOnScreen\(\{\s*gated: session\?\.permissionGated,\s*held: session\?\._permHeldPrompt != null,\s*pending: session\?\.roomId \? permissionRegistry\.waitingFor\(session\.roomId\) : 0,/);
     // The rescue Enter and a typed message say why instead of failing quietly.
     expect(index).toMatch(/if \(rescue === 'enter'\) \{\s*if \(permissionDialogHidden\(session\)\) \{\s*ctx\.sendReply\(permissionDialogNotice\(session\)\);/);
-    expect(index).toMatch(/if \(session\.iv\.sendKeystroke\('enter'\) !== true\) \{\s*ctx\.sendReply\(permissionDialogNotice\(session\)\);\s*return;/);
+    expect(index).toMatch(/if \(session\.iv\.sendKeystroke\('enter', \{ submitsAnswer: true \}\) !== true\) \{\s*ctx\.sendReply\(permissionDialogNotice\(session\)\);\s*return;/);
     // An Enter held back later is reported too.
     expect(iv).toContain("iv.on('enter-withheld', () => session.sendCallback?.(MESSAGE_NOT_SUBMITTED_NOTICE));");
     expect(iv).toMatch(/iv\.on\('answer-not-taken', \(\) => \{\s*iv\.redraw\(\);\s*session\.sendCallback\?\.\(ANSWER_NOT_TAKEN_NOTICE\);/);

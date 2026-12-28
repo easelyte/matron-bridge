@@ -3,7 +3,7 @@ import { datedTime, expiryTime, formatTimerFireAt, resetTime, resumedZone, rende
 import { agentBlocks, tagSentNote, planQueueFlush } from '../lib/queue-flush.js';
 
 const ts = Date.UTC(2026, 11, 26, 14, 15);
-const paris = 'Europe/Paris';
+const berlin = 'Europe/Berlin';
 const home = 'America/New_York';
 const text = value => [{ type: 'text', text: value }];
 
@@ -11,7 +11,7 @@ describe('private user time', () => {
   it('validates named zones and resolves the conversation before home', () => {
     for (const bad of [false, null, {}, 'x'.repeat(65), 'Bad/Zone', '+05:00', '-08', 0]) expect(validZone(bad)).toBeNull();
     expect(validZone('UTC')).toBe('UTC');
-    expect(userZone({ lastUserZone: paris }, home)).toBe(paris);
+    expect(userZone({ lastUserZone: berlin }, home)).toBe(berlin);
     expect(userZone({}, home)).toBe(home);
     expect(userZone({ foreignTurn: {} }, home)).toBeNull();
     expect(userZone({})).toBeNull();
@@ -20,7 +20,7 @@ describe('private user time', () => {
   });
 
   it('uses the event instant, falling back only to home for a missing device zone', () => {
-    expect(sentNote({ ts, sentTz: paris }, home)).toBe('[Matron: sent Sat Dec 26, 3:15 PM in Paris (Europe/Paris)]');
+    expect(sentNote({ ts, sentTz: berlin }, home)).toBe('[Matron: sent Sat Dec 26, 3:15 PM in Berlin (Europe/Berlin)]');
     expect(sentNote({ ts, sentTz: 'bad' }, home)).toBe("[Matron: sent Sat Dec 26, 9:15 AM New York time (America/New_York), the user's home zone]");
     expect(sentNote({ ts })).toBeNull();
     expect(sentNote({}, home)).toBeNull();
@@ -55,8 +55,8 @@ describe('private user time', () => {
 
 describe('local bridge times', () => {
   it('only carries a device zone through a resume of the same conversation', () => {
-    const saved = { journalConvoId: 'c1', lastUserZone: paris };
-    expect(resumedZone(saved, 'c1')).toBe(paris);
+    const saved = { journalConvoId: 'c1', lastUserZone: berlin };
+    expect(resumedZone(saved, 'c1')).toBe(berlin);
     expect(resumedZone(saved, 'c2')).toBeNull();
     expect(resumedZone({ ...saved, lastUserZone: 'bad' }, 'c1')).toBeNull();
     expect(resumedZone({}, 'c1')).toBeNull();
@@ -65,7 +65,7 @@ describe('local bridge times', () => {
   it('uses the calendar day in the named zone, even across a UTC day boundary', () => {
     const createdAt = Date.parse('2026-12-26T22:30Z');
     const fireAt = Date.parse('2026-12-26T23:15Z');
-    expect(formatTimerFireAt({ createdAt, fireAt }, paris)).toBe('Dec 27, 2026, 12:15 AM Paris');
+    expect(formatTimerFireAt({ createdAt, fireAt }, berlin)).toBe('Dec 27, 2026, 12:15 AM Berlin');
     expect(formatTimerFireAt({ createdAt, fireAt: Date.parse('2026-12-27T00:15Z') }, home)).toBe('7:15 PM New York');
     const fire = new Date(fireAt);
     const fallback = fire.toDateString() === new Date(createdAt).toDateString()
@@ -77,7 +77,7 @@ describe('local bridge times', () => {
   it('renders session dates, expirations and model resets on the correct side of midnight', () => {
     const t = Date.parse('2026-12-26T23:15Z');
     for (const render of [datedTime, expiryTime, sessionDate, resetTime]) {
-      expect(render(t, paris)).toBe('Dec 27, 2026, 12:15 AM Paris');
+      expect(render(t, berlin)).toBe('Dec 27, 2026, 12:15 AM Berlin');
     }
     expect(sessionDate(t, null)).toBe('2026-12-26 23:15');
     expect(resetTime(t)).toBe('Sat, 26 Dec 2026 23:15 UTC');

@@ -155,7 +155,7 @@ import { computeEditDiff } from './lib/edit-diff.js';
 import { resolveShareTarget } from './lib/share-target.js';
 import { createInteractiveSession } from './lib/interactive-session.js';
 import { projectDirFor, transcriptPathFor, findTranscriptBySessionId } from './lib/transcript-dir.js';
-import { extractUrls, isIdleReadyScreen, extractPreamble, preambleMatchesText, compactScreenText, AUTO_ENTER_COMPACT_RE, loginSuccessNearAutoEnterCue, stripAnsi, findInputCue, unwrapScreenUrls, newUrlsAgainst, dropCutUrls, isCutOf } from './lib/prompt-detector.js';
+import { isIdleReadyScreen, extractPreamble, preambleMatchesText, compactScreenText, AUTO_ENTER_COMPACT_RE, loginSuccessNearAutoEnterCue, stripAnsi, findInputCue, unwrapScreenUrls, newUrlsAgainst, screenUrlList, isCutOf } from './lib/prompt-detector.js';
 import { DESIGN_LOGIN_COMMAND, DESIGN_LOGIN_CODE_REFUSED_MESSAGE, classifyDesignLoginOutput, showsSignInScreen, designLoginCodeRefused, designLoginOutcomeMessage, ownsDesignLoginFinish, signInDialogHoldsInput, designLoginEndsPhantomTurn } from './lib/design-login-flow.js';
 import { formatTuiCueMessage } from './lib/tui-cue-message.js';
 import {
@@ -235,7 +235,7 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
@@ -4501,6 +4501,10 @@ function flushPendingSessionQueue(session) {
   // The front message is held for editing (lib/queue-edit-hold.js): nothing
   // goes until the edit is saved or cancelled, or the hold expires.
   if (batchSize === 0) return false;
+  // A reply that starts a turn of its own waits while a turn the user did
+  // not start is still open (paused at a prompt): the end of that turn
+  // flushes it.
+  if (ownTurnMustWait(session, queue.slice(0, batchSize))) return false;
   // A Coordinator role still waiting for a spawn is applied first: the
   // replacement carries this queue and flushes it (applyPendingCoordinatorRole).
   if (applyPendingCoordinatorRole(session)) return true;
@@ -4521,7 +4525,7 @@ function flushPendingSessionQueue(session) {
   const notice = queueFlushNotice('turnEnd', {
     queued: queued.length,
     deferred: deferred.length,
-    deferredBy: batchDeferralReason(queued),
+    deferredBy: batchDeferralReason(queued, deferred),
     summary: formatQueueSummary(queued),
   });
   if (session.sendCallback) {
@@ -4989,6 +4993,9 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
 
   const surfaceIvPrompt = (prompt) => {
     debug('IV prompt:', prompt.kind, prompt.question);
+    // Shown in the chat, so no dialog that the hook put on a card: an Enter
+    // would answer it, not submit an answer whose own Enter was held back.
+    iv.dropWithheldAnswer();
     session.pendingInteractivePrompt = prompt;
     // A real structured prompt supersedes any best-effort unclassified-prompt
     // notice we may have surfaced for an earlier render of this screen.
@@ -5525,7 +5532,7 @@ function maybeResolveInteractivePrompt(session, userText) {
 // states the user MUST see but that don't fire transcript events and
 // aren't covered by the menu detector.
 function handleInteractiveScreenUpdate(session, update) {
-  const { screen, urls, hasInputCue } = update;
+  const { screen, urls, links = [], hasInputCue } = update;
   if (!screen) return;
   if (urls.length === 0 && !hasInputCue) return;
   // Per-session URL dedup so the same OAuth URL isn't pushed twice if
@@ -5535,7 +5542,9 @@ function handleInteractiveScreenUpdate(session, update) {
   // Un-wrap URLs that claude broke across lines at terminal width so
   // the parsed URL set is correct (`...redir\nect_uri=...` → joined).
   const unwrappedScreen = unwrapScreenUrls(screen);
-  const allUrls = dropCutUrls(extractUrls(unwrappedScreen));
+  // Each is corrected against the link target Claude drew it from, so a word
+  // from the row below a link is not sent as part of it.
+  const allUrls = screenUrlList(screen, links);
   // Newness is judged on the unwrapped URLs: the detector's are cut at the
   // wrap, and a wrapped OAuth URL's first line is identical on every sign-in
   // attempt, so a retry's fresh link read as already sent and never reached
@@ -7721,9 +7730,9 @@ function requeueSteeredMessages(session, entries) {
     const queue = session.queuedMessages;
     const notifs = session.queueNotifications;
     const queued = tagCauses(markJournalOrigin([...entry.blocks]), entry.causes);
-    tagSentNote(queued, sentNoteOf(entry.blocks));
     if (entry.blocks.queuedMedia) Object.defineProperty(queued, 'queuedMedia', { value: true });
     attachQueuedCleanup(queued, entry.cleanup);
+    tagSentNote(queued, sentNoteOf(entry.blocks));
     if (bridgeOrigin) markBridgeOrigin(queued);
     if (entry.source) queued.steerSource = entry.source;
     // A reply that must never steer (attachments, a handover) keeps that
@@ -8309,6 +8318,9 @@ function claudeSteerEligible(session, queued, { logRefusal = false } = {}) {
   if (!CLAUDE_STEER_ENABLED) return refuse('steer-disabled');
   if (session?.agent !== AGENT_CLAUDE) return refuse(`agent=${String(session?.agent)}`);
   if (!session.busy) return refuse('not-busy');
+  // A reply that must start a turn of its own never joins a turn anything
+  // but the user started (lib/turn-cause.js).
+  if (ownTurnMustWait(session, queued)) return refuse('own-turn');
   const text = steerableBatchText(queued);
   if (text === null) return refuse('not-steerable-text');
   const origin = steerOriginFromCauses(queued, CLAUDE_STEER_CAUSE_KINDS);
@@ -8423,6 +8435,7 @@ function codexSteerEligible(session, queued, { logRefusal = false } = {}) {
   };
   if (!CLAUDE_STEER_ENABLED) return refuse('steer-disabled');
   if (hasQueuedCompact(queued)) return refuse('compact');
+  if (ownTurnMustWait(session, queued)) return refuse('own-turn');
   const text = steerableBatchText(queued);
   if (text === null) return refuse('not-steerable-text');
   const verdict = canSteerCodex(session, {
@@ -8482,6 +8495,18 @@ function notifyUnconfirmedSteer(session, steerPending, count) {
     : '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.');
 }
 
+// A reply or tap on a tracker item starts a turn of its own in the
+// Coordinator's session: the journal lets a Coordinator act for the user
+// (a carry-on to a box only the user sends work to, approving its own asks)
+// only in a turn the user started, and a reply that joined a turn a room
+// message or a routine started would not count. Other sessions keep the
+// default: the reply goes into the running turn.
+function itemReplyStartsOwnTurn(session, cause) {
+  if (!isUsersOwn(cause ? [cause].flat() : null)) return false;
+  const convoId = journalConvoIdFor(session);
+  return session?.coordinator === true || (!!convoId && coordinatorLookup.snapshot().convoId === convoId);
+}
+
 function flushQueue(session, queued, releaseSnapshot = null) {
   const snapshot = releaseSnapshot || snapshotQueuedReleaseBatch(session, queued);
   const restore = () => {
@@ -8520,6 +8545,14 @@ function flushQueue(session, queued, releaseSnapshot = null) {
   // past it, into the turn or (once the turn ended) as a new one, until it
   // settles and either lands or comes back to the front of the queue.
   if (session._codexSteerPending) { restore(); return false; }
+  // A reply that must start a turn of its own (lib/turn-cause.js) waits for
+  // a running turn the user did not start, even when asked to go now: sent
+  // into it, the turn would no longer count as the user's.
+  if (ownTurnMustWait(session, queued)) {
+    restore();
+    journalPublishNotice(journalConvoIdFor(session), '⏳ That reply waits for the running turn to end, so that it starts a turn of its own.');
+    return false;
+  }
   session._codexUncertainSteer = false; // an explicit retry may release held input
   if (session.codex?.transport === 'app-server' && session.busy && !hasQueuedCompact(queued)) {
     const { blocks: plainBlocks, mirrorText } = planQueueFlush(queued);
@@ -10361,7 +10394,7 @@ async function handleCommand(roomId, text, sendReply) {
           break;
         }
         if (session.iv.sendText(`/${cmdWord}`) === false) {
-          await sendReply(`Could not reach the session TUI — try /restart, then /${cmdWord} again.`);
+          await sendReply(accountCommandNotTypedNotice(session, cmdWord));
           break;
         }
         // This branch used to be silent on success — the TUI shows the
@@ -10914,7 +10947,7 @@ function armOperatorCompact(session, text) {
 // causes: what started the turn this text starts (lib/turn-cause.js), or
 // null when nothing identifiable did; a queued message keeps them on its
 // queue entry for the flush.
-async function journalRouteTextToSession(session, body, { keepRestartBudget = false, causes = null, note = null, bridgeOrigin = false, untilDelivered = false } = {}) {
+async function journalRouteTextToSession(session, body, { keepRestartBudget = false, causes = null, note = null, bridgeOrigin = false, untilDelivered = false, onLateDelivery = null } = {}) {
   const trimmed = (body || '').trim();
   if (!trimmed) return;
   // The user is back in the loop, so restart_session gets a fresh budget.
@@ -10974,7 +11007,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     // text) is not delivered either: a restart note or a held note's Carry
     // on sent then must be kept.
     if (interactiveAnswer === 'blocked' || interactiveAnswer === 'refused') return false;
-    return untilDelivered ? session._pendingPromptAnswerDelivery?.outcome : undefined;
+    const delivery = session._pendingPromptAnswerDelivery;
+    // Told if the answer's Enter is held back and the user's !enter submits it.
+    if (delivery && onLateDelivery) delivery.onLateDelivery = onLateDelivery;
+    return untilDelivered ? delivery?.outcome : undefined;
   }
 
   if (session.pendingUnclassifiedPrompt && session.iv && session.iv.alive && !trimmed.startsWith('!')) {
@@ -11039,7 +11075,9 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           return;
         }
         try {
-          if (session.iv.sendKeystroke('enter') !== true) {
+          // This Enter also submits an answer left in the input box when its
+          // own Enter was held back: the answer is recorded then.
+          if (session.iv.sendKeystroke('enter', { submitsAnswer: true }) !== true) {
             ctx.sendReply(permissionDialogNotice(session));
             return;
           }
@@ -11441,11 +11479,12 @@ const journalMediaRouter = createJournalMediaRouter({
 // it never re-mirrors. Async: notifyQueuedMessage awaits the tile send, exactly
 // like the text path. `cause` (one cause or a list: an item reply's, or a
 // media message's) rides on the entry for the flush (lib/turn-cause.js).
-async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, note = null, bridgeOrigin = false, noSteer = false }) {
+async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, note = null, bridgeOrigin = false, noSteer = false, ownTurn = false }) {
   const entry = tagCauses([...blocks], cause);
-  tagSentNote(entry, note);
+  if (ownTurn) markOwnTurn(entry);
   // Saved file paths and voice transcripts can be represented by text blocks.
   Object.defineProperty(entry, 'queuedMedia', { value: true });
+  tagSentNote(entry, note);
   if (!mirrorToJournal) markJournalOrigin(entry);
   // Bridge-composed text queues silently: the card is for text a person wrote.
   if (bridgeOrigin) markBridgeOrigin(entry);
@@ -11541,12 +11580,17 @@ const itemTurnRouter = createItemTurnRouter({
     const entry = tagCauses(markJournalOrigin([{ type: 'text', text }]), cause);
     tagSentNote(entry, note);
     entry.steerSource = source;
+    if (itemReplyStartsOwnTurn(session, cause)) markOwnTurn(entry);
     const cardPreview = preview ?? (text.length > 40 ? text.slice(0, 37) + '…' : text);
     return trySteerEntry(session, entry, {
       preview: cardPreview, fullText: text, source,
       editMode: source?.item_id && source?.comment_id ? 'resend' : null,
     });
   },
+  // A reply on the Coordinator's item that reaches a turn paused at a prompt
+  // (busy clear, the turn still open) is queued like one that reaches a
+  // running turn, when the user did not start that turn.
+  queueWhenIdle: (session, cause) => itemReplyStartsOwnTurn(session, cause) && inTurnNotUsersOwn(session),
   queueText: (session, { text, preview, source, cause = null, note, bridgeOrigin = false, noSteer = false }) => journalQueueMedia(session, {
     blocks: [{ type: 'text', text }],
     mirrorToJournal: false,
@@ -11557,6 +11601,7 @@ const itemTurnRouter = createItemTurnRouter({
     note,
     bridgeOrigin,
     noSteer,
+    ownTurn: !bridgeOrigin && itemReplyStartsOwnTurn(session, cause),
   }),
   publishNotice: journalPublishNotice,
   // The journal strips any client-supplied transcript, so a voice note on an
@@ -12930,7 +12975,7 @@ function heapCensus() {
   if (codexThreadLists.size) parts.push(`codex thread lists ${codexThreadLists.size} (${threadItems} items)`);
   try {
     const q = journalPublisher.queueStats();
-    parts.push(`journal queue ${q.queued}${q.repairs ? ` + ${q.repairs} repairs` : ''}`);
+    parts.push(`journal queue ${q.queued}${q.repairs ? ` + ${q.repairs} repairs` : ''}${q.unsentBytes >= 1024 * 1024 ? `, ${toMb(q.unsentBytes)} MB unsent in the socket` : ''}`);
   } catch { /* the census must never break the check */ }
   return parts.join(', ');
 }
@@ -14983,6 +15028,12 @@ function promptLeftScreen(session) {
     && session.iv.promptOnScreen?.(session.pendingInteractivePrompt) === false;
 }
 const PROMPT_SCREEN_CHANGING_NOTICE = "Claude's screen is changing, so your answer was not typed. Try again in a few seconds.";
+// Why /login or /logout was not typed into a session's screen. While an answer
+// is going in, until its Enter, nothing else may be typed: no restart needed.
+function accountCommandNotTypedNotice(session, cmdWord) {
+  if (session.iv?.alive && session._pendingPromptAnswerDelivery) return ANSWER_GOING_IN_NOTICE;
+  return `Could not reach the session TUI — try /restart, then /${cmdWord} again.`;
+}
 const ANSWER_GOING_IN_NOTICE = 'Your last answer is still going in to Claude, so nothing was typed. Try again in a few seconds.';
 const ANSWER_NOT_TAKEN_NOTICE = "Claude did not take that answer. If Claude still needs it, the question will show up here again: try again then.";
 const MESSAGE_NOT_SUBMITTED_NOTICE = "Claude asked for a permission just as your message went in, so the message is in Claude's input box but was not submitted. Answer the permission first, then send !enter.";
@@ -15040,9 +15091,9 @@ function makeWakeHandler(convoId, text) {
     text,
     findSession: (id) => findSessionByClaudeSessionId(id),
     resumeConvo: (id) => journalResumeConvo(id),
-    routeText: (session, t) => {
+    routeText: (session, t, { onLateDelivery } = {}) => {
       const finishInput = beginInflightInput(session);
-      return journalRouteTextToSession(session, t, { bridgeOrigin: true, untilDelivered: true }).finally(finishInput);
+      return journalRouteTextToSession(session, t, { bridgeOrigin: true, untilDelivered: true, onLateDelivery }).finally(finishInput);
     },
     publishNotice: (message, session) => journalPublishNotice(
       session ? journalConvoIdFor(session) : convoId, message),
@@ -16623,7 +16674,7 @@ const apiServer = createServer(async (req, res) => {
           const notice = queueFlushNotice('sendNow', {
             queued: queued.length,
             deferred: deferred.length,
-            deferredBy: batchDeferralReason(queued),
+            deferredBy: batchDeferralReason(queued, deferred),
             summary: formatQueueSummary(queued),
           });
           if (session.sendCallback) {

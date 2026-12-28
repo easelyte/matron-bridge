@@ -73,13 +73,13 @@ for (const method of ['tool', 'registerTool']) {
 
 server.tool(
   'request_secret',
-  'Request a secret from the user via a secure web form: API keys, tokens, passwords, or whole key files (multiline: true) — anything that must not appear in chat. This tool does NOT block and returns nothing secret: it files the request in the user\'s tracker (their For you list) alongside a chat link, then returns immediately. The user has 24 hours. When they submit, you receive a turn telling you the local file path to read the value from — so carry on with other work in the meantime and never poll for it.',
+  'Request a secret from the user via a secure web form: API keys, tokens, passwords, or whole key files (multiline: true) — anything that must not appear in chat. This tool does NOT block and returns nothing secret: it files the request in the user\'s tracker (their For you list) alongside a chat link, then returns immediately (with link_file the form is for a tool to fill: the item is filed for you, not in the user\'s For you list, and the user is shown no link). The user has 24 hours. When they submit, you receive a turn telling you the local file path to read the value from — so carry on with other work in the meantime and never poll for it.',
   {
     label: z.string().describe('A short label describing what secret is needed, e.g. "AWS access key" or "database password"'),
     context: z.string().trim().min(1).max(SECRET_CONTEXT_MAX_LENGTH).describe('Required non-secret explanation: identify and link the related task, explain why this credential is needed, and give the exact permissions and resource scope (or say when scope is not applicable). Displayed with the request and on the secure form. Use plain text; URLs are shown literally. The bridge adds the originating conversation automatically and labels your explanation as unverified. Never include a secret value.'),
     store_as: z.string().optional().describe('Only for a secret an MCP extra needs (the session notice names it, e.g. "circleci-token"): keep the value in the bridge for that extra instead of returning it to you. The session needs a restart after it is saved.'),
     multiline: z.boolean().optional().describe('Render a multi-line box instead of a masked one-line field. Use for PEM keys, certificates and JSON service-account files, whose newlines a one-line field would destroy.'),
-    link_file: z.boolean().optional().describe('Only when a tool, not the user, will fill the form (such as a script that delivers a credential into it): also write the form\'s link to a private file and return its path. Pass the path to that tool; never print the file or paste the link anywhere. The file is removed when the request ends.'),
+    link_file: z.boolean().optional().describe('Only when a tool, not the user, will fill the form (such as a script that delivers a credential into it): also write the form\'s link to a private file and return its path. Pass the path to that tool; never print the file or paste the link anywhere. The file is removed when the request ends. The user still sees that the form was opened (a tracker item and a chat line), but neither carries the link and the item does not wait on them, so never use this for a value the user must type.'),
   },
   async ({ label, context, multiline, store_as, link_file }) => {
     try {
@@ -103,8 +103,10 @@ server.tool(
       // tracker item could not be filed (no journal on this box).
       const { secretId, itemNum, itemError, linkFile } = await postRes.json();
       const ref = Number.isInteger(itemNum) ? `#${itemNum}` : secretId;
-      const filed = itemError ? ` The tracker item could not be filed (${itemError}) — the chat link still works.` : '';
-      const fileNote = linkFile ? ` The form's link is in ${linkFile}: pass that path to the tool that fills the form. Never print the file or paste the link anywhere.` : '';
+      // A link_file request puts no link in chat: its form is reached only
+      // through the link file.
+      const filed = itemError ? ` The tracker item could not be filed (${itemError}) — ${linkFile ? 'the form still works through the link file' : 'the chat link still works'}.` : '';
+      const fileNote = linkFile ? ` The form's link is in ${linkFile}: pass that path to the tool that fills the form. Never print the file or paste the link anywhere. The user was shown no link and the item does not wait on them, so do not expect them to fill this form by hand.` : '';
       return {
         content: [{
           type: 'text',
@@ -817,7 +819,7 @@ server.tool(
     name: z.string().max(64).describe('The routine\'s slug, as routine_list shows it'),
     title: z.string().max(200).optional().describe('One line'),
     schedule: z.string().max(64).optional().describe('Five cron fields: minute hour day-of-month month day-of-week, e.g. "5 7 * * *" (daily 07:05) or "0 */2 * * *" (every 2 h)'),
-    tz: z.string().max(64).optional().describe('IANA zone for the schedule, e.g. Asia/Tokyo. Routines default to home time. Omit tz to keep the current zone.'),
+    tz: z.string().max(64).optional().describe('IANA zone for the schedule, e.g. Europe/London. Omit tz to keep the current zone.'),
     prompt: z.string().max(2000).optional().describe('The turn text the journal fires; keep it one line pointing at the playbook section'),
     enabled: z.boolean().optional().describe('false pauses, true resumes'),
     trigger: z.object({ kind: z.enum(['context_over', 'stalled', 'disk_under', 'allowance_expiring']), pct: z.number().int().min(1).max(99).optional(), reset_minutes: z.number().int().min(0).optional(), from_hours: z.number().int().min(0).max(168).optional(), to_hours: z.number().int().min(0).max(168).optional(), tiers: z.array(z.object({ unused_pct: z.number().int().min(1).max(99), hours_left: z.number().int().min(1).max(168) })).min(1).max(4).optional(), compact_pct: z.number().int().min(2).max(99).optional(), allowance_pct: z.number().int().min(1).max(99).optional() }).optional().describe('For a triggered routine: the rule it fires on — context_over/disk_under take pct (context_over may add compact_pct, above pct, to fire again when a session crosses that higher line, and allowance_pct to fire when the login behind its box passes that share of its weekly allowance while the session is over pct), stalled takes reset_minutes (fire only when the reset is at least that far away, or unknown), allowance_expiring takes either pct (weekly meter under it) and optionally from_hours/to_hours (reset that far away, default 6–12), or tiers: 1–4 of {unused_pct, hours_left}, firing when any is met (e.g. [{unused_pct: 50, hours_left: 12}, {unused_pct: 25, hours_left: 2}])'),
@@ -843,7 +845,7 @@ server.tool(
     title: z.string().max(200).describe('One line, shown in the apps'),
     schedule: z.string().max(64).optional().describe('Five cron fields: minute hour day-of-month month day-of-week, e.g. "30 8,16 * * *" (08:30 and 16:30). Give this or trigger.'),
     trigger: z.object({ kind: z.enum(['context_over', 'stalled', 'disk_under', 'allowance_expiring']), pct: z.number().int().min(1).max(99).optional(), reset_minutes: z.number().int().min(0).optional(), from_hours: z.number().int().min(0).max(168).optional(), to_hours: z.number().int().min(0).max(168).optional(), tiers: z.array(z.object({ unused_pct: z.number().int().min(1).max(99), hours_left: z.number().int().min(1).max(168) })).min(1).max(4).optional(), compact_pct: z.number().int().min(2).max(99).optional(), allowance_pct: z.number().int().min(1).max(99).optional() }).optional().describe('Instead of a schedule: the rule it fires on — context_over/disk_under take pct (context_over may add compact_pct above pct and allowance_pct, each firing once more per session), stalled takes reset_minutes, allowance_expiring takes pct and optionally from_hours/to_hours (default 6–12), or tiers: 1–4 of {unused_pct, hours_left}, firing when any is met'),
-    tz: z.string().max(64).optional().describe('IANA zone for the schedule, e.g. Asia/Tokyo. Omit tz for the user’s home zone.'),
+    tz: z.string().max(64).optional().describe('IANA zone for the schedule. Omit tz for the user’s home zone.'),
     prompt: z.string().max(2000).describe('The turn text the journal fires, e.g. "Routine exception-triage: follow the exception-triage-routine memory."'),
     enabled: z.boolean().optional().describe('Default true; false creates it paused'),
     envelope: ROUTINE_ENVELOPE.describe(`${ROUTINE_ENVELOPE_WHAT} Set it here to the least the routine needs; without one, every such ask waits for the user.`),
@@ -2012,7 +2014,7 @@ server.tool(
     // Plain strings, not an enum: the bridge's own validation words the
     // rejection (lib/reminder-tools.js), which zod's would not.
     repeat: z.string().optional().describe('"daily" to fire at `at` every day until cancelled. Needs `at`; not with `in` or hold_awake.'),
-    tz: z.string().optional().describe("IANA zone for `at`, e.g. Asia/Tokyo. Omit for the user’s latest zone, then home, then the box. Daily repeats use home first. The result names the zone used."),
+    tz: z.string().optional().describe('IANA time zone for `at`. One-offs use the latest device zone, then home, then the box. Daily repeats use home first. Check the zone in the result.'),
     hold_awake: z.boolean().optional().describe('Keep this box awake and this session un-reaped until it fires (at most 7 d ahead). Default false: the box may sleep and is woken for it. Not with repeat.'),
     restart_note: z.boolean().optional().describe('true: hold `text` as a note delivered as the first turn after the next bridge restart. Not with in, at, repeat, tz or hold_awake.'),
   },

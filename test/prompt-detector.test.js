@@ -4,7 +4,7 @@ import { formatTuiCueMessage } from '../lib/tui-cue-message.js';
 import { promptButtons, promptResponseForButton } from '../lib/prompt-buttons.js';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { classifyScreen, stripAnsi, stripInputBox, isIdleReadyScreen, PromptDetector, looksLikeUnclassifiedMenu, extractPreamble, preambleMatchesText, stripQueuedWidget, loginSuccessNearAutoEnterCue, extractUrls, unwrapScreenUrls, newUrlsAgainst, dropCutUrls, isCutOf } from '../lib/prompt-detector.js';
+import { classifyScreen, stripAnsi, stripInputBox, isIdleReadyScreen, PromptDetector, looksLikeUnclassifiedMenu, extractPreamble, preambleMatchesText, stripQueuedWidget, loginSuccessNearAutoEnterCue, extractUrls, unwrapScreenUrls, newUrlsAgainst, dropCutUrls, isCutOf, screenUrlList, extractLinks, preferLinkTargets } from '../lib/prompt-detector.js';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -14,6 +14,22 @@ describe('stripAnsi', () => {
   });
   it('removes cursor movements and modes', () => {
     expect(stripAnsi('\x1b[2J\x1b[H\x1b[?25lhello\x1b[?25h')).toBe('hello');
+  });
+  it('starts a new line where a full repaint places the cursor on another row', () => {
+    const repaint = '\x1b[2J\x1b[H  29\x1b[2H  30\x1b[4H' + '─'.repeat(8)
+      + '\r\x1b[B  Ask · Size\x1b[7H  Which size?\r\x1b[B  ❯ 1. Small\x1b[9;8HA small one\r\x1b[B    2. Type something\x1b[12H  esc to cancel';
+    expect(stripAnsi(repaint)).toBe([
+      '  29', '  30', '', '─'.repeat(8), '  Ask · Size', '', '  Which size?', '  ❯ 1. Small', '       A small one',
+      '    2. Type something', '', '  esc to cancel',
+    ].join('\n'));
+  });
+  it('keeps text on its row when the cursor is placed on the same row', () => {
+    expect(stripAnsi('\x1b[3;1Hone\x1b[3;8Htwo')).toBe('one    two');
+    expect(stripAnsi('\x1b[3;1Hone\n\x1b[4;3Htwo')).toBe('one\n  two');
+    expect(stripAnsi('\x1b[3;1Hone\x1b[2B\x1b[1A\x1b[4;3Htwo')).toBe('one\n\n  two');
+  });
+  it('starts a new line when the cursor is placed on a row above', () => {
+    expect(stripAnsi('\x1b[9;1Hstatus\x1b[2;1Hmenu')).toBe('status\nmenu');
   });
   it('removes CSI sequences with intermediates or non-letter finals', () => {
     expect(stripAnsi('\x1b[4 q1. Yes')).toBe('1. Yes');
@@ -1120,9 +1136,9 @@ describe('PromptDetector', () => {
       const sent = [];
       return {
         sent,
-        onUpdate({ screen, hasInputCue }) {
+        onUpdate({ screen, links, hasInputCue }) {
           const unwrapped = unwrapScreenUrls(screen);
-          const all = dropCutUrls(extractUrls(unwrapped));
+          const all = screenUrlList(screen, links);
           const fresh = newUrlsAgainst(surfaced, all);
           if (fresh.length === 0 && !hasInputCue) return;
           for (const u of fresh) {
@@ -1190,6 +1206,140 @@ describe('PromptDetector', () => {
       await settle(det, screenFor(full));
       await settle(det, screenFor(full.slice(0, 100)));
       expect(urlsSent(relay)).toEqual([full]);
+    });
+
+    // Claude draws the sign-in URL as a terminal hyperlink: every row of it
+    // is wrapped in an OSC 8 sequence whose target is the whole address.
+    // These rebuild the bytes of its sign-in screen (colours, cursor moves).
+    const osc8 = (target, text) => `\x1b]8;id=ab12cd;${target}\x07\x1b[38;5;246m${text}\x1b[39m\x1b]8;;\x07`;
+    const signInScreen = (url, { width = 120, below = '' } = {}) => {
+      const rows = url.match(new RegExp(`.{1,${width}}`, 'g'));
+      return `Browser didn't open?\x1b[23GUse the URL\x1b[35Gbelow\x1b[41Gto\x1b[44Gsign\x1b[49Gin\x1b[52G\x1b[38;5;248m(c to copy)\x1b[39m\r\r\n\r\r\n`
+        + rows.map(row => `${osc8(url, row)}\r\r\n`).join('')
+        + below
+        + `\r\r\n\x1b[2GPaste\x1b[8Gcode\x1b[13Ghere\x1b[18Gif\x1b[21Gprompted\r\r\n\x1b[2G\x1b[38;5;248m>\x1b[4G\x1b[39m\x1b[7m \x1b[27m\r\r\n`;
+    };
+    const shortLink = 'https://claude.ai/oauth/authorize?z-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE';
+    const longLink = 'https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code'
+      + '&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference'
+      + '+user%3Asessions%3Aclaude_code+user%3Amcp_servers+user%3Afile_upload+user%3Aplugins&code_challenge=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE'
+      + '&code_challenge_method=S256&state=ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210_-ZyXwV';
+
+    it('does not send a word from the row below the link as part of it', async () => {
+      const det = new PromptDetector({ idleMs: 40 });
+      const relay = makeRelay();
+      det.on('screen-update', u => relay.onUpdate(u));
+      // A repaint elsewhere on the screen lands on the row under the link.
+      // The row is one word of letters, so it reads as more of the URL.
+      const raw = signInScreen(shortLink, { below: 'Hold\r\r\n' });
+      expect(extractUrls(unwrapScreenUrls(stripAnsi(raw)))).toEqual([`${shortLink}Hold`]);
+      await settle(det, raw);
+      expect(urlsSent(relay)).toEqual([shortLink]);
+    });
+
+    it('sends a long link whole when it is wrapped over four rows with colour codes', async () => {
+      const det = new PromptDetector({ idleMs: 40 });
+      const relay = makeRelay();
+      det.on('screen-update', u => relay.onUpdate(u));
+      await settle(det, signInScreen(longLink));
+      expect(urlsSent(relay)).toEqual([longLink]);
+    });
+
+    it('sends a wrapped long link whole when a row of it is missing from the text', async () => {
+      const det = new PromptDetector({ idleMs: 40 });
+      const relay = makeRelay();
+      det.on('screen-update', u => relay.onUpdate(u));
+      // Prose between the rows stops the rejoin at the first row.
+      const rows = longLink.match(/.{1,120}/g);
+      const raw = `Browser didn't open? Use the URL below to sign in\r\n${osc8(longLink, rows[0])}\r\n ✻ Working\r\n${osc8(longLink, rows[1])}\r\nPaste code here if prompted >\r\n`;
+      await settle(det, raw);
+      expect(urlsSent(relay)).toEqual([longLink]);
+    });
+
+    it('sends a long wrapped link whole when the terminal marks no links', async () => {
+      const det = new PromptDetector({ idleMs: 40 });
+      const relay = makeRelay();
+      det.on('screen-update', u => relay.onUpdate(u));
+      const rows = longLink.match(/.{1,120}/g).map(r => `\x1b[38;5;246m${r}\x1b[39m`).join('\r\r\n');
+      await settle(det, `Browser didn't open? Use the URL below to sign in (c to copy)\r\r\n\r\r\n${rows}\r\r\n\r\r\n\x1b[2GPaste\x1b[8Gcode\x1b[13Ghere\x1b[18Gif\x1b[21Gprompted\r\r\n`);
+      expect(urlsSent(relay)).toEqual([longLink]);
+    });
+
+    it('reads links ended by BEL or by ST with their first row, and only web addresses', () => {
+      const raw = '\x1b]8;;https://example.test/a\x07\x1b[2mhttps://exam\x1b[0m\x1b]8;;\x07\r\n\x1b]8;;https://example.test/a\x07ple.test/a\x1b]8;;\x07 '
+        + '\x1b]8;id=x;https://example.test/b\x1b\\docs\x1b]8;;\x1b\\ \x1b]8;;file:///tmp/c\x07c\x1b]8;;\x07';
+      expect(extractLinks(raw)).toEqual([
+        { url: 'https://example.test/a', head: 'https://exam', glued: [] },
+        { url: 'https://example.test/b', head: 'docs', glued: [] },
+      ]);
+    });
+
+    it('keeps a longer address that starts with a link as its own link', () => {
+      const links = [{ url: 'https://example.test/docs', head: 'https://example.test/docs' }];
+      // On one row: a real, longer address.
+      const oneRow = 'See https://example.test/docs and https://example.test/docsite/page';
+      expect(preferLinkTargets(['https://example.test/docs', 'https://example.test/docsite/page'], links, oneRow))
+        .toEqual(['https://example.test/docs', 'https://example.test/docsite/page']);
+      // Joined from the row below the link: the link.
+      expect(preferLinkTargets(['https://example.test/docsHold'], links, 'https://example.test/docs\nHold')).toEqual(['https://example.test/docs']);
+      // Joined from the row below, but the link does not end the row above.
+      expect(preferLinkTargets(['https://example.test/docsite/page'], links, 'https://example.test/docsite/\npage')).toEqual(['https://example.test/docsite/page']);
+      // The link ends some other row: says nothing about this URL's rows.
+      expect(preferLinkTargets(['https://example.test/docsite/page'], links, 'Read https://example.test/docs\nhttps://example.test/docsite/\npage'))
+        .toEqual(['https://example.test/docsite/page']);
+    });
+
+    it('keeps a longer address shown whole on one row, even when it also wraps at a link\'s end', () => {
+      const links = [{ url: 'https://example.test/docs', head: 'https://example.test/docs' }];
+      const screen = 'https://example.test/docs\nite\nSee https://example.test/docsite for more';
+      expect(preferLinkTargets(['https://example.test/docsite'], links, screen)).toEqual(['https://example.test/docsite']);
+    });
+
+    it('drops a word drawn straight after the link on its own row', async () => {
+      const det = new PromptDetector({ idleMs: 40 });
+      const relay = makeRelay();
+      det.on('screen-update', u => relay.onUpdate(u));
+      // A repaint moves the cursor up and back (moves the stripped text does
+      // not keep) and draws a word: it lands against the end of the link.
+      const raw = signInScreen(shortLink).replace(`${osc8(shortLink, shortLink)}\r\r\n`, `${osc8(shortLink, shortLink)}\x1b[3A\x1b[40DHold\r\r\n`);
+      expect(extractUrls(stripAnsi(raw))).toEqual([`${shortLink}Hold`]);
+      await settle(det, raw);
+      expect(urlsSent(relay)).toEqual([shortLink]);
+    });
+
+    it('drops a word placed by column number against the end of the link', () => {
+      const col = shortLink.length + 1;
+      const raw = `${osc8(shortLink, shortLink)}\x1b[${col}GHold\r\n`;
+      expect(extractLinks(raw)[0].glued).toEqual(['Hold']);
+      expect(screenUrlList(stripAnsi(raw), extractLinks(raw))).toEqual([shortLink]);
+    });
+
+    it('leaves text after a gap or on a plain longer address alone', () => {
+      const raw = `${osc8('https://example.test/docs', 'https://example.test/docs')}\x1b[40Gsite\r\nSee https://example.test/docsite\r\n`;
+      const links = extractLinks(raw);
+      expect(links[0].glued).toEqual([]);
+      expect(screenUrlList(stripAnsi(raw), links)).toEqual(['https://example.test/docs', 'https://example.test/docsite']);
+    });
+
+    it('drops the word below a wrapped link whose last row is a few characters', async () => {
+      const det = new PromptDetector({ idleMs: 40 });
+      const relay = makeRelay();
+      det.on('screen-update', u => relay.onUpdate(u));
+      const width = longLink.length - 5;
+      await settle(det, signInScreen(longLink, { width, below: 'Hold\r\r\n' }));
+      expect(urlsSent(relay)).toEqual([longLink]);
+    });
+
+    it('completes a URL only when it holds the whole first row of the one link that continues it', () => {
+      const head = 'https://example.test/cb?client=1&st';
+      const a = { url: 'https://example.test/cb?client=1&state=aaa', head };
+      const b = { url: 'https://example.test/cb?client=1&state=bbb', head };
+      expect(preferLinkTargets([head], [a], head)).toEqual([a.url]);
+      expect(preferLinkTargets([head], [a, b], head)).toEqual([head]);
+      // A complete shorter address that only happens to start the link.
+      expect(preferLinkTargets(['https://example.test/cb'], [a], 'https://example.test/cb')).toEqual(['https://example.test/cb']);
+      // A link drawn under other words says nothing about the text.
+      expect(preferLinkTargets(['https://example.test/cb'], [{ url: a.url, head: 'sign in' }], 'https://example.test/cb')).toEqual(['https://example.test/cb']);
     });
 
     it('treats a short URL that prefixes a sent one as a different link', () => {

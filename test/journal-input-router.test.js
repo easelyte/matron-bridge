@@ -139,7 +139,7 @@ describe('createJournalInputConsumer', () => {
       const deps = makeDeps({ routeItemToSession: vi.fn() });
       const consumer = createJournalInputConsumer(deps);
       const payload = agentPayload();
-      consumer(baseFrame({ type: 'item', sender: 'agent:box-2', payload }));
+      consumer(baseFrame({ type: 'item', sender: 'agent:box-b', sent_tz: 'Asia/Tokyo', payload }));
       expect(deps.routeItemToSession).toHaveBeenCalledTimes(1);
       expect(deps.routeItemToSession.mock.calls[0][2]).toEqual({ username: 'Worker B' });
     });
@@ -274,18 +274,28 @@ describe('createJournalInputConsumer', () => {
     expect(deps.findSessionByConvoId).not.toHaveBeenCalled();
   });
 
+  it('keeps an integration marker out of the conversation’s zone history', () => {
+    const session = { lastUserZone: 'Europe/Berlin' };
+    const deps = makeDeps({ findSessionByConvoId: () => session, routeItemToSession: vi.fn() });
+    const payload = { item_id: 'sample', num: 1, action: 'created', kind: 'task', title: 'Build', source: { type: 'integration' } };
+    createJournalInputConsumer(deps)(baseFrame({ type: 'item', sent_tz: 'Asia/Tokyo', payload }));
+    expect(deps.routeItemToSession.mock.calls[0][2]).toEqual({ username: 'alice' });
+    expect(session.lastUserZone).toBe('Europe/Berlin');
+  });
+
   it('takes only the owner frame zone, including taps, and ignores payload zones and peers', () => {
     const session = {};
     const deps = makeDeps({ findSessionByConvoId: () => session, ownerName: () => 'alice' });
     const consume = createJournalInputConsumer(deps);
-    consume(baseFrame({ sent_tz: 'Europe/Paris', ts: 500, payload: { body: 'hi', sent_tz: 'UTC' } }));
-    expect(deps.routeTextToSession.mock.calls[0][2]).toMatchObject({ sentTz: 'Europe/Paris', ts: 500 });
-    expect(session.lastUserZone).toBe('Europe/Paris');
+    consume(baseFrame({ sent_tz: 'Europe/Berlin', ts: 500, payload: { body: 'hi', sent_tz: 'UTC' } }));
+    expect(deps.routeTextToSession.mock.calls[0][2]).toMatchObject({ sentTz: 'Europe/Berlin', ts: 500 });
+    expect(session.lastUserZone).toBe('Europe/Berlin');
     consume(baseFrame({ seq: 2, sent_tz: '+05:00', payload: { body: 'hi', sent_tz: 'UTC' } }));
     expect(deps.routeTextToSession.mock.calls[1][2].sentTz).toBeNull();
     expect(session.lastUserZone).toBeNull();
     consume(baseFrame({ seq: 3, sender: 'user:bob', sent_tz: 'UTC' }));
     expect(session.lastUserZone).toBeNull();
+    expect(deps.routeTextToSession).toHaveBeenCalledTimes(2);
     consume(baseFrame({ seq: 4, type: 'prompt_reply', sent_tz: 'Asia/Tokyo', payload: { choice: 'yes' } }));
     expect(session.lastUserZone).toBe('Asia/Tokyo');
     expect(deps.routePromptReply.mock.calls[0][2]).toMatchObject({ sentTz: 'Asia/Tokyo', ts: 1000 });
@@ -442,10 +452,10 @@ describe('createJournalInputConsumer', () => {
   it('a non-control convo never has its text treated as a command, even if it looks like one', () => {
     const deps = makeDeps();
     const consumer = createJournalInputConsumer(deps);
-    consumer(baseFrame({ convo_id: 'convo-1', payload: { body: 'new /tmp/foo' } }));
+    consumer(baseFrame({ payload: { body: 'new project' } }));
     expect(deps.handleControlCommand).not.toHaveBeenCalled();
     expect(deps.routeTextToSession).toHaveBeenCalledWith(
-      { claudeSessionId: 'convo-1', lastUserZone: null }, 'new /tmp/foo', { username: 'alice', ts: 1000, sentTz: null, seq: 1, convoId: 'convo-1' },
+      { claudeSessionId: 'convo-1', lastUserZone: null }, 'new project', { username: 'alice', ts: 1000, sentTz: null, seq: 1, convoId: 'convo-1' },
     );
   });
 
@@ -2049,8 +2059,9 @@ describe('agent-chat room carve-out', () => {
   it('routes a USER frame in an active room to routeRoomFrame, not routeTextToSession', () => {
     const deps = makeRoomDeps();
     const consumer = createJournalInputConsumer(deps);
-    consumer(roomFrame({ sender: 'user:alice' }));
+    consumer(roomFrame({ sender: 'user:alice', sent_tz: 'Europe/Berlin' }));
     expect(deps.routeRoomFrame).toHaveBeenCalledTimes(1);
+    expect(deps.routeRoomFrame.mock.calls[0][1]).not.toHaveProperty('sent_tz');
     expect(deps.routeTextToSession).not.toHaveBeenCalled();
   });
 

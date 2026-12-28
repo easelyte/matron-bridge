@@ -133,7 +133,7 @@ describe('Codex native controls', () => {
     await h.run('/compact custom instructions'); expect(h.opts.send).toHaveBeenCalledTimes(1);
   });
   it('drops the private time from a native thread preview before truncation', async () => {
-    const note = sentNote({ ts: 1000, sentTz: 'Europe/Paris' });
+    const note = sentNote({ ts: 1000, sentTz: 'Europe/Berlin' });
     const text = 'a'.repeat(180);
     const query = fn => fn(async () => ({ data: [{ preview: text + '\n\n' + note }] }));
     expect((await listCodexThreads(null, { query }))[0].summary).toBe(text);

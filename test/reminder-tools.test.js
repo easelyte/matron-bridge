@@ -209,16 +209,16 @@ describe('daily repeating reminders (repeat + tz)', () => {
   const create = (h, extra) => h.create({ roomId: '!r:s', text: 'run the mission and project status sweep', ...extra });
 
   it('resolves one-offs on the device, daily check-ins at home, and reports both clocks', async () => {
-    const { h, store } = daily({ device: 'America/New_York', home: 'Europe/Paris' });
+    const { h, store } = daily({ device: 'America/New_York', home: 'Europe/Berlin' });
     const once = await create(h, { at: '08:00' });
     expect(once.body.reminder).toMatchObject({ tz: 'America/New_York', in_ms: 7 * HOUR, fire_at: '2026-09-30T12:00:00.000Z' });
     expect(formatReminderLine(once.body.reminder)).toContain('8:00 AM New York, scheduled in America/New_York');
     const dated = await create(h, { at: '2026-12-24 09:00' });
     expect(dated.body.reminder.fire_at).toBe('2026-12-24T14:00:00.000Z');
     const standing = await create(h, { at: '08:00', repeat: 'daily' });
-    expect(standing.body.reminder).toMatchObject({ tz: 'Europe/Paris', in_ms: HOUR });
+    expect(standing.body.reminder).toMatchObject({ tz: 'Europe/Berlin', in_ms: HOUR });
     expect(formatReminderLine(standing.body.reminder)).toContain('2:00 AM New York');
-    expect(store.listForConvo('c1')[0].repeat.tz).toBe('Europe/Paris');
+    expect(store.listForConvo('c1')).toContainEqual(expect.objectContaining({ id: standing.body.reminder.id, repeat: expect.objectContaining({ tz: 'Europe/Berlin' }) }));
     const explicit = await create(h, { at: '08:00', repeat: 'daily', tz: 'UTC' });
     expect(explicit.body.reminder).toMatchObject({ tz: 'UTC', in_ms: 3 * HOUR });
     const list = await h.list({ roomId: '!r:s' });
@@ -235,12 +235,12 @@ describe('daily repeating reminders (repeat + tz)', () => {
   });
 
   it('keeps elapsed delays independent of zones and withholds local labels in foreign turns', async () => {
-    const { h } = daily({ device: 'Asia/Tokyo', home: 'Europe/Paris' });
+    const { h } = daily({ device: 'Asia/Tokyo', home: 'Europe/Berlin' });
     const relative = await create(h, { in: '2h' });
     expect(relative.body.reminder.in_ms).toBe(2 * HOUR);
     expect(formatReminderLine(relative.body.reminder)).toContain('4:00 PM Tokyo');
     expect(relative.body.reminder).not.toHaveProperty('tz');
-    const foreign = daily({ device: 'Asia/Tokyo', home: 'Europe/Paris', foreignTurn: { person: 'bob' } });
+    const foreign = daily({ device: 'Asia/Tokyo', home: 'Europe/Berlin', foreignTurn: { person: 'bob' } });
     const other = await create(foreign.h, { in: '2h' });
     expect(other.body.reminder).not.toHaveProperty('fire_local');
   });

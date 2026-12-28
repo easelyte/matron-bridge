@@ -39,7 +39,7 @@ describe('wake route', () => {
     expect(await handle()).toEqual({ status: 200, body: { ok: true, resumed: false } });
     expect(deps.findSession).toHaveBeenCalledWith(CONVO);
     expect(deps.resumeConvo).not.toHaveBeenCalled();
-    expect(deps.routeText).toHaveBeenCalledWith(session, TEXT);
+    expect(deps.routeText).toHaveBeenCalledWith(session, TEXT, expect.anything());
     expect(deps.publishNotice).toHaveBeenCalledWith(`⏰ Wake: "${TEXT}"`, session);
   });
 
@@ -48,7 +48,7 @@ describe('wake route', () => {
     const { handle, deps } = setup({ session: { alive: false }, resumed });
     expect(await handle()).toEqual({ status: 200, body: { ok: true, resumed: true } });
     expect(deps.resumeConvo).toHaveBeenCalledWith(CONVO);
-    expect(deps.routeText).toHaveBeenCalledWith(resumed, TEXT);
+    expect(deps.routeText).toHaveBeenCalledWith(resumed, TEXT, expect.anything());
   });
 
   it('answers 503 and delivers nothing when the session cannot be resumed', async () => {
@@ -123,6 +123,41 @@ describe('wake route', () => {
     const res = await handle();
     expect(res.status).toBe(503);
     expect(deps.publishNotice).toHaveBeenLastCalledWith(expect.stringContaining('did not accept'), session);
+  });
+
+  it('coalesces the retry of a refused text that went in after all, and only then', async () => {
+    for (const wentIn of [false, true]) {
+      const session = { alive: true, busy: true };
+      const late = [];
+      const routeText = vi.fn(async (_session, _text, { onLateDelivery }) => { late.push(onLateDelivery); return false; });
+      const { handle, advance } = setup({ session, routeText });
+      expect((await handle()).status).toBe(503);
+      advance(5_000);
+      if (wentIn) late[0]();
+      const retry = await handle();
+      expect(retry.body.coalesced === true).toBe(wentIn);
+      expect(routeText).toHaveBeenCalledTimes(wentIn ? 1 : 2);
+      // Counted from when it went in, like any accepted delivery.
+      advance(WAKE_COALESCE_MS);
+      await handle();
+      expect(routeText).toHaveBeenCalledTimes(wentIn ? 2 : 3);
+    }
+  });
+
+  it('does not coalesce it into a session that has taken the place of the one it went into', async () => {
+    const first = { alive: true, busy: true };
+    const second = { alive: true, busy: true };
+    let late;
+    const routeText = vi.fn(async (_session, _text, { onLateDelivery }) => { late = onLateDelivery; return false; });
+    const { handle, deps } = setup({ session: first, routeText });
+    expect((await handle()).status).toBe(503);
+    late();
+    deps.findSession.mockReturnValue(second);
+    routeText.mockImplementation(async () => {});
+    expect((await handle()).body).toEqual({ ok: true, resumed: false });
+    expect(routeText).toHaveBeenLastCalledWith(second, TEXT, expect.anything());
+    // Accepted by the second one: its own pending work now makes a retry a repeat.
+    expect((await handle()).body).toEqual({ ok: true, coalesced: true });
   });
 
   it('refuses arbitrary text or destination input', async () => {
@@ -212,7 +247,7 @@ describe('numeric wake references', () => {
     }
     expect(deps.routeText).not.toHaveBeenCalled();
     expect((await handle(['12,34,12'])).status).toBe(200);
-    expect(deps.routeText).toHaveBeenCalledWith(expect.anything(), 'Read tasks 12, 34 through the approved tool.');
+    expect(deps.routeText).toHaveBeenCalledWith(expect.anything(), 'Read tasks 12, 34 through the approved tool.', expect.anything());
     expect((await setup().handle(['12'])).status).toBe(400);
   });
 

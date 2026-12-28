@@ -996,6 +996,128 @@ describe('text and Enter while a permission dialog has just been drawn', () => {
     expect(t.withheld).toHaveBeenCalledOnce();
   });
 
+  describe('an answer left in the input box', () => {
+    const left = () => {
+      const t = makeTerminal();
+      t.blocked = false;
+      t.iv.inputGuard = () => t.blocked;
+      t.ended = vi.fn();
+      expect(t.iv.sendText('use both', t.ended)).toBe(true);
+      t.blocked = true;
+      vi.advanceTimersByTime(600);
+      t.blocked = false;
+      expect(t.ended.mock.calls).toEqual([['withheld']]);
+      return t;
+    };
+
+    it('counts as done once the Enter sent for it goes in, and only once', () => {
+      const t = left();
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld'], ['done']]);
+      expect(t.writes.slice(1)).toEqual(['\r', '\r']);
+    });
+
+    it('does not while that Enter is held back too, by the dialog that is drawn only now', () => {
+      const t = left();
+      t.blocked = true;
+      t.draw(DIALOG, 5000);
+      t.blocked = true;
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(false);
+      t.blocked = false;
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld'], ['done']]);
+    });
+
+    it('does not when a question was read before its own Enter was held back', () => {
+      const t = makeTerminal();
+      t.ended = vi.fn();
+      expect(t.iv.sendText('use both', t.ended)).toBe(true);
+      t.draw(rawOf('arrow menu'), 100);
+      t.iv.inputGuard = () => true;
+      vi.advanceTimersByTime(600);
+      t.iv.inputGuard = () => false;
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld']]);
+    });
+
+    // Read while input was held back, such a question passes for a dialog.
+    const YES_NO = 'Do you want to ship it?\r\n\x1b[36m❯ 1. Yes\x1b[39m\r\n  2. No\r\n';
+    it.each([
+      ['still open', () => {}],
+      ['being drawn again', (t) => t.draw(YES_NO, 5)],
+      ['followed by another that is not read yet', (t) => t.draw(`\x1b[2J\x1b[H${rawOf('arrow menu')}`, 5)],
+    ])('does not while a question that offers Yes and No is %s', (_, then) => {
+      const t = left();
+      t.blocked = true;
+      t.draw(YES_NO, 5000);
+      t.blocked = false;
+      then(t);
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      vi.advanceTimersByTime(5000);
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld']]);
+    });
+
+    it('does not after a question of its own that offers Yes and No, even one read while input was held back', () => {
+      const t = left();
+      t.blocked = true;
+      t.draw('Ship it?\r\n\x1b[36m❯ 1. Yes\x1b[39m\r\n  2. No\r\n', 5000);
+      t.blocked = false;
+      t.draw('\x1b[2J\x1b[H● Shipped\r\n❯ use both', 5000);
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld']]);
+    });
+
+    it('does while Claude works on after the dialog closed, its spinner drawn several times a second', () => {
+      const t = left();
+      t.blocked = true;
+      t.draw(DIALOG, 5000);
+      t.blocked = false;
+      t.draw('\x1b[2J\x1b[H● Ran the command\r\n✻ Working…\r\n❯ use both', 120);
+      for (let i = 0; i < 20; i++) t.draw(`\x1b[2;1H${'✻✶✢·'[i % 4]} Working… (${i}s)`, 120);
+      expect(t.iv.detector.settled).toBe(false);
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld'], ['done']]);
+    });
+
+    it('does not once the chat is to show a question that passed for a dialog', () => {
+      const t = left();
+      t.blocked = true;
+      t.draw(YES_NO, 5000);
+      t.blocked = false;
+      t.draw('\x1b[1A\x1b[2K✻ Working', 5000);
+      t.iv.dropWithheldAnswer();
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld']]);
+      expect(source).toMatch(/const surfaceIvPrompt = \(prompt\) => \{[^}]*?iv\.dropWithheldAnswer\(\);/);
+    });
+
+    it('does once the dialog read while input was held back has closed', () => {
+      const t = left();
+      t.blocked = true;
+      t.draw(DIALOG, 5000);
+      t.blocked = false;
+      t.draw('\x1b[2J\x1b[H● Ran the command\r\n❯ use both', 5000);
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld'], ['done']]);
+    });
+
+    it.each([
+      ['Esc', (iv) => iv.sendKeystroke('esc')],
+      ['an Enter meant for something else', (iv) => iv.sendKeystroke('enter')],
+      ['other text', (iv) => { iv.sendText('/compact'); vi.advanceTimersByTime(600); }],
+      ['a new question', (_iv, t) => t.draw(rawOf('arrow menu'))],
+      // Its options read like a permission dialog's, but nothing holds input back.
+      ['a new question that offers Yes and No', (_iv, t) => t.draw('Ship it?\r\n\x1b[36m❯ 1. Yes\x1b[39m\r\n  2. No\r\n', 5000)],
+    ])('does not after %s', (_, first) => {
+      const t = left();
+      first(t.iv, t);
+      expect(t.iv.sendKeystroke('enter', { submitsAnswer: true })).toBe(true);
+      expect(t.ended.mock.calls).toEqual([['withheld']]);
+    });
+  });
+
   it('does not say the permission was answered before there is a card for it', () => {
     const h = setup(null);
     h.session.iv.permissionDialogs = true;
@@ -1038,6 +1160,15 @@ describe('text and Enter while a permission dialog has just been drawn', () => {
 
 // Enter was held back, so the user is told and sees the question again. What
 // the first try left behind must not stand in the way of the second.
+// A rescue keystroke (!enter, !esc) as the chat sends it.
+const rescue = async (h, key) => {
+  h.context.journalSessionCommandCtx = () => ({ sendReply: h.session.sendCallback });
+  h.context.cancelInteractivePrompt = cancelInteractivePrompt;
+  h.context.dispatchJournalRescueKeystroke = async (_text, _iv, { sendRescueKeystroke }) => { await sendRescueKeystroke(key); return true; };
+  await h.context.journalRouteTextToSession(h.session, `!${key}`);
+  h.context.dispatchJournalRescueKeystroke = async () => false;
+};
+
 describe('a second answer after the Enter of the first was held back', () => {
   const FREE = 'Which one?\r\n❯ First\r\n  Type something else\r\n';
   const start = (raw = rawOf('arrow menu')) => {
@@ -1148,6 +1279,59 @@ describe('a second answer after the Enter of the first was held back', () => {
     }
   });
 
+  // Free text goes in, and a permission card holds its Enter back.
+  const heldBack = async (h, text, route) => {
+    h.claude.screen = FIELD;
+    const result = route();
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 400 && !h.writes.some((w) => w.includes(text)); i++) await vi.advanceTimersByTimeAsync(10);
+    h.dialog.hidden = true;
+    await vi.advanceTimersByTimeAsync(600);
+    h.dialog.hidden = false;
+    expect(h.writes.at(-1)).toContain(text);
+    expect(h.context.recordUserAnswer).not.toHaveBeenCalled();
+    return result;
+  };
+
+  it('records free text once !enter submits it', async () => {
+    const h = start(FREE);
+    await heldBack(h, 'use both', () => h.context.journalRouteTextToSession(h.session, 'use both'));
+    await rescue(h, 'enter');
+    expect(h.writes.at(-1)).toBe('\r');
+    expect(h.context.recordUserAnswer.mock.calls.map((c) => c[1])).toEqual(['use both']);
+    await rescue(h, 'enter');
+    expect(h.context.recordUserAnswer).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['after !esc', async (h) => rescue(h, 'esc')],
+    ['while another question is open', async (h) => h.draw(`\r\n\x1b[2J\x1b[H${rawOf('arrow menu')}`, 2000)],
+  ])('does not record it %s', async (_, first) => {
+    const h = start(FREE);
+    await heldBack(h, 'use both', () => h.context.journalRouteTextToSession(h.session, 'use both'));
+    await first(h);
+    await rescue(h, 'enter');
+    expect(h.told().at(-1)).toContain('Sent Enter');
+    await rescue(h, 'enter');
+    expect(h.context.recordUserAnswer).not.toHaveBeenCalled();
+  });
+
+  it('counts a /wake as delivered once !enter submits it, so its retry is not typed again', async () => {
+    const h = start(FREE);
+    const text = '1. and add tests';
+    const wake = createWakeHandler({
+      convoId: 'convo', text, findSession: () => h.session, resumeConvo: () => null, publishNotice() {},
+      routeText: (session, t, opts) => h.context.journalRouteTextToSession(session, t, { bridgeOrigin: true, untilDelivered: true, ...opts }),
+      isPending: () => true,
+    });
+    expect((await heldBack(h, text, wake)).status).toBe(503);
+    await rescue(h, 'enter');
+    expect(h.context.recordUserAnswer.mock.calls.map((c) => c[1])).toEqual([text]);
+    const typed = h.writes.length;
+    expect((await wake()).body).toEqual({ ok: true, coalesced: true });
+    expect(h.writes).toHaveLength(typed);
+  });
+
   it.each([['typed', 'yes, and once more'], ['tapped', null]])('records and confirms only the one that went in (%s)', async (_, note) => {
     const h = start();
     const answer = () => (note ? h.context.journalRouteTextToSession(h.session, '2')
@@ -1180,13 +1364,6 @@ describe('while an answer is still going in', () => {
     expect(h.writes).toEqual(typed);
     return h;
   };
-  const rescue = async (h, key) => {
-    h.context.journalSessionCommandCtx = () => ({ sendReply: h.session.sendCallback });
-    h.context.cancelInteractivePrompt = cancelInteractivePrompt;
-    h.context.dispatchJournalRescueKeystroke = async (_text, _iv, { sendRescueKeystroke }) => { await sendRescueKeystroke(key); return true; };
-    await h.context.journalRouteTextToSession(h.session, `!${key}`);
-    h.context.dispatchJournalRescueKeystroke = async () => false;
-  };
 
   it('says so to !enter, and leaves the permission card out of it', async () => {
     const h = await answering();
@@ -1196,6 +1373,21 @@ describe('while an answer is still going in', () => {
     expect(h.writes).toEqual([DOWN, '\r']);
     await rescue(h, 'enter');
     expect(h.told().at(-1)).toContain('Sent Enter');
+  });
+
+  it('says so for /login and /logout sent before the Enter of its text, not to restart', async () => {
+    const h = await answering('Which one?\r\n❯ First\r\n  Type something else\r\n', 'use both');
+    for (let i = 0; i < 400 && !h.writes.some((w) => w.includes('use both')); i++) vi.advanceTimersByTime(10);
+    vm.runInContext(sourceOf('accountCommandNotTypedNotice'), h.context);
+    const typed = h.writes.length;
+    expect(h.session.iv.sendText('/logout')).toBe(false);
+    expect(h.context.accountCommandNotTypedNotice(h.session, 'logout')).toContain('last answer is still going in');
+    vi.advanceTimersByTime(600);
+    expect(h.writes.slice(typed)).toEqual(['\r']);
+    // Afterwards, a screen that takes no text is one to restart.
+    expect(h.context.accountCommandNotTypedNotice(h.session, 'logout')).toContain('/restart, then /logout again');
+    expect(source).toContain('await sendReply(accountCommandNotTypedNotice(session, cmdWord));');
+    expect(source.match(/Could not reach the session TUI/g)).toHaveLength(1);
   });
 
   it('says so to a message, which starts and ends no turn', async () => {
