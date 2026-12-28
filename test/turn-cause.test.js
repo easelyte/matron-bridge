@@ -548,6 +548,14 @@ describe('causesForMemoryWrite', () => {
     expect(causesForMemoryWrite(later).map((c) => c.kind)).toEqual(both);
   });
 
+  it('never counts in a turn that an integration had a hand in, even before the user', () => {
+    const s = {};
+    beginTurn(s, [cause('integration', 'item:1@x')]);
+    mergeIntoTurn(s, user);
+    noteInputRead(s, user);
+    expect(causesForMemoryWrite(s).map((c) => c.kind)).toEqual(['integration', 'user_message']);
+  });
+
   it('dies with the turn', () => {
     const ended = read();
     endTurn(ended);
