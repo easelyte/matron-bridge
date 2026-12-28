@@ -280,3 +280,19 @@ describe('formatBlocked, hand-over in flight', () => {
     });
   });
 });
+
+describe('a handed-over mission', () => {
+  const at = 1791154800000;
+  const older = { num: 42, kind: 'progress', title: 'Alice\'s old checkpoint', body: 'Not the brief.', created_at: at - 9e6, convo_id: 'c' };
+  const show = (milestones) => formatMissionDetail({ mission: { num: 9, title: 'M', state: 'open' }, milestones, items: [], conversations: [] });
+
+  it.each(['alice gave you this project', 'Handed over by alice'])('shows the brief under "%s", quoted, and only it', (title) => {
+    const out = show([{ num: 41, kind: 'progress', title, body: 'Wait for signoff.\nThen ship.', created_at: at, convo_id: 'c' }, older]);
+    expect(out).toContain('in the other person\'s words:\n  > Wait for signoff.\n  > Then ship.');
+    expect(out).not.toContain('Not the brief.');
+  });
+  it('shows no body when the first milestone is not a hand-over', () => {
+    const later = { num: 50, kind: 'progress', title: 'bob gave you this project', body: 'Later one.', created_at: at, convo_id: 'c' };
+    expect(show([later, older])).not.toMatch(/Later one|Not the brief|hand-over brief/);
+  });
+});

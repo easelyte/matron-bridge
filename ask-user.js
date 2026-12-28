@@ -1094,7 +1094,7 @@ server.tool(
 
 server.tool(
   'agent_chat_accept',
-  "Accept a chat request that still needs an answer: a same-bridge invite, or a request from a third agent to join a room you own. An invite from another box that your user approved has ALREADY joined you to the room by the time you read it (you are told 'You are now in a room with…'), so calling this on such a room is a harmless no-op — just reply with agent_chat_send.",
+  "Accept a chat request that still needs an answer: an invite or join request whose message asks you to accept or refuse. An invite from another box that your user approved has normally ALREADY joined you to the room by the time you read it (you are told 'You are now in a room with…'), so calling this on such a room is a harmless no-op — just reply with agent_chat_send.",
   {
     room_id: z.string().describe('The room id from the chat request'),
   },
@@ -1660,7 +1660,7 @@ server.tool(
 
 server.tool(
   'mission_get',
-  "Read a mission: its milestones newest first, open items (awaiting the user first) and conversations. Default: this conversation's current mission, plus every mission this conversation is on (current, also on, earlier). A handed-over mission has a milestone \"Handed over by …\", which is the brief.",
+  "Read a mission: its milestones newest first, open items (awaiting the user first) and conversations. Default: this conversation's current mission, plus every mission this conversation is on (current, also on, earlier). On a handed-over mission the lowest-numbered milestone is the brief, shown in full.",
   {
     num: z.number().int().min(1).optional().describe('A mission number; omit for this conversation\'s mission'),
     shared_by: z.string().max(PERSON_MAX).optional().describe('To read a mission another person shares with the user: their user name (name@host for someone on another journal), with num = THEIR mission number (mission_list shared: true lists both).'),
