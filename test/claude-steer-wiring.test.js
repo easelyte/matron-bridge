@@ -8,9 +8,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as steer from '../lib/claude-steer.js';
 import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { sendPrintInterrupt, applyInterruptAck } from '../lib/print-interrupt.js';
+import * as replyBackground from '../lib/reply-background.js';
 import { contextFullToNative } from '../lib/context-command.js';
 import { tagSentNote, sentNoteOf, agentBlocks, markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, planQueueFlush } from '../lib/queue-flush.js';
-import { queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginTurn, beginOrJoinTurn, plainCause, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from '../lib/turn-cause.js';
+import { causesForAsk, causesForMemoryWrite, noteInputRead, endTurn, queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginTurn, beginOrJoinTurn, plainCause, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from '../lib/turn-cause.js';
 import { hasQueuedCompact, isCompactCommand, isCompactEntry, compactBatchSize } from '../lib/compact-priority.js';
 import { handleBusyQueueMagicWord, notifyQueuedMessage as realNotifyQueuedMessage } from '../lib/busy-queue.js';
 
@@ -52,6 +53,8 @@ function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steer
     Date, JSON, Map, Set, Promise, Math, Number, String, Object, Array, Boolean, Error,
     setTimeout, clearTimeout,
     ...steer,
+    ...replyBackground,
+    REPLY_BACKGROUND_AFTER_MS: 20_000,
     claudePublish: createClaudePublishGuard(),
     sendPrintInterrupt, applyInterruptAck,
     CLAUDE_CHAT_STEER_ENABLED: chatSteer,
@@ -64,6 +67,7 @@ function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steer
     sessions: new Map(),
     journalMediaRouter: { hasInflightMedia: () => false },
     tagSentNote, sentNoteOf, agentBlocks, markJournalOrigin, markBridgeOrigin, attachQueuedCleanup, queuedCleanupOf, hasQueuedCompact, isCompactCommand, isCompactEntry, planQueueFlush, queueCauses, tagCauses, mergeIntoTurn, mergeCauses, beginTurn, beginOrJoinTurn, plainCause, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn,
+    noteInputRead, endTurn: vi.fn(endTurn),
     pendingMediaMirror: () => [],
     contextFullToNative,
     AGENT_CLAUDE: 'claude',
@@ -1950,5 +1954,132 @@ describe('a message refused before it is sent', () => {
     expect(h.session.busy).toBe(true);
     expect(h.session.currentTurn).toBe(turn);
     expect(h.context.inflightMarker.noteTurnEnd).not.toHaveBeenCalled();
+  });
+});
+
+describe('a steered message behind a long step', () => {
+  const entry = () => Object.assign([{ type: 'text', text: 'are you there?' }], { cause: userCause });
+  const sent = (h) => h.stdinWrite.mock.calls.map(([line]) => JSON.parse(line)).filter((l) => l.type === 'control_request');
+  const steered = () => {
+    vi.useFakeTimers();
+    const h = setup();
+    h.context.setTimeout = setTimeout;
+    expect(h.context.trySteerEntry(h.session, entry())).toBe(true);
+    return h;
+  };
+
+  it('asks the CLI to move the step to the background after 20 s', async () => {
+    const h = steered();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sent(h).map((l) => l.request.subtype)).toEqual(['background_tasks']);
+  });
+
+  it('takes the answer without treating it as an interrupt receipt', async () => {
+    const h = steered();
+    const ack = vi.fn();
+    await vi.advanceTimersByTimeAsync(20_000);
+    h.session.pendingInterrupt = { requestId: 'interrupt-1', ack };
+    const log = vi.fn();
+    h.context.console.warn = log;
+    const answer = { type: 'control_response', response: { subtype: 'error', request_id: sent(h)[0].request_id, error: 'Unsupported' } };
+    h.context.handleClaudeEvent(h.session, answer);
+    expect(ack).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks nothing once an interrupt is sent', async () => {
+    const h = steered();
+    h.context.sendPrintInterrupt = () => ({ requestId: 'i', cancel() {}, ack() {} });
+    expect(vi.getTimerCount()).toBe(1);
+    await h.context.printModeInterrupt(h.session, async () => {});
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent(h)).toEqual([]);
+  });
+});
+
+describe('memory writes after the user replies mid-turn', () => {
+  const routine = { kind: 'routine', ref: 'routine:nightly@x', at: 1 };
+  const reply = () => Object.assign([{ type: 'text', text: 'always do it that way' }], { cause: userCause });
+  const kinds = (causes) => causes.map((c) => c.kind);
+  const WHOLE = ['routine', 'user_message'];
+  const running = (extra = {}) => {
+    const h = setup({ session: { currentTurn: { causes: [routine], startedAt: 1 }, ...extra } });
+    expect(h.context.trySteerEntry(h.session, reply())).toBe(true);
+    return h;
+  };
+
+  it('counts the reply once the CLI says it started, not when it is written', () => {
+    const h = running();
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
+    h.context.handleClaudeEvent(h.session, lifecycle('queued'));
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(causesForMemoryWrite(h.session)).toEqual(userCause);
+    expect(kinds(causesForAsk(h.session))).toEqual(WHOLE);
+  });
+
+  it('does not count it on completed alone, which can come after other input was read', () => {
+    const h = running();
+    h.context.handleClaudeEvent(h.session, lifecycle('completed'));
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
+  });
+
+  it.each([
+    ['completes with no started', (h) => h.context.handleClaudeEvent(h.session, lifecycle('completed', 'steer-uuid-2'))],
+    ['opens a held turn by inference', (h) => {
+      h.context.handleClaudeEvent(h.session, lifecycle('queued', 'steer-uuid-2'));
+      h.context.handleClaudeEvent(h.session, result());
+      h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    }],
+  ])('forgets it when a room message written before it was read %s', (_name, run) => {
+    const h = running();
+    h.context.sendToSession(h.session, [{ type: 'text', text: 'peer says' }],
+      { skipJournalMirror: true, causes: [{ kind: 'room_message', ref: 'room:r@1', at: 2 }] });
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(causesForMemoryWrite(h.session)).toEqual(userCause);
+    run(h);
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual([...WHOLE, 'room_message']);
+  });
+
+  it('forgets it when a bridge message with no cause goes into the turn', () => {
+    const h = running();
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(causesForMemoryWrite(h.session)).toEqual(userCause);
+    h.context.sendToSession(h.session, [{ type: 'text', text: 'notice' }], { skipJournalMirror: true });
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
+    // completed arrives at the turn's end and must not bring it back.
+    h.context.handleClaudeEvent(h.session, lifecycle('completed'));
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
+  });
+
+  it('forgets it when words from a room go into the turn, even if read after them', () => {
+    const h = running();
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(causesForMemoryWrite(h.session)).toEqual(userCause);
+    h.context.sendToSession(h.session, [{ type: 'text', text: 'peer says' }],
+      { skipJournalMirror: true, causes: [{ kind: 'room_message', ref: 'room:r@1', at: 2 }] });
+    h.context.handleClaudeEvent(h.session, lifecycle('started', 'steer-uuid-2'));
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual([...WHOLE, 'room_message']);
+  });
+
+  it('holds across a reply that runs as a turn of its own', () => {
+    const h = running();
+    h.context.handleClaudeEvent(h.session, lifecycle('queued'));
+    h.context.handleClaudeEvent(h.session, result());
+    expect(h.session.busy).toBe(true);
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(causesForMemoryWrite(h.session)).toEqual(userCause);
+    h.context.handleClaudeEvent(h.session, result());
+    expect(causesForMemoryWrite(h.session)).toBeNull();
+  });
+
+  it('does not count a message only inferred to have started', () => {
+    const h = running();
+    h.context.handleClaudeEvent(h.session, lifecycle('queued'));
+    h.context.handleClaudeEvent(h.session, result());
+    h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
   });
 });
