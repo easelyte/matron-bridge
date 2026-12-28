@@ -1,3 +1,4 @@
+import { checkOutboundText } from '../lib/outbound-text.js';
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'node:os';
@@ -5,6 +6,7 @@ import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { z } from 'zod';
 import { readApiHeaderFile, explainUnauthorized } from '../lib/api-header-file.js';
+import { createPublishRedactor } from '../lib/redact.js';
 import { createAgentChatHandlers, probeJoinedRoom, roomTitleFor } from '../lib/agent-chat.js';
 import { createAgentRooms } from '../lib/agent-rooms.js';
 import { formatMuteAnnouncement, parseMuteAnnouncement, PEER_MUTED_SEND_NOTE } from '../lib/room-delivery.js';
@@ -74,6 +76,7 @@ function makeFixture(overrides = {}) {
   const handlers = createAgentChatHandlers({
     sessions, publisher, rooms, invites,
     awaitRoomMessage: overrides.awaitRoomMessage,
+    redact: overrides.redact,
     pendingPeerFor: (roomId) => pendingJoin.get(roomId) ?? null,
     clearPendingPeer: (roomId) => pendingJoin.delete(roomId),
     journalConvoIdFor: (s) => s.convoId || null,
@@ -1966,13 +1969,14 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
 
   it.each([
     ['agent_sessions', '/agent-sessions', {}],
+    ['agent_chat_send', '/agent-chat-send', { room_id: 'room-1', message: 'status?' }],
     ['agent_chat_invite', '/agent-chat-invite', { room_id: 'room-1', target_convo_id: 'convo-remote', justification: 'Review together' }],
   ])('%s sends the session token through the authenticated bridge helper', async (name, route, args) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'agent-chat-auth-'));
     try {
       const headerFile = path.join(dir, 'session.header');
       writeFileSync(headerFile, 'X-Matron-Session-Token: session-test-token\n', { mode: 0o600 });
-      const fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ sessions: [], status: 'accepted' }) }));
+      const fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ sessions: [], status: 'accepted', masked: 'A possible secret was masked.', reply: { from: 'peer', body: 'done' } }) }));
       let handler;
       const helper = askUserSrc.slice(askUserSrc.indexOf('async function bridgeFetch('), askUserSrc.indexOf('const POLL_INTERVAL_MS'));
       runInNewContext(`${helper}\nserver.tool(\n${toolBlock(name)}`, {
@@ -1984,6 +1988,7 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
       });
       const result = await handler(args);
       expect(result.content[0].text).not.toMatch(/^Error:/);
+      if (name === 'agent_chat_send') expect(result.content[0].text).toBe('Reply from peer: done\nA possible secret was masked.');
       expect(fetch).toHaveBeenCalledOnce();
       const [url, options] = fetch.mock.calls[0];
       expect(url).toBe(`http://127.0.0.1:9802${route}`);
@@ -1996,6 +2001,55 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('reports the posted opening and room id when the invite fails after publication', async () => {
+    const f = makeFixture({ inviteOutcome: { kind: 'error', code: 'conflict', detail: 'already invited' } });
+    const res = await f.handlers.chatStart({ roomId: '!sess', target_convo_id: 'convo-remote', message: ['password', 'sample'].join('='), justification: 'review' });
+    const opening = f.calls.find(c => c.call === 'publishText');
+    expect(opening.payload.body).toContain('[REDACTED');
+    const fetch = vi.fn(async () => ({ ok: false, status: res.status, json: async () => res.body }));
+    let handler;
+    const helper = askUserSrc.slice(askUserSrc.indexOf('async function bridgeFetch('), askUserSrc.indexOf('const POLL_INTERVAL_MS'));
+    runInNewContext(`${helper}\nserver.tool(\n${toolBlock('agent_chat_start')}`, {
+      server: { tool: (_name, _description, _schema, callback) => { handler = callback; } },
+      z, fetch, readApiHeaderFile: () => ({}), explainUnauthorized, process: { env: {} }, PERSON_MAX: 100,
+      BRIDGE_API: 'http://127.0.0.1:9802', ROOM_ID: '!sess',
+    });
+    const result = await handler({});
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain(opening.convoId);
+    expect(result.content[0].text).toMatch(/opening.*posted.*invit.*failed.*already invited/i);
+    expect(result.content[0].text).toContain(res.body.masked);
+  });
+
+  it.each([
+    'agent_chat_start', 'agent_chat_send', 'agent_chat_accept', 'agent_chat_refuse',
+    'agent_chat_join', 'agent_chat_invite', 'agent_chat_mute', 'agent_chat_unmute',
+    'agent_chat_leave', 'send_attachment', 'foreign_action_request', 'foreign_notice',
+    'foreign_notice_review',
+  ])('%s marks a refusal as an MCP error and keeps the masking notice on success', async name => {
+    const failed = { error: 'The message was not sent because the secret check failed.' };
+    const masked = 'A possible secret was masked.';
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => failed })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ room_id: 'pair', status: 'queued', admitted: true, masked }) });
+    let handler;
+    const helper = askUserSrc.slice(askUserSrc.indexOf('async function bridgeFetch('), askUserSrc.indexOf('const POLL_INTERVAL_MS'));
+    runInNewContext(`${helper}\nserver.tool(\n${toolBlock(name)}`, {
+      server: { tool: (_name, _description, _schema, callback) => { handler = callback; } },
+      z, fetch, readApiHeaderFile: () => ({}), explainUnauthorized,
+      process: { env: {} }, PERSON_MAX: 100,
+      BRIDGE_API: 'http://127.0.0.1:9802', ROOM_ID: '!sess',
+      describeRoomOutcome: () => 'accepted',
+    });
+    const args = { room_id: 'pair', chat_room_id: 'pair', path: 'report.txt' };
+    const rejected = await handler(args);
+    expect(rejected.isError).toBe(true);
+    expect(rejected.content[0].text).toContain(failed.error);
+    const sent = await handler(args);
+    expect(sent.isError).toBeUndefined();
+    expect(sent.content[0].text.split(masked)).toHaveLength(2);
   });
 
   it('keeps the no-polling etiquette in the tool descriptions', () => {
@@ -2497,6 +2551,36 @@ describe('mutes and leaving in rooms of three or more', () => {
     });
   }
 
+  it('checks one device label per announcement before changing the room', async () => {
+    const name = ['password', 'sampleBox'].join('=');
+    const identity = vi.fn(() => ({ ...SELF, name }));
+    const redact = vi.fn(checkOutboundText);
+    const f = makeFixture({ redact, publisher: { identity, fetchSnapshot: async () => SNAP } });
+    room(f, { role: 'guest' });
+    const data = { roomId: '!sess', room_id: 'room-1', reason: 'done' };
+    for (const method of ['chatMute', 'chatUnmute', 'chatLeaveDone']) {
+      const result = await f.handlers[method](data);
+      expect(result.status).toBe(200);
+      expect(result.body.masked).toMatch(/secret.*masked/);
+      expect(JSON.stringify([f.calls, f.rooms.get('room-1')])).not.toContain('sampleBox');
+    }
+    expect(redact.mock.calls.filter(([label]) => label.includes('sampleBox'))).toHaveLength(3);
+    expect(f.calls.filter(c => c.call === 'publishText')).toHaveLength(3);
+  });
+
+  it('stops before muting or retiring a card when a device label check fails', async () => {
+    const f = makeFixture({ redact: text => { if (text.startsWith(SELF.name)) throw Error('unavailable'); return text; } });
+    room(f);
+    const data = { roomId: '!sess', room_id: 'room-1', reason: 'done' };
+    expect((await f.handlers.chatMute(data)).status).toBe(503);
+    expect(f.rooms.isMuted('room-1', '!sess')).toBe(false);
+    f.rooms.setMuted('room-1', '!sess', true);
+    expect((await f.handlers.chatUnmute(data)).status).toBe(503);
+    expect(f.rooms.isMuted('room-1', '!sess')).toBe(true);
+    expect(f.retireMuteCard).not.toHaveBeenCalled();
+    expect(f.calls.some(c => c.call === 'publishText')).toBe(false);
+  });
+
   it('names the member that muted, and who still gets the message', async () => {
     const awaitRoomMessage = vi.fn(async () => null);
     const f = makeFixture({ awaitRoomMessage, publisher: { fetchSnapshot: async () => SNAP } });
@@ -2550,6 +2634,15 @@ describe('mutes and leaving in rooms of three or more', () => {
   });
 
   describe('chatLeaveDone (agent_chat_leave)', () => {
+    it('masks the reason before announcing a departure', async () => {
+      const f = makeFixture({ publisher: { fetchSnapshot: async () => SNAP } });
+      room(f, { role: 'guest' });
+      const reason = ['password', 'sample'].join('=');
+      const res = await f.handlers.chatLeaveDone({ roomId: '!sess', room_id: 'room-1', reason });
+      expect(res.body.masked).toMatch(/secret.*masked/);
+      expect(f.calls.find(c => c.call === 'publishText').payload.body).toContain('[masked]');
+    });
+
     it('a guest leaves a room the others carry on in, saying goodbye first', async () => {
       const f = makeFixture({ publisher: { fetchSnapshot: async () => SNAP } });
       room(f, { role: 'guest' });
@@ -2615,6 +2708,15 @@ describe('mutes and leaving in rooms of three or more', () => {
   });
 
   describe('leaveMutedRoomsOnMissionClose', () => {
+    it('checks a persisted mute reason when the mission ends', async () => {
+      const f = makeFixture({ publisher: { fetchSnapshot: async () => SNAP } });
+      room(f, { role: 'guest' });
+      const reason = ['password', 'sample'].join('=');
+      f.rooms.setMuted('room-1', '!sess', true, { reason });
+      expect(await f.handlers.leaveMutedRoomsOnMissionClose('!sess')).toEqual(['room-1']);
+      expect(f.calls.find(c => c.call === 'publishText').payload.body).toContain('[masked]');
+    });
+
     it('leaves a room of three it had muted as a guest, and nothing else', async () => {
       const f = makeFixture({ publisher: { fetchSnapshot: async () => ({ ...SNAP, conversations: [
         { id: 'room-1', participants: [1, 7, 9] }, { id: 'room-2', participants: [1, 7, 9] }, { id: 'room-3', participants: [1, 7] },
@@ -2736,7 +2838,11 @@ describe('mute wiring (source inspection)', () => {
     expect(clear).toBeGreaterThan(guard);
     // Both audiences are told, and both are told that nothing is replayed.
     expect(body).toMatch(/journalPublishNotice\(convoId,[\s\S]{0,300}agent_chat_read/);
-    expect(body).toMatch(/const line = formatUserUnmuteAnnouncement\(\{ who: roomMuteAgentLabel\(session\) \}\);[\s\S]{0,200}journalPublisher\.publishText\(roomId, \{ body: line/);
+    const label = body.indexOf('who = checkOutboundText(roomMuteAgentLabel(session))');
+    expect(label).toBeGreaterThan(guard);
+    expect(label).toBeLessThan(clear);
+    expect(body).toContain('const line = formatUserUnmuteAnnouncement({ who });');
+    expect(body).toContain('journalPublisher.publishText(roomId, { body: line');
   });
 
   it('routes a verified tap through the roomMute flag, never by value shape', () => {
@@ -3224,5 +3330,232 @@ describe('chatStart with a person (talk request)', () => {
     const res = await handlers.chatStart(talk);
     expect(res.status).toBe(503);
     expect(invites.invite).not.toHaveBeenCalled();
+  });
+});
+
+describe('outbound room redaction', () => {
+  const value = ['sample', 'private', 'value'].join('-');
+  const message = ['API', 'KEY'].join('_') + '=' + value;
+  const start = { roomId: '!sess', target_convo_id: 'convo-remote', message, justification: message, topic: message };
+
+  it.each([false, true])('refuses unused-looking fields before a fresh invite (person %s)', async person => {
+    const f = makeFixture({ redact: text => {
+      if (text.length > 262144) throw new Error('over limit');
+      return text;
+    } });
+    const data = { ...start, ...(person ? { person: 'demo', target_convo_id: undefined } : {}), topic: 'build', justification: 'review', message: 'hi' };
+    for (const field of ['topic', 'justification']) {
+      const result = await f.handlers.chatStart({ ...data, [field]: 'a'.repeat(262145) });
+      expect(result.status).toBe(503);
+    }
+    expect(f.calls).toEqual([]);
+  });
+
+  it.each([false, true])('skips unused invite checks and notices on reuse (person %s)', async person => {
+    const unused = 'a'.repeat(262145);
+    const f = makeFixture({ redact: text => {
+      if (text === unused) throw Error('unused field');
+      return text === message ? '[masked]' : text;
+    } });
+    const args = { ...start, ...(person ? { person: 'demo', target_convo_id: undefined } : {}), message: 'hello', topic: 'build', justification: 'review' };
+    const first = await f.handlers.chatStart(args);
+    expect(first.status).toBe(200);
+    for (const value of [message, unused]) {
+      const next = await f.handlers.chatStart({ ...args, topic: value, justification: value });
+      expect(next.body.room_id).toBe(first.body.room_id);
+      expect(next.body.masked).toBeUndefined();
+      expect(f.calls.at(-1).payload.body).toBe('hello');
+    }
+    expect(f.invites.invite).toHaveBeenCalledOnce();
+  });
+
+  it('masks explicit slash and query values before both hops and leaves schedules alone', async () => {
+    const f = makeFixture();
+    f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess', guestSessionRoomId: '!guest', guestState: 'joined' });
+    const clock = 'Next session: 15:00Z-16:00Z';
+    const input = 'API_KEY: ' + value + '/tail https://app.example/?password=red|green|blue&tab=1 ' + clock;
+    const res = await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-1', message: input });
+    expect(res.body.masked).toBeTruthy();
+    const text = f.calls.find(c => c.call === 'publishText').payload.body;
+    expect(text).toBe(f.routeLocalRoomMessage.mock.calls[0][2]);
+    expect(text).not.toMatch(/tail|red\|green/);
+    expect(text).toContain(clock);
+  });
+
+  it.each([false, true])('uses one safe message for journal and local delivery (Codex %s)', async (codex) => {
+    const f = makeFixture({ session: { codex } });
+    f.sessions.set('!guest', { alive: true, convoId: 'convo-self' });
+    const args = { ...start, target_convo_id: 'convo-self' };
+    const first = await f.handlers.chatStart(args);
+    const id = first.body.room_id;
+    f.rooms.record(id, { guestSessionRoomId: '!guest', guestState: 'joined' });
+    const again = await f.handlers.chatStart(args);
+    expect(again.body.room_id).toBe(id);
+
+    const sent = await f.handlers.chatSend({ roomId: '!sess', room_id: id, message });
+    const posts = f.calls.filter(c => c.call === 'publishText');
+    expect(posts).toHaveLength(3);
+    expect(f.routeLocalRoomMessage.mock.calls.map(c => c[2])).toEqual(posts.slice(1).map(c => c.payload.body));
+    for (const post of posts) expect(post.payload.body).toContain('[REDACTED');
+    expect(f.deliverLocalInvite.mock.calls[0][0].justification).toContain('[masked]');
+    expect(f.deliverLocalInvite.mock.calls[0][0].topic).toContain('[masked]');
+    expect(first.body.masked).toMatch(/secret.*masked/);
+    expect(again.body.masked).toBe(first.body.masked);
+    expect(sent.body.masked).toBe(first.body.masked);
+    expect(JSON.stringify(f.calls)).not.toContain(value);
+  });
+
+  it.each([{ target_convo_id: 'convo-remote' }, { target_convo_id: undefined, person: 'bob' }])('checks fresh openings, titles and invitations %j', async target => {
+    const f = makeFixture();
+    const res = await f.handlers.chatStart({ ...start, ...target });
+    expect(f.invites.invite.mock.calls[0][0]).toMatchObject({ topic: expect.stringContaining('[masked]'), justification: expect.stringContaining('[masked]') });
+    expect(JSON.stringify(f.calls)).not.toContain(value);
+    expect(res.body.masked).toMatch(/secret.*masked/);
+  });
+
+  it('sends to a remote peer without forwarding the notice or losing the reply', async () => {
+    const reply = { from: 'peer', body: 'done' };
+    const f = makeFixture({ awaitRoomMessage: async () => reply });
+    f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess', peerDeviceId: 7 });
+    const data = { roomId: '!sess', room_id: 'room-1', message, wait_seconds: 1 };
+    const res = await f.handlers.chatSend(data);
+    expect(res.body.reply).toEqual(reply);
+    expect(res.body.masked).toMatch(/secret.*masked/);
+    const post = f.calls.find(c => c.call === 'publishText');
+    expect(post.payload.body).toContain('[REDACTED');
+    expect(JSON.stringify(post)).not.toContain(value);
+    expect(post.payload.body).not.toContain(res.body.masked);
+    expect(f.routeLocalRoomMessage).not.toHaveBeenCalled();
+    expect(data.message).toBe(message);
+  });
+
+  it('checks the session title beside the body even on an ordinary send', async () => {
+    const f = makeFixture({ session: { _journalTitleHint: message } });
+    f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess' });
+    const res = await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-1', message: 'hello' });
+    expect(res.body.masked).toMatch(/secret.*masked/);
+    const payload = f.calls.find(c => c.call === 'publishText').payload;
+    expect(payload.from_session.title).toContain('[masked]');
+    expect(payload.body).toBe('hello');
+  });
+
+  it('checks joins, additional invites, refusals and mute side effects', async () => {
+    const f = makeFixture();
+    const data = { roomId: '!sess', room_id: 'room-1' };
+    await f.handlers.chatJoin({ ...data, justification: message });
+    f.rooms.record(data.room_id, { role: 'guest', state: 'pending', sessionRoomId: data.roomId });
+    await f.handlers.chatRefuse({ ...data, reason: message });
+    expect(f.invites.answer.mock.calls[0][0].reason).toContain('[masked]');
+    f.rooms.record(data.room_id, { role: 'owner', state: 'joined', peerDeviceId: 9 });
+    await f.handlers.chatInvite({ ...data, target_convo_id: 'convo-remote', topic: message, justification: message });
+    await f.handlers.chatMute({ ...data, reason: message });
+    expect(f.invites.join.mock.calls[0][0].justification).toContain('[masked]');
+    expect(f.invites.invite.mock.calls[0][0].topic).toContain('[masked]');
+    expect(f.invites.invite.mock.calls[0][0].justification).toContain('[masked]');
+    expect(f.rooms.get(data.room_id).mutedReason).toContain('[masked]');
+    expect(JSON.stringify(f.calls)).not.toContain(value);
+  });
+
+  it.each(['chatAccept', 'chatRefuse'])('guards the local answer reason on %s', async method => {
+    const f = makeFixture();
+    f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess', guestSessionRoomId: '!guest', guestState: 'pending' });
+    f.sessions.set('!guest', { alive: true, convoId: 'convo-self' });
+    const res = await f.handlers[method]({ roomId: '!guest', room_id: 'room-1', reason: message });
+    expect(res.body.masked).toMatch(/secret.*masked/);
+    expect(f.localAnswer.mock.calls[0][1].reason).toContain('[masked]');
+    expect(JSON.stringify(f.calls)).not.toContain(value);
+  });
+
+  it('guards old room titles on refusal-as-mute and unmute', async () => {
+    const f = makeFixture();
+    f.rooms.record('room-1', { role: 'guest', state: 'joined', sessionRoomId: '!sess', title: message });
+    const data = { roomId: '!sess', room_id: 'room-1' };
+    const muted = await f.handlers.chatRefuse({ ...data, reason: message });
+    expect(muted.body.muted).toBe(true);
+    const resumed = await f.handlers.chatUnmute(data);
+    expect(resumed.body.masked).toMatch(/secret.*masked/);
+    const posts = f.calls.filter(c => c.call === 'publishText');
+    expect(posts).toHaveLength(2);
+    expect(JSON.stringify(posts)).not.toContain(value);
+  });
+
+  it('fails before room creation, delivery or mute when the policy throws', async () => {
+    const f = makeFixture({ redact: () => { throw new Error(value); } });
+    f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess', guestSessionRoomId: '!guest', guestState: 'joined' });
+    f.calls.length = 0;
+    const data = { roomId: '!sess', room_id: 'room-1', message, reason: message };
+    for (const result of [await f.handlers.chatStart(start), await f.handlers.chatSend(data), await f.handlers.chatMute(data)]) {
+      expect(result.status).toBe(503);
+      expect(result.body.error).toMatch(/message was not sent/i);
+      expect(result.body.error).not.toContain(value);
+    }
+    expect(f.calls).toEqual([]);
+    expect(f.rooms.isMuted('room-1', '!sess')).toBe(false);
+  });
+
+  it('uses the operator policy once and stops on oversize even under the skip policy', async () => {
+    const redact = createPublishRedactor({
+      configPath: '/fixture/policy', readFileSyncFn: () => 'patterns:\n  - name: fixture\n    regex: sample-private-value',
+      maxOperatorPatternBytes: 64, oversizePolicy: 'skip', throwOnOversize: true,
+    });
+    const f = makeFixture({ redact });
+    f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess', guestSessionRoomId: '!guest', guestState: 'joined' });
+    const data = { roomId: '!sess', room_id: 'room-1' };
+    const res = await f.handlers.chatSend({ ...data, message: value });
+    expect(res.body.masked).toMatch(/secret.*masked/);
+    const body = f.calls.find(c => c.call === 'publishText').payload.body;
+    expect(body).toContain('[REDACTED:fixture:');
+    expect(f.routeLocalRoomMessage.mock.calls[0][2]).toBe(body);
+    f.calls.length = 0;
+    const large = await f.handlers.chatSend({ ...data, message: '🙂'.repeat(20) + value });
+    expect(large.status).toBe(413);
+    expect(large.body.error).toMatch(/too long.*64.*bytes.*nothing was sent/i);
+    expect(f.calls).toEqual([]);
+  });
+
+  it('finds an assignment after a label and inside a link', async () => {
+    const f = makeFixture();
+    f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess' });
+    for (const text of ['Build failed: ' + message, 'See https://example.com/?page=1&' + message + '&tab=files']) {
+      const res = await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-1', message: text });
+      expect(res.body.masked).toMatch(/secret.*masked/);
+      expect(f.calls.at(-1).payload.body).not.toContain(value);
+      if (text.startsWith('See')) expect(f.calls.at(-1).payload.body).toContain('&tab=files');
+    }
+  });
+
+  it('leaves session prose and the next sentence intact on both hops', async () => {
+    const f = makeFixture();
+    f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess', guestSessionRoomId: '!guest', guestState: 'joined' });
+    const data = { roomId: '!sess', room_id: 'room-1' };
+    const coordination = 'New session: one status dot per box. Check `session:resets_at`.';
+    const plain = await f.handlers.chatSend({ ...data, message: coordination });
+    expect(plain.body.masked).toBeUndefined();
+    const token = Buffer.from(value).toString('hex');
+    const sent = await f.handlers.chatSend({ ...data, message: 'token: ' + token + '. ' + coordination });
+    expect(sent.body.masked).toMatch(/secret.*masked/);
+    const posts = f.calls.filter(c => c.call === 'publishText').map(c => c.payload.body);
+    expect(posts[0]).toBe(coordination);
+    expect(posts[1]).toContain('[REDACTED');
+    expect(posts[1]).not.toContain(token);
+    expect(posts[1].endsWith(' ' + coordination)).toBe(true);
+    expect(f.routeLocalRoomMessage.mock.calls.map(c => c[2])).toEqual(posts);
+  });
+
+  it('preserves ordinary coordination text byte for byte', async () => {
+    const f = makeFixture();
+    f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess' });
+    for (const text of [
+      'Reviewed 84be3adc5fb7a8a48072f721aa32c5b249840baf at https://code.example.com/demo/pull/42?tab=files&view=diff',
+      'See [Build](https://example.com/items/42) and matron://mission/7',
+      'conversation_id=019210aa-bcde-7000-a123-123456789abc, convo: convo-demo-42',
+      '  Re-run `npx vitest run test/agent-chat.test.js`\r\nconst opts = { retries: 3 };\n',
+      'Build: https://example.com/pull/42?tab=files&view=diff',
+      'Check /tmp/demo/src/index.js and C:\\demo\\lib\\main.js — done ✅',
+    ]) {
+      const res = await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-1', message: text });
+      expect(res.body.masked).toBeUndefined();
+      expect(f.calls.at(-1).payload.body).toBe(text);
+    }
   });
 });

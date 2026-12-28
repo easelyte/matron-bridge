@@ -139,6 +139,17 @@ describe('Allow once', () => {
     expect(r.fs.routeAllowed(s, '/memory/get', {})).toBe(false);
   });
 
+  it('checks a stored room title before shortening it for an approval card', async () => {
+    const value = ['sample', 'private', 'word'].join('-');
+    const r = rig({ roomTitle: () => ['password', value].join('=') });
+    const s = session();
+    r.fs.begin(s, { roomId: 'room-1', person: 'sam', role: 'owner', mission: null });
+    const res = await r.fs.requestAction(s, { tool_name: 'mcp__ask-user__agent_chat_send', tool_input: { room_id: 'room-2', message: 'hi' }, why: 'review' });
+    expect(res.body.masked).toMatch(/secret.*masked/);
+    expect(JSON.stringify(r.created)).not.toContain(value);
+    expect(r.created[0].title).toContain('[masked]');
+  });
+
   it('names the room by its title, and a lookup that throws falls back to the id', async () => {
     const r = rig({ roomTitle: (id) => (id === 'room-2' ? 'Release planning' : null) });
     const s = session();

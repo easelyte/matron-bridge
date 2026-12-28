@@ -47,6 +47,12 @@ async function bridgeFetch(url, opts = {}) {
   const auth = readApiHeaderFile(file);
   return explainUnauthorized(await fetch(url, { ...opts, headers: { ...(opts.headers || {}), ...auth } }), file);
 }
+
+// A waited-for reply can replace the normal note. Keep the masking notice.
+function sentText(data, text, isError = false) {
+  return { ...(isError ? { isError: true } : {}), content: [{ type: 'text', text: data.masked ? `${text}\n${data.masked}` : text }] };
+}
+
 const POLL_INTERVAL_MS = 500;
 // Max wait for a permission tap — the bridge's registry TTL resolves from the
 // same env var through the same validation, keeping one expiry for the whole
@@ -254,14 +260,14 @@ server.tool(
       });
       const data = await postRes.json().catch(() => ({}));
       if (!postRes.ok) {
-        return { content: [{ type: 'text', text: `send_attachment failed: ${data.error || `HTTP ${postRes.status}`}` }] };
+        return sentText(data, `send_attachment failed: ${data.error || `HTTP ${postRes.status}`}`, true);
       }
       if (data.status === 'queued') {
-        return { content: [{ type: 'text', text: `"${data.name}" (${data.size} bytes) is queued to go into room ${chat_room_id}. ${data.note || ''}`.trim() }] };
+        return sentText(data, `"${data.name}" (${data.size} bytes) is queued to go into room ${chat_room_id}. ${data.note || ''}`.trim());
       }
       return { content: [{ type: 'text', text: `Sent ${data.kind} "${data.name}" (${data.size} bytes) into ${chat_room_id ? `room ${chat_room_id}` : 'the chat'}.` }] };
     } catch (err) {
-      return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
+      return sentText({}, `Error: ${err.message}`, true);
     }
   }
 );
@@ -413,12 +419,15 @@ server.tool(
         body: JSON.stringify({ roomId: ROOM_ID, target_convo_id, person, topic, justification, message, mission }),
       });
       const data = await postRes.json().catch(() => ({}));
-      if (!postRes.ok) {
-        return { content: [{ type: 'text', text: `agent_chat_start failed: ${data.error || `HTTP ${postRes.status}`}` }] };
+      if (data.opening_posted && data.room_id) {
+        return sentText(data, `Room ${data.room_id}: the opening was posted, but the invitation failed. ${data.error || `HTTP ${postRes.status}`}`, true);
       }
-      return { content: [{ type: 'text', text: describeRoomOutcome(data) }] };
+      if (!postRes.ok) {
+        return sentText(data, `agent_chat_start failed: ${data.error || `HTTP ${postRes.status}`}`, true);
+      }
+      return sentText(data, describeRoomOutcome(data));
     } catch (err) {
-      return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
+      return sentText({}, `Error: ${err.message}`, true);
     }
   }
 );
@@ -439,10 +448,10 @@ server.tool(
         body: JSON.stringify({ roomId: ROOM_ID, tool_name, tool_input, why }),
       });
       const data = await postRes.json().catch(() => ({}));
-      if (!postRes.ok) return { content: [{ type: 'text', text: `foreign_action_request failed: ${data.error || `HTTP ${postRes.status}`}` }] };
-      return { content: [{ type: 'text', text: `Filed ${data.item || 'the request'} for your user. ${data.note || ''}`.trim() }] };
+      if (!postRes.ok) return sentText(data, `foreign_action_request failed: ${data.error || `HTTP ${postRes.status}`}`, true);
+      return sentText(data, `Filed ${data.item || 'the request'} for your user. ${data.note || ''}`.trim());
     } catch (err) {
-      return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
+      return sentText({}, `Error: ${err.message}`, true);
     }
   }
 );
@@ -467,10 +476,10 @@ server.tool(
         body: JSON.stringify({ roomId: ROOM_ID, asking, related, actions, duplicate_of }),
       });
       const data = await postRes.json().catch(() => ({}));
-      if (!postRes.ok) return { content: [{ type: 'text', text: `foreign_notice_review failed: ${data.error || `HTTP ${postRes.status}`}` }] };
-      return { content: [{ type: 'text', text: `Review filed. ${data.note || ''}`.trim() }] };
+      if (!postRes.ok) return sentText(data, `foreign_notice_review failed: ${data.error || `HTTP ${postRes.status}`}`, true);
+      return sentText(data, `Review filed. ${data.note || ''}`.trim());
     } catch (err) {
-      return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
+      return sentText({}, `Error: ${err.message}`, true);
     }
   }
 );
@@ -490,10 +499,10 @@ server.tool(
         body: JSON.stringify({ roomId: ROOM_ID, title, text }),
       });
       const data = await postRes.json().catch(() => ({}));
-      if (!postRes.ok) return { content: [{ type: 'text', text: `foreign_notice failed: ${data.error || `HTTP ${postRes.status}`}` }] };
-      return { content: [{ type: 'text', text: `Filed ${data.item || 'the notice'}. ${data.note || ''}`.trim() }] };
+      if (!postRes.ok) return sentText(data, `foreign_notice failed: ${data.error || `HTTP ${postRes.status}`}`, true);
+      return sentText(data, `Filed ${data.item || 'the notice'}. ${data.note || ''}`.trim());
     } catch (err) {
-      return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
+      return sentText({}, `Error: ${err.message}`, true);
     }
   }
 );
@@ -1067,12 +1076,12 @@ server.tool(
       });
       const data = await postRes.json().catch(() => ({}));
       if (!postRes.ok) {
-        return { content: [{ type: 'text', text: `agent_chat_send failed: ${data.error || `HTTP ${postRes.status}`}` }] };
+        return sentText(data, `agent_chat_send failed: ${data.error || `HTTP ${postRes.status}`}`, true);
       }
       const text = data.reply ? `Reply from ${data.reply.from}: ${data.reply.body}` : (data.note || 'Sent.');
-      return { content: [{ type: 'text', text }] };
+      return sentText(data, text);
     } catch (err) {
-      return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
+      return sentText({}, `Error: ${err.message}`, true);
     }
   }
 );
@@ -1092,24 +1101,24 @@ server.tool(
       });
       const data = await postRes.json().catch(() => ({}));
       if (!postRes.ok) {
-        return { content: [{ type: 'text', text: `agent_chat_accept failed: ${data.error || `HTTP ${postRes.status}`}` }] };
+        return sentText(data, `agent_chat_accept failed: ${data.error || `HTTP ${postRes.status}`}`, true);
       }
       // An OWNER accepting a third party's join request admits the requester
       // — it does not "join" a room it already owns.
       if (data.admitted) {
-        return { content: [{ type: 'text', text: `Admitted the requesting agent to your room ${data.room_id}.` }] };
+        return sentText(data, `Admitted the requesting agent to your room ${data.room_id}.`);
       }
       // Approved invites join on delivery: there was nothing left to accept.
       if (data.already_joined) {
-        return { content: [{ type: 'text', text: `You are already in room ${data.room_id} — the invite joined you when it was approved. Reply with agent_chat_send.` }] };
+        return sentText(data, `You are already in room ${data.room_id} — the invite joined you when it was approved. Reply with agent_chat_send.`);
       }
       const backlog = (data.messages || []).map(messageLine);
       const text = `Joined room ${data.room_id}. Messages from it arrive as later turns.`
         + (backlog.length ? `\nThe room so far:\n${backlog.join('\n')}` : '')
         + (data.note ? `\n${data.note}` : '');
-      return { content: [{ type: 'text', text }] };
+      return sentText(data, text);
     } catch (err) {
-      return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
+      return sentText({}, `Error: ${err.message}`, true);
     }
   }
 );
@@ -1130,14 +1139,14 @@ server.tool(
       });
       const data = await postRes.json().catch(() => ({}));
       if (!postRes.ok) {
-        return { content: [{ type: 'text', text: `agent_chat_refuse failed: ${data.error || `HTTP ${postRes.status}`}` }] };
+        return sentText(data, `agent_chat_refuse failed: ${data.error || `HTTP ${postRes.status}`}`, true);
       }
       if (data.muted) {
-        return { content: [{ type: 'text', text: `You were already in room ${data.room_id} (the approved invite joined you on delivery), so it has been muted instead. ${data.note || ''}`.trim() }] };
+        return sentText(data, `You were already in room ${data.room_id} (the approved invite joined you on delivery), so it has been muted instead. ${data.note || ''}`.trim());
       }
-      return { content: [{ type: 'text', text: `Refused room ${data.room_id}.` }] };
+      return sentText(data, `Refused room ${data.room_id}.`);
     } catch (err) {
-      return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
+      return sentText({}, `Error: ${err.message}`, true);
     }
   }
 );
@@ -1158,11 +1167,11 @@ server.tool(
       });
       const data = await postRes.json().catch(() => ({}));
       if (!postRes.ok) {
-        return { content: [{ type: 'text', text: `agent_chat_join failed: ${data.error || `HTTP ${postRes.status}`}` }] };
+        return sentText(data, `agent_chat_join failed: ${data.error || `HTTP ${postRes.status}`}`, true);
       }
-      return { content: [{ type: 'text', text: describeRoomOutcome(data) }] };
+      return sentText(data, describeRoomOutcome(data));
     } catch (err) {
-      return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
+      return sentText({}, `Error: ${err.message}`, true);
     }
   }
 );
@@ -1185,11 +1194,11 @@ server.tool(
       });
       const data = await postRes.json().catch(() => ({}));
       if (!postRes.ok) {
-        return { content: [{ type: 'text', text: `agent_chat_invite failed: ${data.error || `HTTP ${postRes.status}`}` }] };
+        return sentText(data, `agent_chat_invite failed: ${data.error || `HTTP ${postRes.status}`}`, true);
       }
-      return { content: [{ type: 'text', text: describeRoomOutcome(data) }] };
+      return sentText(data, describeRoomOutcome(data));
     } catch (err) {
-      return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
+      return sentText({}, `Error: ${err.message}`, true);
     }
   }
 );
@@ -1223,11 +1232,11 @@ server.tool(
       });
       const data = await postRes.json().catch(() => ({}));
       if (!postRes.ok) {
-        return { content: [{ type: 'text', text: `agent_chat_leave failed: ${data.error || `HTTP ${postRes.status}`}` }] };
+        return sentText(data, `agent_chat_leave failed: ${data.error || `HTTP ${postRes.status}`}`, true);
       }
-      return { content: [{ type: 'text', text: `Left room ${room_id}. ${data.note || ''}`.trim() }] };
+      return sentText(data, `Left room ${room_id}. ${data.note || ''}`.trim());
     } catch (err) {
-      return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
+      return sentText({}, `Error: ${err.message}`, true);
     }
   }
 );
@@ -1248,11 +1257,11 @@ server.tool(
       });
       const data = await postRes.json().catch(() => ({}));
       if (!postRes.ok) {
-        return { content: [{ type: 'text', text: `agent_chat_mute failed: ${data.error || `HTTP ${postRes.status}`}` }] };
+        return sentText(data, `agent_chat_mute failed: ${data.error || `HTTP ${postRes.status}`}`, true);
       }
-      return { content: [{ type: 'text', text: `Muted room ${room_id}. ${data.note || ''}`.trim() }] };
+      return sentText(data, `Muted room ${room_id}. ${data.note || ''}`.trim());
     } catch (err) {
-      return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
+      return sentText({}, `Error: ${err.message}`, true);
     }
   }
 );
@@ -1272,11 +1281,11 @@ server.tool(
       });
       const data = await postRes.json().catch(() => ({}));
       if (!postRes.ok) {
-        return { content: [{ type: 'text', text: `agent_chat_unmute failed: ${data.error || `HTTP ${postRes.status}`}` }] };
+        return sentText(data, `agent_chat_unmute failed: ${data.error || `HTTP ${postRes.status}`}`, true);
       }
-      return { content: [{ type: 'text', text: `Unmuted room ${room_id}. ${data.note || ''}`.trim() }] };
+      return sentText(data, `Unmuted room ${room_id}. ${data.note || ''}`.trim());
     } catch (err) {
-      return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
+      return sentText({}, `Error: ${err.message}`, true);
     }
   }
 );

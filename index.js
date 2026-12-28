@@ -304,6 +304,7 @@ import { keepAwakeMode, powerHoldFlags, createPowerHold, POWER_HOLD_TICK_MS } fr
 import { unmuteChoiceValue, ROOM_MUTE_ACTION_ID, ROOM_MUTE_KIND } from './lib/room-mute-cards.js';
 import { quotedField, peerField, frameSafeBody, PEER_NAME_MAX } from './lib/peer-text.js';
 import { createRoomReplyWaiters } from './lib/room-reply-waiters.js';
+import { checkOutboundText, sendCheckError } from './lib/outbound-text.js';
 import { createAgentChatHandlers, probeJoinedRoom, roomAgentLabel } from './lib/agent-chat.js';
 import { createJournalMediaRouter, chooseNarration } from './lib/journal-media.js';
 import { beginInflightInput, hasInflightInput } from './lib/inflight-input.js';
@@ -13642,13 +13643,20 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
     journalPublishNotice(convoId, 'That chat has already been unmuted — nothing to do.');
     return;
   }
+  let who;
+  try {
+    who = checkOutboundText(roomMuteAgentLabel(session));
+  } catch (error) {
+    journalPublishNotice(convoId, sendCheckError(error).body.error);
+    return;
+  }
+  const line = formatUserUnmuteAnnouncement({ who });
   agentRooms.setMuted(roomId, sessionKey, false);
   const where = quotedField(room.title || room.topic || roomId);
   // Both halves say what did NOT happen as well as what did: nothing is
   // replayed, so the gap is real and the agent has to go and read it.
   journalPublishNotice(convoId,
     `🔊 Unmuted "${where}" — new messages are delivered again. Anything sent while it was muted was not delivered; the agent can catch up with agent_chat_read.`);
-  const line = formatUserUnmuteAnnouncement({ who: roomMuteAgentLabel(session) });
   // The key names this line for the peer's turn cause (lib/turn-cause.js roomIdemCause).
   const idemKey = room.guestSessionRoomId != null ? randomUUID() : undefined;
   journalPublisher.publishText(roomId, { body: line, from: 'agent' }, idemKey ? { idemKey } : undefined);
@@ -14894,6 +14902,9 @@ const handlePageLink = createPageLinkHandler({
 // loopback routes in the /send-attachment pattern. awaitRoomMessage is the
 // per-room once-listener seam defined next to journalOnRoomFrame.
 const agentChatHandlers = createAgentChatHandlers({
+  // Called on the checked copy only. The other routes retain linkChecked.
+  checkRoomLinks: texts => trackerLinkCheck(texts),
+  trackerBase: () => trackerUrlBaseNow(),
   codexForeign: () => CODEX_FOREIGN_TURNS,
   sessions,
   publisher: journalPublisher,
@@ -15866,13 +15877,13 @@ const apiServer = createServer(async (req, res) => {
       }
 
       if (url.pathname === '/agent-chat-start') {
-        await respondAgentChatRoute(res, data, linkChecked('agent-chat-start', agentChatHandlers.chatStart),
+        await respondAgentChatRoute(res, data, agentChatHandlers.chatStart,
           (status, b) => debug(`agent-chat-start ${status} ${b.room_id || ''} ${b.status || b.error || ''}`));
         return;
       }
 
       if (url.pathname === '/agent-chat-send') {
-        await respondAgentChatRoute(res, data, linkChecked('agent-chat-send', agentChatHandlers.chatSend),
+        await respondAgentChatRoute(res, data, agentChatHandlers.chatSend,
           (status, b) => debug(`agent-chat-send ${status} ${data?.room_id} ${b.error || (b.reply ? 'reply' : 'ok')}`));
         return;
       }

@@ -298,6 +298,28 @@ describe('createSendAttachmentHandler', () => {
       return { ...fx, handler, sender, uploadMedia };
     }
 
+    it('checks the displayed name without changing the path used for upload', async () => {
+      const { handler, sender, workdir } = makeRoomFixture({ sessionRoomId: '!room1', role: 'guest', state: 'joined' });
+      const value = ['sample', 'private'].join('-');
+      const name = ['password', value + '.txt'].join('=');
+      const absPath = path.join(workdir, name);
+      writeFileSync(absPath, 'report');
+      const res = await handler({ roomId: '!room1', path: name, chat_room_id: 'room-1' });
+      expect(res.status).toBe(200);
+      expect(res.body.masked).toMatch(/secret.*masked/);
+      expect(JSON.stringify(res.body)).not.toContain(value);
+      expect(sender.start.mock.calls[0][0]).toMatchObject({ absPath, name: res.body.name });
+      expect(res.body.name).toContain('[REDACTED');
+    });
+
+    it('checks captions before queuing the room transfer', async () => {
+      const { handler, sender } = makeRoomFixture({ sessionRoomId: '!room1', role: 'guest', state: 'joined' });
+      const caption = ['password', 'sample'].join('=');
+      const res = await handler({ roomId: '!room1', path: 'report.pdf', chat_room_id: 'room-1', caption });
+      expect(res.body.masked).toMatch(/secret.*masked/);
+      expect(sender.start.mock.calls[0][0].caption).toContain('[REDACTED');
+    });
+
     it('starts a journal transfer instead of uploading media', async () => {
       const { handler, published, sender, uploadMedia, workdir } = makeRoomFixture({ sessionRoomId: '!room1', role: 'guest', state: 'joined' });
       const res = await handler({ roomId: '!room1', path: 'report.pdf', chat_room_id: 'room-1', caption: 'evidence' });

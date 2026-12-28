@@ -16,8 +16,11 @@ describe('tracker link check wiring', () => {
   });
 
   it('runs the check in front of every route it lists', () => {
-    expect(index).toContain("linkChecked('agent-chat-start', agentChatHandlers.chatStart)");
-    expect(index).toContain("linkChecked('agent-chat-send', agentChatHandlers.chatSend)");
+    expect(index).toContain('checkRoomLinks: texts => trackerLinkCheck(texts)');
+    for (const name of ['chatStart', 'chatSend']) {
+      expect(index).toContain('respondAgentChatRoute(res, data, agentChatHandlers.' + name + ',');
+    }
+    expect(index).not.toContain("linkChecked('agent-chat-");
     expect(index).toContain('linkChecked(`items/${name}`, itemsHandlers[name])');
     expect(index).toContain('linkChecked(`missions/${name}`, handler)');
     expect(index).toContain('linkChecked(`briefing/${name}`, briefingHandlers[name])');
