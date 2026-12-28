@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createSessionControlHandlers, USER_ONLY_CARRY_ON } from '../lib/session-control-client.js';
+import { createSessionControlHandlers, USER_ONLY_CARRY_ON, userOnlyCarryOnRefusal } from '../lib/session-control-client.js';
 
 function fixture({ coordinator = true, send = true, zoneFor } = {}) {
   const sent = [];
@@ -7,7 +7,7 @@ function fixture({ coordinator = true, send = true, zoneFor } = {}) {
   const sessions = new Map([['!coord', { alive: true, coordinator, journalConvoId: 'coord-convo' }], ['!plain', { alive: true, coordinator: false, journalConvoId: 'plain-convo' }]]);
   const publisher = { sendRoomOp: (f) => { if (send) sent.push(f); return send; } };
   const h = createSessionControlHandlers({ sessions, publisher, zoneFor, journalConvoIdFor: (s) => s.journalConvoId, notify: (c, t) => notices.push([c, t]), pendingTimeoutMs: 100 });
-  return { h, sent, notices };
+  return { h, sent, notices, sessions };
 }
 
 describe('session control client', () => {
@@ -90,6 +90,31 @@ describe('session control client', () => {
     const r = await p;
     expect(r.status).toBe(403);
     expect(r.body.error).toBe(USER_ONLY_CARRY_ON);
+  });
+  it('says what else started the turn when the user\'s tap reached a turn already running', async () => {
+    const { h, sent, sessions } = fixture();
+    sessions.get('!coord').currentTurn = { causes: [{ kind: 'room_message', ref: 'room:r@5', at: 1 }, { kind: 'item_tap', ref: 'item:7@x', at: 2 }], startedAt: 1 };
+    const p = h.carryOn({ roomId: '!coord', target_convo_id: 'tgt', message: 'go' });
+    await new Promise((r) => setTimeout(r, 5));
+    h.onOpError({ code: 'forbidden', ref: 'session_control', detail: 'user_only', requestId: sent[0].request_id });
+    const r = await p;
+    expect(r.status).toBe(403);
+    expect(r.body.error).toContain('was started by a room message as well as the user\'s reply');
+    expect(r.body.error).toContain('Do not retry in this turn');
+    expect(r.body.error).not.toContain('room:r@5');
+  });
+  it('words the user-only refusal by what started the turn', () => {
+    expect(userOnlyCarryOnRefusal(null)).toBe(USER_ONLY_CARRY_ON);
+    expect(userOnlyCarryOnRefusal([{ kind: 'routine' }])).toBe(USER_ONLY_CARRY_ON);
+    expect(userOnlyCarryOnRefusal([{ kind: 'item_tap' }, { kind: 'alert' }, { kind: 'alert' }, { kind: 'other' }]))
+      .toContain('was started by an alert and something else as well as the user\'s reply');
+    expect(userOnlyCarryOnRefusal([{ kind: 'item_tap' }])).toContain('at most ten minutes old');
+    // A typed message leaves no button to offer again.
+    expect(userOnlyCarryOnRefusal([{ kind: 'item_tap' }])).toContain('same button on the same item');
+    for (const causes of [[{ kind: 'user_message' }], [{ kind: 'user_message' }, { kind: 'reminder' }]]) {
+      expect(userOnlyCarryOnRefusal(causes)).toContain('File a question item');
+      expect(userOnlyCarryOnRefusal(causes)).not.toContain('same button');
+    }
   });
   it('maps journal error frames to HTTP statuses and times out without an ack', async () => {
     const { h, sent } = fixture();

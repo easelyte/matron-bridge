@@ -385,6 +385,25 @@ describe('createItemTurnRouter', () => {
     expect(deps.injectBlocks).not.toHaveBeenCalled();
   });
 
+  it('queues a tap that reaches an idle session when the caller says it must wait for its own turn', async () => {
+    const queueWhenIdle = vi.fn(() => true);
+    const steerText = vi.fn(() => false);
+    const { deps, route } = fixture({ queueWhenIdle, steerText });
+    const session = { busy: false, journalConvoId: 'c1' };
+    await route(session, { payload: { ...base, action: 'commented', comment: { id: 'ic', body: 'Go', action: 'Go', created_at: 1000, attachments: [] } } }, { username: 'alice' });
+    expect(queueWhenIdle).toHaveBeenCalledWith(session, expect.objectContaining({ kind: 'item_tap' }));
+    expect(deps.injectBlocks).not.toHaveBeenCalled();
+    expect(deps.queueText).toHaveBeenCalledTimes(1);
+    expect(deps.queueText.mock.calls[0][1].cause).toMatchObject({ kind: 'item_tap' });
+  });
+
+  it('injects into an idle session when the caller does not hold the reply', async () => {
+    const { deps, route } = fixture({ queueWhenIdle: () => false });
+    await route({ busy: false, journalConvoId: 'c1' }, { payload: { ...base, action: 'commented', comment: { id: 'ic', body: 'Go', action: 'Go', created_at: 1000, attachments: [] } } }, { username: 'alice' });
+    expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
+    expect(deps.queueText).not.toHaveBeenCalled();
+  });
+
   it.each(['reply', 'tap', 'created', 'reopened', 'closed'])('steers a busy user %s once without queueing or injecting', async (action) => {
     const steerText = vi.fn(() => true);
     const { deps, route } = fixture({ steerText });

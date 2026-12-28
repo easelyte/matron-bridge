@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, planQueueFlush, tagSentNote, agentBlocks } from '../lib/queue-flush.js';
 import { hasQueuedCompact, isCompactEntry } from '../lib/compact-priority.js';
 import { CodexPromptQueue } from '../lib/codex-prompts.js';
-import { queueCauses, joinHeldTurn, tagCauses, mergeIntoTurn } from '../lib/turn-cause.js';
+import { queueCauses, joinHeldTurn, tagCauses, mergeIntoTurn, ownTurnMustWait } from '../lib/turn-cause.js';
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 function sourceOf(name) {
   const start = source.indexOf(`function ${name}(`);
@@ -14,7 +14,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 function setup() {
   let ack;
   const session = { agent: 'codex', alive: true, busy: true, roomId: 'room', queuedMessages: [], queueNotifications: [], codex: { transport: 'app-server', steer: vi.fn(() => new Promise(resolve => { ack = resolve; })), interrupt: vi.fn() } };
-  const context = vm.createContext({ plain: () => undefined, AGENT_CODEX: 'codex', claudeSteerEligible: () => false, hasQueuedCompact, isCompactEntry, markJournalOrigin, planQueueFlush, tagSentNote, agentBlocks, runQueuedCleanup, queueCauses, joinHeldTurn, tagCauses, mergeIntoTurn, console,
+  const context = vm.createContext({ plain: () => undefined, AGENT_CODEX: 'codex', claudeSteerEligible: () => false, hasQueuedCompact, isCompactEntry, markJournalOrigin, planQueueFlush, tagSentNote, agentBlocks, runQueuedCleanup, queueCauses, joinHeldTurn, tagCauses, mergeIntoTurn, ownTurnMustWait, console,
     sessions: new Map([['room', session]]), pendingMediaMirror: () => [], journalMirrorUserMedia: vi.fn(),
     commitDispatchedUserTurn: vi.fn(), journalPublishUserItem: vi.fn(), finalizeSentQueue: vi.fn(),
     journalPublishNotice: vi.fn(), journalConvoIdFor: () => 'convo', dispatchDeferredCommand: vi.fn(), flushPendingSessionQueue: vi.fn(), maybeFlushRoomDelivery: vi.fn(),

@@ -918,7 +918,7 @@ When a Claude spawn has no `--effort` flag or known room level, the bridge seeds
 Two switches decide which messages steer:
 
 - Messages typed in a conversation queue in Matron by default. With `MATRON_CLAUDE_QUEUE_IN_MATRON=0` they steer.
-- Replies and one-tap answers on tracker items steer by default. With `MATRON_CLAUDE_QUEUE_ITEM_REPLIES=1` they queue. People often answer an item away from its conversation, where there is no queued card to tap Send on, so the reply would otherwise wait for the whole turn.
+- Replies and one-tap answers on tracker items steer by default. With `MATRON_CLAUDE_QUEUE_ITEM_REPLIES=1` they queue. People often answer an item away from its conversation, where there is no queued card to tap Send on, so the reply would otherwise wait for the whole turn. The Coordinator's session is the exception: a reply or tap on one of its items waits for the running turn to end and starts a turn of its own, unless the user started the running turn too. The journal lets the Coordinator act for the user only in a turn the user started, and a reply that joined a turn a room message or a routine started would not count.
 
 What counts as an item reply that steers:
 
