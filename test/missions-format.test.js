@@ -298,6 +298,9 @@ describe('a handed-over mission', () => {
     expect(out).toContain('yEND');
     expect(out.split(/[\n\r\u0085\u2028\u2029]/).filter((l) => l.startsWith('Open items:'))).toHaveLength(1);
   });
+  it('keeps a Windows line break as one break', () => {
+    expect(show([{ ...brief, body: 'one\r\ntwo' }])).toContain('words:\n  | one\n  | two');
+  });
   // Anyone can write the title; only the journal writes the row this way.
   it.each([
     ['posted from a chat', { seq: 12 }],
