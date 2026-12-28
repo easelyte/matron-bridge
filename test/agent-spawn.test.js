@@ -303,7 +303,9 @@ describe('createAgentSpawnHandlers', () => {
     it('causes: the calling session\'s current turn causes ride on the frame verbatim', async () => {
       const { handlers, sent, sessions } = mk();
       const causes = [{ kind: 'user_message', ref: 'convo-1:12', at: 1000 }, { kind: 'reminder', at: 1001 }];
-      sessions.get('sess-1').currentTurn = { causes, startedAt: 999 };
+      // What a memory write would send instead (the reply the agent has read)
+      // is for memory writes only: a spawn ask carries the whole turn's.
+      sessions.get('sess-1').currentTurn = { causes, startedAt: 999, userInputRead: [causes[0]] };
       const p = handlers.sessionStart(good);
       expect(sent[0]).toEqual({
         op: 'spawn_request',
