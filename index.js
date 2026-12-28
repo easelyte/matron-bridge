@@ -6934,7 +6934,14 @@ function handleClaudeEvent(session, event) {
         // steer hold was waiting for exactly this (marks the oldest waiting
         // steered message started even on a CLI that never reported it).
         session._turnInitSeen = true;
-        noteSteerTurnOpened(session, { onStarted: (entry) => commitSteeredMessage(session, entry) });
+        noteSteerTurnOpened(session, {
+          onStarted: (entry) => {
+            // Read by inference only, so what the agent read last is unclear
+            // until the CLI reports `started` for it.
+            noteInputRead(session, null);
+            commitSteeredMessage(session, entry);
+          },
+        });
         steerQueuedIntoOpenTurn(session);
       } else if (event.subtype === 'compact' || event.subtype === 'context_compaction') {
         // Cooldown: don't send compaction messages more than once per 60s
@@ -7233,6 +7240,8 @@ function handleClaudeEvent(session, event) {
       applySteerLifecycle(session, event, {
         onStarted: (entry) => commitSteeredMessage(session, entry),
         onRead: (entry) => noteInputRead(session, entry.causes),
+        // Something was read, and what came last is not known any more.
+        onUnclear: () => noteInputRead(session, null),
         onCancelled: (entry) => requeueCancelledSteer(session, entry),
       });
       // A hold whose only waiting message was cancelled has no turn coming.

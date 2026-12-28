@@ -172,13 +172,29 @@ describe('moving a long step aside for a steered message', () => {
     expect(h.session._replyBackgroundRequests.size).toBe(0);
   });
 
-  it('forgets its open requests when the process is replaced', async () => {
+  it('still hears a refusal that comes after the turn has ended', async () => {
     const h = setup();
     h.steerOne('a');
     await tick(20_000);
-    expect(h.session._replyBackgroundRequests.size).toBe(1);
     steer.resetClaudeSteer(h.session);
-    expect(h.answer('error')).toBe(false);
+    expect(h.answer('error')).toBe(true);
+    h.steerOne('b');
+    await tick(100_000);
+    expect(h.lines).toHaveLength(1);
+  });
+
+  it('does not take the refusal of a replaced process for the new one, and keeps none of its requests', async () => {
+    const h = setup();
+    h.steerOne('a');
+    await tick(20_000);
+    const [old] = h.lines;
+    steer.resetClaudeSteer(h.session);
+    h.session.proc = { stdin: { write: h.write, writable: true } };
+    h.answer('error', old);
     expect(h.log).not.toHaveBeenCalled();
+    h.steerOne('b');
+    await tick(20_000);
+    expect(h.lines).toHaveLength(2);
+    expect(h.session._replyBackgroundRequests.size).toBe(1);
   });
 });

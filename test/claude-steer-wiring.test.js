@@ -2024,6 +2024,23 @@ describe('memory writes after the user replies mid-turn', () => {
     expect(kinds(causesForMemoryWrite(h.session))).toEqual(WHOLE);
   });
 
+  it.each([
+    ['completes with no started', (h) => h.context.handleClaudeEvent(h.session, lifecycle('completed', 'steer-uuid-2'))],
+    ['opens a held turn by inference', (h) => {
+      h.context.handleClaudeEvent(h.session, lifecycle('queued', 'steer-uuid-2'));
+      h.context.handleClaudeEvent(h.session, result());
+      h.context.handleClaudeEvent(h.session, { type: 'system', subtype: 'init' });
+    }],
+  ])('forgets it when a room message written before it was read %s', (_name, run) => {
+    const h = running();
+    h.context.sendToSession(h.session, [{ type: 'text', text: 'peer says' }],
+      { skipJournalMirror: true, causes: [{ kind: 'room_message', ref: 'room:r@1', at: 2 }] });
+    h.context.handleClaudeEvent(h.session, lifecycle('started'));
+    expect(causesForMemoryWrite(h.session)).toEqual(userCause);
+    run(h);
+    expect(kinds(causesForMemoryWrite(h.session))).toEqual([...WHOLE, 'room_message']);
+  });
+
   it('forgets it when a bridge message with no cause goes into the turn', () => {
     const h = running();
     h.context.handleClaudeEvent(h.session, lifecycle('started'));
