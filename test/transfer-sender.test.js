@@ -36,6 +36,69 @@ function startArgs(fx, extra = {}) {
 }
 
 describe('transfer sender', () => {
+  it('refuses to create a transfer when a resumed caption cannot be checked', async () => {
+    const fx = fixture();
+    const client = fakeClient();
+    const notify = vi.fn();
+    const job = startArgs(fx, { transferId: null });
+    writeFileSync(fx.stateFile, JSON.stringify({ jobs: { demo: job } }));
+    const sender = createTransferSender({
+      client, notify, stateFile: fx.stateFile, log: silent,
+      redact: () => { throw new Error('redactor failed'); },
+    });
+    await sender.resumeAll();
+    expect(client.create).not.toHaveBeenCalled();
+    expect(notify.mock.calls[0][0].text).toMatch(/message was not sent/i);
+    expect(readState(fx.stateFile).jobs).toEqual({});
+  });
+
+  it.each([true, false])('tracks an existing transfer with safe notices despite a failed check (uploaded %s)', async uploaded => {
+    const fx = fixture();
+    const client = fakeClient();
+    const notify = vi.fn();
+    const job = startArgs(fx, { name: ['password', 'sample'].join('='), transferId: 'tr-1', uploaded, noticeKind: 'card', sha256: sha(fx.bytes), chunkBytes: 4 });
+    writeFileSync(fx.stateFile, JSON.stringify({ jobs: { demo: job } }));
+    const sender = createTransferSender({ client, notify, onCreated: notify, stateFile: fx.stateFile, log: silent,
+      chunkBytes: 4, redact: () => { throw Error('unavailable'); } });
+    await sender.resumeAll();
+    expect(client.create).not.toHaveBeenCalled();
+    expect(client.status).toHaveBeenCalledWith('tr-1');
+    expect(readState(fx.stateFile).jobs.demo.transferId).toBe('tr-1');
+    expect(sender.onFrame({ kind: 'transfer', event: 'declined', transfer_id: 'tr-1' })).toBe(true);
+    expect(JSON.stringify(notify.mock.calls)).not.toMatch(/sample|not sent|queued transfer/);
+    expect(notify.mock.calls.at(-1)[0].text).toContain('declined');
+  });
+
+  it('skips the caption for an existing transfer and keeps its delivery frame', async () => {
+    const fx = fixture();
+    const client = fakeClient();
+    const notify = vi.fn();
+    const redact = vi.fn(() => 'safe.txt');
+    const job = startArgs(fx, { transferId: 'tr-1', uploaded: true, caption: ['password', 'sample'].join('=') });
+    writeFileSync(fx.stateFile, JSON.stringify({ jobs: { demo: job } }));
+    const sender = createTransferSender({ client, notify, stateFile: fx.stateFile, log: silent, redact });
+    await sender.resumeAll();
+    expect(redact).not.toHaveBeenCalledWith(job.caption);
+    expect(notify).not.toHaveBeenCalled();
+    expect(sender.onFrame({ kind: 'transfer', event: 'delivered', transfer_id: 'tr-1' })).toBe(true);
+    expect(readState(fx.stateFile).jobs).toEqual({});
+  });
+
+  it('checks legacy names and captions before creating a resumed transfer', async () => {
+    const fx = fixture();
+    const client = fakeClient();
+    const note = ['password', 'queuedBeforeUpgrade'].join('=');
+    const job = startArgs(fx, { name: note + '.txt', caption: note, transferId: null });
+    writeFileSync(fx.stateFile, JSON.stringify({ jobs: { demo: job } }));
+    const sender = createTransferSender({ client, scan: cleanScan, stateFile: fx.stateFile, log: silent, chunkBytes: 4 });
+    await sender.resumeAll();
+    const wire = client.create.mock.calls[0][0];
+    expect(wire.name).toContain('[REDACTED');
+    expect(wire.reason).toContain('[REDACTED');
+    expect(JSON.stringify(client.create.mock.calls)).not.toContain(note);
+    expect(readState(fx.stateFile).jobs.demo.absPath).toBe(fx.absPath);
+  });
+
   it('uses 32 MiB chunks by default', () => {
     expect(TRANSFER_CHUNK_BYTES).toBe(33554432);
   });
