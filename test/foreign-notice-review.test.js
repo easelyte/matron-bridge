@@ -580,7 +580,7 @@ describe('outbound foreign text', () => {
     const r = rig();
     const s = sessionIn(r, roomTurn);
     const ask = message => r.fs.requestAction(s, { tool_name: 'Bash', tool_input: { command: message }, why: 'review' });
-    for (const text of ['API_KEY: ' + value + '/suffix', 'https://app.example/?password=a|b|c&next=1']) {
+    for (const text of ['Cookie: theme=light; sid=x', 'Set-Cookie: theme=light; jwt=x', 'Authorization: token x', 'curl -u demo:sample', 'API_KEY: ' + value + '/suffix', 'https://app.example/?password=a|b|c&next=1']) {
       expect((await ask(text)).status).toBe(422);
     }
     expect(r.created).toHaveLength(0);

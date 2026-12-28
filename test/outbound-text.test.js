@@ -178,12 +178,71 @@ describe('explicit assignments in room messages', () => {
   });
 });
 
+describe('room credentials', () => {
+  it.each(['Token', 'Digest', 'ApiKey', 'AWS4-HMAC-SHA256', 'Custom', 'Basic', 'Bearer', ''])('masks the complete %s header', scheme => {
+    const value = [scheme, seed + ', extra=tail'].filter(Boolean).join(' ');
+    for (const key of ['Authorization', 'Proxy-Authorization', 'Bearer']) {
+      expect(displayed(prose(key + ': ' + value + '\nnext'))).toBe(key + ': <mask>\nnext');
+      expect(displayed(prose(JSON.stringify({ [key]: value, other: 1 })))).toBe(JSON.stringify({ [key]: '<mask>', other: 1 }));
+    }
+  });
+
+  it('resumes at header boundaries and checks later assignments', () => {
+    for (const quote of ['"', "'", '`']) {
+      const prefix = 'curl -H ' + quote + 'Authorization: ';
+      expect(displayed(prose(prefix + 'token ' + seed + quote + ' -v'))).toBe(prefix + '<mask>' + quote + ' -v');
+    }
+    expect(displayed(prose("Authorization: 'token " + seed + "'\nnext"))).toBe("Authorization: '<mask>'\nnext");
+    expect(displayed(prose('authorization: see [docs](https://example.org) token=x'))).toBe('authorization: <mask> [docs](https://example.org) token=<mask>');
+  });
+
+  it('keeps quoted scheme parameters inside the header and stops at the enclosing quote', () => {
+    const digest = 'Digest username="demo", response="' + seed + '", nonce="tail"';
+    expect(displayed(prose('Authorization: ' + digest + '\nnext'))).toBe('Authorization: <mask>\nnext');
+    expect(displayed(prose("curl -H 'Authorization: " + digest + "' -v"))).toBe("curl -H 'Authorization: <mask>' -v");
+    const json = JSON.stringify({ Authorization: digest, keep: true });
+    expect(displayed(prose(json))).toBe('{"Authorization":"<mask>","keep":true}');
+    expect(displayed(prose('Authorization: pending review\nnext'))).toBe('Authorization: <mask>\nnext');
+  });
+
+  it.each(['Cookie', 'Set-Cookie'])('checks every %s pair', key => {
+    const line = key + ': theme=light; sid=x; locale=en; other=' + seed + '; connect.sid=y; Secure; HttpOnly';
+    expect(displayed(prose(line))).toBe(key + ': theme=light; sid=<mask>; locale=en; other=<mask>; connect.sid=<mask>; Secure; HttpOnly');
+    expect(displayed(prose(key + ': theme=light; Secure; sid="x"; Path=/'))).toBe(key + ': theme=light; Secure; sid="<mask>"; Path=/');
+    for (const name of ['sess', 'session', 'auth', 'token', 'jwt', 'csrf', 'sessionid', 'PHPSESSID']) {
+      const prefix = key + ': theme=light; ' + name + '=';
+      expect(displayed(prose(prefix + 'x; Path=/'))).toBe(prefix + '<mask>; Path=/');
+    }
+  });
+
+  it('covers curl logins and cookie strings, not container user ids', () => {
+    const value = 'q7Zk29fLmXw8Tn4B';
+    for (const text of [`curl --user bob:${value} https://host.example`, `curl --user "bob:${value}"`,
+      `curl -b "theme=light; sid=${value}" https://host.example`, `connect.sid=${value}`]) {
+      expect(prose(text)).not.toContain(value);
+    }
+    for (const text of ['docker run --user 1000:1000 app', 'docker run -u 1000:1000 app', 'chown --user app:staff',
+      'sid: pending', 'session_id: 3f2b8c1e-0a4d-4a5e-9b7c-2d1e6f7a8b9c']) {
+      expect(prose(text)).toBe(text);
+    }
+  });
+
+  it.each(['X-Api-Key: ', 'X-Auth-Token: ', 'Private-Token: ', 'curl -u user:', 'curl --password '])('covers %s', prefix => {
+    expect(prose(prefix + seed)).not.toContain(seed);
+  });
+
+  it('preserves ordinary labels', () => {
+    const text = 'session: 5 PM, auth: done, Cookie: theme=light; locale=en';
+    expect(prose(text)).toBe(text);
+  });
+});
+
 describe('bounded send scans', () => {
   const size = 256 * 1024;
   const cases = [
     ['punctuation with final letter', 'token: ' + '!'.repeat(size - 8) + 'a'],
     ...[...'!?.)]\x60=:;|&+-_./\\\'",$ \t\r\n'].map(char => [JSON.stringify(char), char.repeat(size)]),
-    ...['password=see [', 'session=https://host.example/?session=a&', 'token:', 'a=', 'api_key=', 'session: ', 'token=!', 'API_KEY=x ', 'token:"\\\\', '-----BEGIN PRIVATE KEY-----\n'].map(
+    ...['Cookie: a=b; ', 'Authorization: see [', 'curl -u x ', 'password=see [', 'session=https://host.example/?session=a&', 'token:', 'a=', 'api_key=', 'session: ', 'token=!', 'API_KEY=x ', 'token:"\\\\', '-----BEGIN PRIVATE KEY-----\n'].map(
       word => [JSON.stringify(word), word.repeat(Math.ceil(size / word.length)).slice(0, size)]),
   ];
   it.each(cases)('checks a 256 KiB run of %s under 500 ms', (_, message) => {

@@ -2830,6 +2830,21 @@ describe('mute wiring (source inspection)', () => {
     expect(body).toMatch(/kind: ROOM_MUTE_KIND/);
   });
 
+  it('honours the unmute tap even if checking the label throws', () => {
+    const setMuted = vi.fn();
+    const publishText = vi.fn();
+    runInNewContext(fnBody('resolveRoomMuteTap') + "\nresolveRoomMuteTap({}, { roomId: 'room', sessionKey: 's' });", {
+      journalConvoIdFor: () => 'convo', journalPublishNotice: vi.fn(),
+      agentRooms: { get: () => ({}), isMuted: () => true, setMuted },
+      roomMuteAgentLabel: () => 'unchecked', checkOutboundText: () => { throw new Error('failed'); },
+      sendCheckError: () => ({ body: { error: 'failed' } }),
+      quotedField: String, formatUserUnmuteAnnouncement: ({ who }) => who,
+      journalPublisher: { publishText },
+    });
+    expect(setMuted).toHaveBeenCalledWith('room', 's', false);
+    expect(publishText.mock.calls[0][1].body).toBe('An agent');
+  });
+
   it('the tap resolver re-checks the mute before claiming it unmuted anything', () => {
     const body = fnBody('resolveRoomMuteTap');
     const guard = body.indexOf('!agentRooms.isMuted(roomId, sessionKey)');
@@ -3261,6 +3276,31 @@ describe('chatStart with a person (talk request)', () => {
     expect(res.body.note).toMatch(/room's own conversation, "[^"]*👤 bob — cover editor"/);
     expect(res.body.note).toMatch(/not in your session's chat/);
     expect(res.body.note).toMatch(/For you/);
+  });
+
+  it('expires the old ask without promising a replacement when the next check fails', async () => {
+    const personRoomState = async () => ({ status: 404 });
+    const redact = text => {
+      if (text === 'second request') throw new Error('check failed');
+      return text;
+    };
+    const f = makeFixture({ inviteOutcome: { kind: 'pending_quiet' }, personRoomState, redact });
+    const first = await f.handlers.chatStart(talk);
+    const again = await f.handlers.chatStart({ ...talk, justification: 'second request' });
+    expect(again.status).toBe(503);
+    expect(f.invites.invite).toHaveBeenCalledTimes(1);
+    const lines = f.calls.filter(c => c.call === 'publishText' && c.convoId === first.body.room_id);
+    expect(lines.at(-1).payload.body).toMatch(/no longer open/);
+    expect(lines.at(-1).payload.body).not.toContain('new room');
+  });
+
+  it.each([talk, { roomId: '!sess', target_convo_id: 'convo-remote', justification: 'review', message: 'hi' }])('reports only an accepted opening on invite failure %#', async data => {
+    for (const accepted of [false, true]) {
+      const f = makeFixture({ inviteOutcome: { kind: 'error', code: 'offline' }, publisher: { publishText: () => accepted } });
+      const res = await f.handlers.chatStart(data);
+      expect(res.body.error).toBeTruthy();
+      expect(res.body.opening_posted).toBe(accepted || undefined);
+    }
   });
 
   it('a repeat ask whose first is still waiting on the user\'s card says so, posts nothing and raises nothing', async () => {
