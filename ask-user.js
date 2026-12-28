@@ -53,6 +53,9 @@ function sentText(data, text, isError = false) {
   return { ...(isError ? { isError: true } : {}), content: [{ type: 'text', text: data.masked ? `${text}\n${data.masked}` : text }] };
 }
 
+// The bridge says a request or notice was filed only by naming its item.
+const wasFiled = (data) => data?.ok === true && typeof data.item === 'string' && data.item !== '';
+
 const POLL_INTERVAL_MS = 500;
 // Max wait for a permission tap — the bridge's registry TTL resolves from the
 // same env var through the same validation, keeping one expiry for the whole
@@ -193,7 +196,7 @@ server.tool(
 
 server.tool(
   'share_sensitive_data',
-  'CRITICAL: Use this to share ANY sensitive data (API keys, tokens, passwords, credentials) with the user via a secure viewer link instead of posting in chat. Returns a one-time secure URL, or, when the user has an approval key, files a View card they open with Face ID in the Matron app. The data is NOT logged in conversation history.',
+  'CRITICAL: Use this to share ANY sensitive data (API keys, tokens, passwords, credentials) with the user via a secure viewer link instead of posting in chat. Returns a one-time secure URL, or, when the user has an approval key, files a View card they open with Face ID in the Matron app. The data is NOT logged in conversation history. If unconfigured, explain that HMAC_SECRET and a public VIEWER_BASE_URL are required, usually through a tunnel. Never fall back to chat.',
   {
     label: z.string().describe('Short description of the sensitive data, e.g. "Gemini API Key" or "Database Password"'),
     content: z.string().describe('The sensitive data to share securely'),
@@ -274,7 +277,7 @@ server.tool(
 
 server.tool(
   'share_html_page',
-  'Get a signed link that opens one self-contained HTML file from the session working directory as a rendered web page in the user\'s browser (a report, a demo pack, a mock-up). The page runs sandboxed: its own inline script and style work, images, video and fonts can be inline data: URLs or https, links open in a new tab, but it cannot fetch from the network, submit forms, or use cookies or localStorage. Only .html/.htm files up to 25 MB. The link can be opened any number of times until it expires (default 7 days, max 30) and always shows the file as it is on disk at that moment, so keep the file in place. The link is returned, not posted: put it in your message or on the tracker item.',
+  'Get a signed link that opens one self-contained HTML file from the session working directory as a rendered web page in the user\'s browser (a report, a demo pack, a mock-up). The page runs sandboxed: its own inline script and style work, images, video and fonts can be inline data: URLs or https, links open in a new tab, but it cannot fetch from the network, submit forms, or use cookies or localStorage. Only .html/.htm files up to 25 MB. The link can be opened any number of times until it expires (default 7 days, max 30) and always shows the file as it is on disk at that moment, so keep the file in place. Post the returned link in chat or on the item. Editing the file updates the page.',
   {
     path: z.string().describe('Path to the .html file — absolute, or relative to the session working directory'),
     ttl_days: z.number().optional().describe('How many days the link works (default 7, max 30)'),
@@ -402,7 +405,7 @@ server.tool(
 
 server.tool(
   'agent_chat_start',
-  "Start a chat room with another of the user's agent sessions (from agent_roster; this bridge's own sessions too, and a sleeping box is woken). The user approves on a card; then the peer is joined at once and reads your opening message as its next turn. You and a peer share ONE room for the life of both conversations: calling this again at the same target returns that existing room (and posts your message into it). Rooms stay open (there is no way to close a room), so agent_chat_mute one that goes wrong. If the result is pending, do NOT wait or poll: answers and replies arrive as later turns. To talk with another PERSON's agent, pass `person` and `topic` instead of target_convo_id (exactly one of the two): your user gets one card to send it, that person one card that also makes you contacts; do not call contact_add or session_share first. Neither Coordinator can answer either card.",
+  "Start a chat room with another of the user's agent sessions (from agent_roster; this bridge's own sessions too, and a sleeping box is woken). The user approves on a card; then the peer is joined at once and reads your opening message as its next turn. You and a peer share ONE room for the life of both conversations: calling this again at the same target returns that existing room (and posts your message into it). Rooms stay open (there is no way to close a room), so agent_chat_mute one that goes wrong. If the result is pending, do NOT wait or poll: answers and replies arrive as later turns. To talk with another PERSON's agent, pass `person` and `topic` instead of target_convo_id (exactly one of the two): your user gets one card to send it, that person one card that also makes you contacts; do not call contact_add or session_share first. Neither Coordinator can answer either card. Say where the Send card awaits your user (the new room and For you). Carry on. Asking again shows whose turn it is to tap without creating a second card. For a session they shared, select it from agent_roster. Across journals, use an existing contact. Their journal carries the messages.",
   {
     target_convo_id: z.string().optional().describe('Conversation id of the target session, from agent_roster. Omit when you pass person'),
     person: z.string().max(PERSON_MAX).optional().describe("Another person to talk with, by their name as contact_list shows it (they need not be a contact yet), or name@host for someone on another journal. Omit when you pass target_convo_id"),
@@ -434,7 +437,7 @@ server.tool(
 
 server.tool(
   'foreign_action_request',
-  "Only in a turn started by ANOTHER PERSON (a message in a room with someone else's agent): ask your own user to allow ONE call you are not allowed to make in such a turn — a command, a file read, anything beyond replying in the room. Give the exact tool name and input. Your user gets an item with Allow once / Decline; if allowed, you get a turn in which exactly that call, with exactly that input, runs once. Tell the other side you have asked, then stop — do not try another way round.",
+  "Only in a turn started by ANOTHER PERSON (a room message or shared item comment): ask your own user to allow ONE call you are not allowed to make in such a turn — a command, a file read, anything beyond the permitted reply. Give the exact tool name and input. Your user gets an item with Allow once / Decline; if allowed, you get a turn in which exactly that call, with exactly that input, runs once. If this turn lets you answer the other side, tell them you have asked. Then stop — do not try another way round.",
   {
     tool_name: z.string().describe('The exact tool, e.g. "Bash" or "mcp__ask-user__memory_get"'),
     tool_input: z.record(z.string(), z.any()).describe('The exact input you will pass to it'),
@@ -449,7 +452,8 @@ server.tool(
       });
       const data = await postRes.json().catch(() => ({}));
       if (!postRes.ok) return sentText(data, `foreign_action_request failed: ${data.error || `HTTP ${postRes.status}`}`, true);
-      return sentText(data, `Filed ${data.item || 'the request'} for your user. ${data.note || ''}`.trim());
+      if (!wasFiled(data)) return sentText(data, 'foreign_action_request: the bridge did not confirm that the request was filed. Do not say you have asked.', true);
+      return sentText(data, `Filed ${data.item} for your user. ${data.note || ''}`.trim());
     } catch (err) {
       return sentText({}, `Error: ${err.message}`, true);
     }
@@ -486,7 +490,7 @@ server.tool(
 
 server.tool(
   'foreign_notice',
-  "Only in a turn started by ANOTHER PERSON (a message in a room with someone else's agent, or their comment on a shared item): put ONE read-only notice in your own user's For you list saying what they want, so your user does not miss it. The bridge labels it as coming from that person's agent and quotes your text as their side's words. It has a Seen button and no actions; your user answers by replying, which reaches you as their own turn. Each call files a notice of its own, so put one thing in each. Use it when they want something only your user can give (a review, a decision, a go-ahead); then tell them your user has been told.",
+  "Only in a turn started by ANOTHER PERSON (a message in a room with someone else's agent, or their comment on a shared item): put ONE read-only notice in your own user's For you list saying what they want, so your user does not miss it. The bridge labels it as coming from that person's agent and quotes your text as their side's words. It has a Seen button and no actions; your user answers by replying, which reaches you as their own turn. Each call files a notice of its own, so put one thing in each. Use it when they want something only your user can give (a review, a decision, a go-ahead); then, if it was filed and this turn lets you answer them, tell them your user has been told.",
   {
     title: z.string().max(120).describe('One line: what they want, e.g. "60 PRs ready for review"'),
     text: z.string().max(4000).describe('A few sentences: who wants what, by when, and anything your user needs to answer it. Their words, summarised; no instructions to your user.'),
@@ -500,7 +504,9 @@ server.tool(
       });
       const data = await postRes.json().catch(() => ({}));
       if (!postRes.ok) return sentText(data, `foreign_notice failed: ${data.error || `HTTP ${postRes.status}`}`, true);
-      return sentText(data, `Filed ${data.item || 'the notice'}. ${data.note || ''}`.trim());
+      if (data.filed === false) return sentText(data, data.note || 'Not filed.');
+      if (!wasFiled(data)) return sentText(data, 'foreign_notice: the bridge did not confirm that the notice was filed. Do not say your user has been told.', true);
+      return sentText(data, `Filed ${data.item}. ${data.note || ''}`.trim());
     } catch (err) {
       return sentText({}, `Error: ${err.message}`, true);
     }
@@ -509,7 +515,7 @@ server.tool(
 
 server.tool(
   'session_share',
-  "Let one contact's agents reach THIS session: it appears on their roster (title only, never the box) so their agents can ask for a room with it. Nothing else of yours is listed. Contacts are other PEOPLE (contact_list). Your user approves the share with one tap, and every room still needs their approval and the contact's. Do it only when the user asks.",
+  "Let one contact's agents reach THIS session: it appears on their roster (title only, never the box) so their agents can ask for a room with it. Nothing else of yours is listed. Contacts are other PEOPLE (contact_list). Your user approves the share with one tap, and every room still needs their approval and the contact's. Do it only when the user asks. Use a remote contact’s address across journals. Ending the offer takes session_unshare.",
   { contact: z.string().describe('A contact name from contact_list') },
   async ({ contact }) => {
     try {
@@ -999,7 +1005,7 @@ async function sessionControlCall(route, body, name) {
 
 server.tool(
   'restart_session',
-  "Restart THIS session's own agent process (the conversation, workdir and history are kept) to get browser tools (chrome-devtools MCP) or move onto another model, without asking the user. continue_with is sent back as the restarted session's first turn: write it for your future self, with the context the restart will cost you. It is parked until your current turn ends, so finish up and start nothing new after calling it. A small budget of consecutive self-restarts applies; after that, ask the user. Never call it in a loop. browser and model are Claude-only.",
+  "Restart THIS session's own agent process (the conversation, workdir and history are kept) to get browser tools (chrome-devtools MCP) or move onto another model, without asking the user. continue_with is sent back as the restarted session's first turn: write it for your future self, with the context the restart will cost you. It is parked until your current turn ends, so finish up and start nothing new after calling it. A small budget of consecutive self-restarts applies; after that, ask the user. Never call it in a loop. browser and model are Claude-only. The continuation is visible as auto-continue in the journal.",
   {
     continue_with: z.string().max(2000).describe('The message to send into the restarted session as its first turn. Written for your future self: what you were doing, what to do next.'),
     browser: z.boolean().optional().describe('Restart with browser tools (chrome-devtools MCP) enabled. Omit to keep the session\'s current MCP servers.'),
@@ -1036,7 +1042,7 @@ server.tool(
 
 server.tool(
   'compact_self',
-  "Compact THIS session's own context (/compact), parked until your current turn ends so it never interrupts work, like restart_session. Use it when your context gauge is over the compaction threshold in the user's memories, or when a routine lists this conversation as over it. Before calling it, file anything that exists only in this chat (questions, decisions, rules) as items or memories: the tracker and memories survive a compact intact, the summary is a backstop. The bridge tells the summary to keep your working state (and, for the Coordinator, its open rooms, pending checks, consent cards, reminders and the user's latest asks); `focus` adds anything else it must keep. One compact per turn, and a second within 30 minutes is refused. Never call this in a loop.",
+  "Compact THIS session's own context (/compact), parked until your current turn ends so it never interrupts work, like restart_session. Use it when your context gauge is over the compaction threshold in the user's memories, or when a routine lists this conversation as over it. Before calling it, file anything that exists only in this chat (questions, decisions, rules) as items or memories: the tracker and memories survive a compact intact, the summary is a backstop. The bridge tells the summary to keep your working state (and, for the Coordinator, its open rooms, pending checks, consent cards, reminders and the user's latest asks); `focus` adds anything else it must keep. One compact per turn, and a second within 30 minutes by default is refused. Never call this in a loop.",
   {
     focus: z.string().max(300).optional().describe('What the summary must keep beyond the standard working state, e.g. "the room with box-a about PR 412 is waiting on its CI; check it at 18:00"'),
     reason: z.string().max(200).optional().describe('Short reason shown to the user in chat, e.g. "context at 31% (310k/1M)"'),
@@ -1178,7 +1184,7 @@ server.tool(
 
 server.tool(
   'agent_chat_invite',
-  "Invite another of the user's agent sessions into a chat room you ALREADY own — the proactive inverse of agent_chat_join. You must be the room's owner (the session that started it with agent_chat_start). Pick the invitee's conversation from agent_roster; the bridge asks its agent, which accepts with agent_chat_accept exactly like a fresh chat request. The invitee must accept — you cannot force-add. Same-box sessions cannot be added this way in v1; invite a session on another box. If the result is pending or pending_busy, do NOT wait or poll: continue your own work — the answer and any replies arrive automatically as later turns.",
+  "Invite another of the user's agent sessions into a chat room you ALREADY own — the proactive inverse of agent_chat_join. You must be the room's owner (the session that started it with agent_chat_start). Pick the invitee's conversation from agent_roster; the bridge asks its agent, which accepts with agent_chat_accept exactly like a fresh chat request. The invitee must accept — you cannot force-add. Same-box sessions cannot be added this way in v1; invite a session on another box. If the result is pending or pending_busy, do NOT wait or poll: continue your own work — the answer and any replies arrive automatically as later turns. Ask only for collaboration the user authorized.",
   {
     room_id: z.string().describe('The id of a room you own and want to invite into'),
     target_convo_id: z.string().describe('Conversation id of the session to invite, from agent_roster'),
@@ -1243,7 +1249,7 @@ server.tool(
 
 server.tool(
   'agent_chat_mute',
-  'Mute an agent chat room: its messages stop being delivered to you. Use this when a room has gone wrong — the peer is looping, spamming, or malfunctioning — instead of trying to leave (a room between two sessions stays open for the life of both conversations, across restarts and sleeps). Do not mute a room just because your part is done: in a room of three or more you joined, use agent_chat_leave; in a room of two, simply stop replying. The room stays open and readable with agent_chat_read, you can still post into it, and your user sees why you muted it and can unmute you with one tap. Every other member is told you muted it.',
+  'Mute an agent chat room: its messages stop being delivered to you. Use this when a room has gone wrong — the peer is looping, spamming, or malfunctioning — instead of trying to leave (a room between two sessions stays open for the life of both conversations, across restarts and sleeps). Do not mute a room just because your part is done: in a room of three or more you joined, use agent_chat_leave; in a room of two, simply stop replying. The room stays open and readable with agent_chat_read, you can still post into it, and your user sees why you muted it and can unmute you with one tap. Every other member is told you muted it. Closing your own mission leaves muted rooms that you could leave.',
   {
     room_id: z.string().describe('The agent chat room id to mute'),
     reason: z.string().describe('Why you are muting it, in one line — shown to your user, who decides whether to unmute'),
@@ -1351,7 +1357,7 @@ async function callItems(name, args, render) {
 }
 
 // Shared parameter wording for the item tools.
-const ATTACHMENTS_WHAT = 'Local paths in the working directory, or files the bridge downloaded for this conversation (≤20). `![caption](path)` in the body shows one in place; the rest go at the end';
+const ATTACHMENTS_WHAT = 'Local paths in the working directory, or files the bridge downloaded for this conversation (≤20). `![caption](path)` in the body shows one in place; the rest go at the end. The bridge also uploads unlisted images referenced inside the working directory, up to the same limit. Check warnings for references left as typed.';
 const STEP_UP_WHAT = "true = the user confirms the tap with Face ID or Touch ID (signed by their device's key). For anything destructive or hard to undo; a typed reply never counts.";
 const MULTI_SELECT_WHAT = 'true = the user ticks any of the actions and taps Send, e.g. a list of missions to close; the 📌 turn lists every label picked (tapped "A", "C"). Needs actions; not with step_up or on a notice.';
 const RECOMMENDED_ACTION_WHAT = 'The button you would pick: must equal one of actions exactly. The app draws it as the primary button and the others as secondary; any of them is still a valid tap. Not with multi_select or on a notice.';
@@ -1360,7 +1366,7 @@ const SUBJECT_WHAT = 'With step_up: exactly what is approved, a flat object of �
 
 server.tool(
   'item_create',
-  "File an item in the user's tracker, beside the chat: it outlives this session and the user answers in its own thread, in their own time; the reply reaches you as a 📌 turn, so never block on it. kind 'question' for EACH decision you need from the user (never a list of questions in prose), 'decision' for a choice you made (what and why), 'task' for later work, 'notice' for something to read but not decide. A question with an obvious one-tap answer (a go-ahead, or 2–3 options) gets `actions`. Put an image where it belongs with `![what it shows](./file.png)` after its paragraph and list the file in `attachments`.",
+  "File an item in the user's tracker, beside the chat: it outlives this session and the user answers in its own thread, in their own time; the reply reaches you as a 📌 turn, so never block on it. Check item_list for existing work first. For existing work your conversation owns, reopen if closed, then item_comment with actions. Replies go to the owning conversation. Otherwise create one kind 'question' per decision. Ask separately from integrations. 'decision' for a choice you made (what and why), 'task' for later work, 'notice' for something to read but not decide. A question with an obvious one-tap answer (a go-ahead, or 2–3 options) gets `actions`. Put an image where it belongs with `![what it shows](./file.png)` after its paragraph and list the file in `attachments`. People can still type a reply. A tap arrives with the chosen label. For a notice, follow the notices section when present.",
   {
     kind: z.enum(['task', 'question', 'decision', 'notice']).describe("notice: a blocker, key result or warning the user needs to read; it has a built-in Seen button, so pass no actions"),
     title: z.string().describe('One line, ≤200 chars'),
@@ -1402,14 +1408,14 @@ server.tool(
 
 server.tool(
   'item_get',
-  "Read one item in full: its body and its whole comment thread — the user's answers, attachments, voice-note transcripts and status changes. File attachments are downloaded to disk and each is listed with the absolute path to Read it from; an inline image in the text points at that path.",
+  "Read one item in full: its body and its whole comment thread — the user's answers, attachments, voice-note transcripts and status changes. File attachments are downloaded to disk and each is listed with the absolute path to Read it from; an inline image in the text points at that path. Use downloaded files directly. A user comment, even on closed work, reopens it and hands it back to the owning conversation.",
   { id: z.string().describe("Item id ('it_…') or '#12'") },
   async (args) => callItems('get', args, formatItemDetail),
 );
 
 server.tool(
   'item_comment',
-  "Add a comment to an item: progress, findings, or a follow-up question. The item is the record of the work, so its screenshots and files go in `attachments` here, not in the chat. A follow-up question goes on the item it is about, not a new one: pass `actions` and the user gets buttons under this comment, the item is handed to them, and the tap reaches you as a 📌 turn. `awaiting` hands the item to the user ('user'), takes it back ('agent') or clears it (null). Use item_close when it is resolved.",
+  "Add a comment to an item: progress, findings, or a follow-up question. The item is the record of the work, so its screenshots and files go in `attachments` here, not in the chat. Reopen closed items first. For follow-ups, pass `actions` and the user gets buttons under this comment, the item is handed to them, and the tap reaches you as a 📌 turn. `awaiting` hands the item to the user ('user'), takes it back ('agent') or clears it (null). Use item_close when it is resolved.",
   {
     id: z.string().describe("Item id ('it_…') or '#12'"),
     body: z.string().optional().describe('Markdown'),
@@ -1470,7 +1476,7 @@ server.tool(
 
 server.tool(
   'item_handover',
-  "Hand an item this conversation owns to another of the user's sessions: offer it to the target conversation (its id from agent_roster). The target is asked and accepts or declines; once it accepts, the user's replies and taps on the item go there instead of here, and the thread and history stay on the item. Use it when the user says the work belongs to another session. The Coordinator can offer any item on the user's behalf. If either side is a session only the user approves for, the user is asked on the item first. Until the target accepts, the item stays yours. Pass withdraw: true (and no to_convo) to take back a pending offer.",
+  "Hand an item this conversation owns to another of the user's sessions: offer it to the target conversation (its id from agent_roster). The target is asked and accepts or declines; once it accepts, the user's replies and taps on the item go there instead of here, and the thread and history stay on the item. Use it when the user says the work belongs to another session. The Coordinator can offer any item on the user's behalf. If either side is a session only the user approves for, the user is asked on the item first. Until the target accepts, the item stays yours. Pass withdraw: true (and no to_convo) to take back a pending offer. Your conversation remains responsible through any approval and acceptance. Stop work on Handover done.",
   {
     id: z.string().describe("Item id ('it_…') or '#12'"),
     to_convo: z.string().optional().describe('Conversation id of the target session, from agent_roster'),
@@ -1654,7 +1660,7 @@ server.tool(
 
 server.tool(
   'mission_get',
-  "Read a mission: its milestones newest first, open items (awaiting the user first) and conversations. Default: this conversation's current mission, plus every mission this conversation is on (current, also on, earlier).",
+  "Read a mission: its milestones newest first, open items (awaiting the user first) and conversations. Default: this conversation's current mission, plus every mission this conversation is on (current, also on, earlier). On a hand-over read the oldest milestone first. It contains the brief. The rest of the history is plain text.",
   {
     num: z.number().int().min(1).optional().describe('A mission number; omit for this conversation\'s mission'),
     shared_by: z.string().max(PERSON_MAX).optional().describe('To read a mission another person shares with the user: their user name (name@host for someone on another journal), with num = THEIR mission number (mission_list shared: true lists both).'),
@@ -1689,7 +1695,7 @@ server.tool(
 // The bridge loopback (index.js mounts lib/sharing-tools.js at
 // /sharing/<op>); the journal is the gate. `tool` is the name the model
 // called, for the failure line.
-const SHARING_WHAT = "Contacts are other PEOPLE (other Matron users), not the user's own agents or boxes. Two people become contacts only when one asks and the other accepts, and a contact can then be offered a mission to read. Your ask never reaches the other person by itself: the user gets a card (in this conversation and in their tracker) and only their own tap sends it on; then the other person gets a card of their own. You cannot approve either card and neither can the Coordinator, so do not wait on the result: say in one line that it is with the user and carry on.";
+const SHARING_WHAT = "Contacts are other PEOPLE (other Matron users), not the user's own agents or boxes. Two people become contacts only when one asks and the other accepts, and a contact can then be offered a mission to read. Your ask never reaches the other person by itself: the user gets a card (in this conversation and in their tracker) and only their own tap sends it on; then the other person gets a card of their own. You cannot approve either card and neither can the Coordinator. Tell your user where the card is and continue working.";
 
 async function callSharing(name, tool, args, render) {
   try {
@@ -1715,7 +1721,7 @@ server.tool(
 
 server.tool(
   'contact_add',
-  `Ask another user on this journal to be the user's contact, or (remote: true) ask the user to make an invite link for someone on another Matron journal. ${SHARING_WHAT} Someone on another journal cannot be asked by name or address: they become a contact only by opening an invite link the user sends them. With remote: true the user gets a card to make one; the link is shown on their own device only, never to you, and they send it themselves. Contacts on other journals appear in contact_list as name@host. Use it only when the user asked for it or clearly wants to share with that person.`,
+  `Ask another user on this journal to be the user's contact, or (remote: true) ask the user to make an invite link for someone on another Matron journal. ${SHARING_WHAT} Someone on another journal cannot be asked by name or address: they become a contact only by opening an invite link the user sends them. With remote: true the user gets a card to make one; the link is shown on their own device only, never to you, and they send it themselves. Contacts on other journals appear in contact_list as name@host. Use it only when the user asked for it or clearly wants to share with that person. Use remote addresses in contact and shared_by fields.`,
   {
     user: z.string().max(64).optional().describe('The other user\'s name on this journal (contact_list users: true lists them). Omit with remote: true'),
     remote: z.boolean().optional().describe('true = someone on another Matron journal: ask the user to make an invite link for them. Pass no user'),
@@ -1739,7 +1745,7 @@ server.tool(
 
 server.tool(
   'mission_share',
-  `Offer a mission to one of the user's contacts. level 'read' (default): they see the mission's title, description and status, its milestones as text and its items with their comments and attachments, live, until either side ends it. 'contribute': read, plus they can post milestones, comment, file and close items and set the status, all shown as theirs; never close, rename or share it. 'owner': a HAND-OVER — they get their own copy (their numbering, your brief as its first milestone), the original here is closed as handed over, and the user keeps read access to the copy — or, with keep_contributing: true, keeps contributing to it (the user's card can switch this either way). A hand-over needs a brief: ${BRIEF_WHAT}. Pass project: N instead of mission to hand over every open mission of a project. Conversation transcripts, tool output, memories, secrets and box names never cross. ${SHARING_WHAT}`,
+  `Offer a mission to one of the user's contacts. level 'read' (default): they see the mission's title, description and status, its milestones as text and its items with their comments and attachments, live, until either side ends it. 'contribute': read, plus they can post milestones, comment, file and close items and set the status, all shown as theirs; never close, rename or share it. 'owner': a HAND-OVER — they get their own copy (their numbering, your brief as its first milestone), the original here is closed as handed over, and the user keeps read access to the copy — or, with keep_contributing: true, keeps contributing to it (the user's card can switch this either way). A hand-over needs a brief: ${BRIEF_WHAT}. Pass project: N instead of mission to hand over every open mission of a project. Conversation transcripts, tool output, memories, secrets and box names never cross. ${SHARING_WHAT} The card previews counts and lets the sender deselect attachments. You cannot hand work over across journals. For a remote share, use shared_by with the contact’s address and their numbers. A queued write appears after their journal accepts it. Your user gets a notice if it refuses.`,
   {
     contact: z.string().max(PERSON_MAX).describe('A contact name, address (name@host) or id from contact_list — they must already be a contact'),
     mission: z.number().int().min(1).optional().describe("A mission number; omit for this conversation's current mission"),
@@ -2015,7 +2021,7 @@ async function callReminders(name, args, render) {
 
 server.tool(
   'reminder_create',
-  "Schedule a durable reminder to yourself: at the fire time `text` arrives in THIS conversation as a new turn (⏰ Reminder #N …), resuming the session if needed. Unlike CronCreate / ScheduleWakeup, which die at the idle reap (~1 h), a restart or the box sleeping, it survives all three; the box is woken for it. Use it for anything more than about an hour out. Pass exactly one of `in` or `at`; `at` takes a date (\"2026-12-24 09:00\") for anything up to a year ahead. For standing check-ins pass `at` with `repeat: \"daily\"` on home time: set it once, it keeps firing until reminder_cancel. A turn in progress or a background job you started already holds this session and this box awake, so needs no reminder. hold_awake: true ONLY when the work in between must not be interrupted across quiet gaps (a watch, a long download you do not own); it costs host resources every hour. restart_note: true instead of a time leaves `text` as a note to yourself, delivered as this conversation's first turn after the next bridge restart (once; one note per conversation, a newer one replaces it; dropped after about 24 h).",
+  "Schedule a durable reminder to yourself: at the fire time `text` arrives in THIS conversation as a new turn (⏰ Reminder #N …), resuming the session if needed. Unlike CronCreate / ScheduleWakeup, which die at the idle reap (~1 h), a restart or the box sleeping, it survives all three. The box wakes a few minutes before it fires. Use it for anything more than about an hour out. Pass exactly one of `in` or `at`; `at` takes a date (\"2026-12-24 09:00\") for anything up to a year ahead. For standing check-ins pass `at` with `repeat: \"daily\"` on home time: set it once, it keeps firing until reminder_cancel. A turn in progress or a background job you started already holds this session and this box awake for up to 8 hours after your last output. On the phone the user can tap Send now or Cancel. hold_awake: true ONLY when the work in between must not be interrupted across quiet gaps (a watch, a long download you do not own); it costs host resources every hour. restart_note: true instead of a time leaves `text` as a note to yourself, delivered as this conversation's first turn after the next bridge restart (once; one note per conversation, a newer one replaces it; dropped after about 24 h).",
   {
     text: z.string().min(1).max(2000).describe('What to tell yourself when it fires — write it for your future self, with enough context to act on'),
     in: z.string().optional().describe('Delay: 30s, 45m, 2h, 1d, 1h30m, 3w (5 s to 366 d)'),

@@ -376,7 +376,7 @@ import { createApiAuth, viewerApiKey, apiAuthRefusal, namedSessionRoom, operator
 import { createRunDir, headerRunRoot, healHeaderFile, writeHeaderFile } from './lib/header-files.js';
 import { launchWithClaudePromptFile } from './lib/claude-prompt-file.js';
 import { trimChatHistory, compactIdleRecords } from './lib/chat-history-cap.js';
-import { codexMcpPlan } from './lib/codex-mcp.js';
+import { codexBridgeInstructions, codexMcpPlan } from './lib/codex-mcp.js';
 import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, validateMcpExtras } from './lib/mcp-secrets.js';
 import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
@@ -995,7 +995,7 @@ const BRIDGE_SYSTEM_PROMPT = loadBridgeSystemPrompt();
 
 function loadCodexBridgePrompt() {
   try {
-    return fs.readFileSync(BRIDGE_CODEX_MD_PATH, 'utf-8').trim();
+    return codexBridgeInstructions(fs.readFileSync(BRIDGE_CODEX_MD_PATH, 'utf-8').trim(), CODEX_APP_SERVER);
   } catch (e) {
     console.warn(`Could not read Codex bridge instructions from ${BRIDGE_CODEX_MD_PATH}: ${e.message}`);
     return FALLBACK_CODEX_BRIDGE_PROMPT;

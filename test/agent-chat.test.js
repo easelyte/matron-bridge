@@ -2033,7 +2033,7 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     const masked = 'A possible secret was masked.';
     const fetch = vi.fn()
       .mockResolvedValueOnce({ ok: false, status: 503, json: async () => failed })
-      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ room_id: 'pair', status: 'queued', admitted: true, masked }) });
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true, item: 'it_1', room_id: 'pair', status: 'queued', admitted: true, masked }) });
     let handler;
     const helper = askUserSrc.slice(askUserSrc.indexOf('async function bridgeFetch('), askUserSrc.indexOf('const POLL_INTERVAL_MS'));
     runInNewContext(`${helper}\nserver.tool(\n${toolBlock(name)}`, {
@@ -2760,7 +2760,7 @@ describe('mute wiring (source inspection)', () => {
   });
 
   it('BRIDGE_CLAUDE.md tells the sender what to do when the other agent mutes', () => {
-    expect(bridgeMd).toMatch(/If ANOTHER member mutes a room you are in, you are told so in the room, naming who muted[\s\S]{0,500}file a question for the user asking them to unmute it/);
+    expect(bridgeMd).toMatch(/If another member mutes the room, the bridge names them there\.[\s\S]{0,500}file a question for the user asking them to unmute it/);
     expect(bridgeMd).toMatch(/never that the whole room or another member did/);
     expect(bridgeMd).toMatch(/Finished with a room\?\*\* Don't mute it\.[\s\S]{0,200}agent_chat_leave\(room_id, reason\)/);
   });
@@ -2863,14 +2863,14 @@ describe('mute wiring (source inspection)', () => {
     // This block is read verbatim into every Claude session's system prompt
     // (BRIDGE_CLAUDE_MD_PATH), so it is the actual behavioural lever — the
     // tool descriptions alone were not enough to stop agents closing rooms.
-    expect(bridgeMd).toMatch(/stays open for the life of the two conversations\. Do not try to close it\./);
+    expect(bridgeMd).toMatch(/stays open for the life of both conversations\. Never try to close or leave it\./);
     // …and that it outlives the process: an agent that thinks a reap or a
     // restart lost its room opens a duplicate.
-    expect(bridgeMd).toMatch(/survives everything that ends your process but not the conversation/);
-    expect(bridgeMd).toMatch(/A room of two cannot be left\./);
+    expect(bridgeMd).toContain('The room survives idle reap, restart, sleep and any other process exit while the conversations last.');
+    expect(bridgeMd).toMatch(/In a pair, stop replying\. Never try to leave or close a pair\./);
     expect(bridgeMd).toMatch(/looping, spamming[\s\S]{0,120}agent_chat_mute\(room_id, reason\)/);
     // …and the reuse promise, so an agent doesn't open a second room by hand.
-    expect(bridgeMd).toMatch(/returns the room you already have/);
+    expect(bridgeMd).toMatch(/returns the room you already have and posts there/);
   });
 
   it('agent_chat_start tells the agent it will get the room it already has', () => {

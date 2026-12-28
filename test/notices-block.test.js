@@ -108,12 +108,13 @@ describe('instruction files name the For you list and the notice kind', () => {
       expect(text).toMatch(/For you/);
       expect(text).not.toMatch(/Decisions list|reaches them in Decisions/);
       expect(text).toMatch(/notice/);
-      expect(text).toMatch(/built-in Seen button; the tap closes it and does not reach you/);
+      expect(text).toMatch(/built-in Seen button(?:; the|\. The) tap closes it and does not reach you/);
     });
   }
   it('the Codex exec fallback takes the tools\' own fields, notice kind included', () => {
     const text = readFileSync(new URL('../BRIDGE_CODEX.md', import.meta.url), 'utf8');
     expect(text).toContain('with a JSON body holding `"roomId"` (the value of `$BRIDGE_ROOM_ID`) and the same fields the tool takes');
-    expect(text).toContain('Something the user needs to read but not decide is a `notice`');
+    expect(text).toContain('Use `kind: "notice"` for things the user needs to read but needn\'t decide.');
+    expect(text).toMatch(/kind: "notice"[^\n]*Never pass `actions`\./);
   });
 });

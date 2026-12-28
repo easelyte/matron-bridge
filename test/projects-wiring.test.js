@@ -220,35 +220,35 @@ describe('projects wiring', () => {
     });
     const DEFINITION = 'A Project is the user\'s tracker object that groups related missions — not a working directory, and nothing to do with `~/.claude/projects`.';
 
-    it('both session prompts define a Project once, as a goal, and teach filing with project_list first', () => {
-      for (const [name, md] of [['BRIDGE_CLAUDE.md', claudeMd], ['BRIDGE_CODEX.md', codexMd]]) {
+    it('both prompts file a mission in exactly one finite goal, never a broad category', () => {
+      for (const md of [claudeMd, codexMd]) {
         const section = md.slice(md.indexOf('## Missions & milestones'));
-        expect(section, name).toContain(DEFINITION);
-        expect(section.split(DEFINITION).length - 1, name).toBe(1);
-        expect(section, name).toContain('A project is one goal with an end ("Promo launch"), holding the missions that serve it.');
-        expect(section, name).toContain('When you start a mission, run `project_list` with `live: true, brief: true` and file the mission into the goal it serves');
-        expect(section, name).toContain('Leave `project` out only when the work serves none of them');
-        expect(section, name).toContain('Never create or pick a broad category project.');
-        expect(section, name).toContain('the mission gets a project of its own with the same name');
-        expect(section, name).toContain('it can never be taken out of one');
+        expect(section.match(/^A Project /gm)).toHaveLength(1);
+        expect(section).toMatch(/A Project .*?missions under one finite (tracker )?goal/);
+        expect(section).toMatch(/Never [^.]*one mission/);
+        expect(section).toMatch(/Every mission (?:is in exactly one project|needs exactly one)\./);
+        expect(section).toMatch(/`project_list`.*`live: true, brief: true`.*`project: N`/);
+        expect(section).toMatch(/Omit (?:it )?only if none fits/);
+        expect(section).toMatch(/Never [^.]*broad categor/);
+        expect(section).toContain('`mission_update`');
       }
     });
 
-    it('both session prompts teach join-not-refusal, leave, and naming the mission on milestone_post', () => {
-      for (const [name, md] of [['BRIDGE_CLAUDE.md', claudeMd], ['BRIDGE_CODEX.md', codexMd]]) {
+    it('both prompts teach joining, keeping prior links and leaving', () => {
+      for (const md of [claudeMd, codexMd]) {
         const section = md.slice(md.indexOf('## Missions & milestones'));
-        expect(section, name).toContain('A conversation can be on several missions; one is current.');
-        expect(section, name).toContain('When you move on to new work, join it: `mission_join N`');
-        expect(section, name).toContain('`mission_leave N` when you are done with a mission that goes on without you');
-        expect(section, name).toContain('pass `mission: N` to `milestone_post` when you are on several');
-        expect(section, name).not.toMatch(/already belongs to another mission/);
+        expect(section).toMatch(/`mission_join.*`mission_create`.*`mission_join/);
+        expect(section).toMatch(/Earlier missions stay linked/);
+        expect(section).toMatch(/`mission_leave( N)?`/);
+        expect(section).toMatch(/`mission(: N)?`/);
+        expect(section).not.toMatch(/already belongs to another mission/);
       }
     });
 
-    it('Codex fallbacks: leave and the project tools, with their loopback routes', () => {
-      const section = codexMd.slice(codexMd.indexOf('## Missions & milestones'));
-      expect(section).toContain('`mission_leave`');
-      expect(section).toContain('`project_list`, `project_get`, `project_create`, `project_update`, `project_status`');
+    it('exec lists the mission and project routes', () => {
+      for (const tool of ['mission_leave', 'project_list', 'project_get', 'project_create', 'project_update', 'project_status']) {
+        expect(codexMd).toMatch(new RegExp(`\`${tool}( N)?\``));
+      }
       const fallback = codexMd.slice(codexMd.indexOf('### Tracker tools without MCP'), codexMd.indexOf('## Messages the user'));
       expect(fallback).toContain('`/missions/join`, `/missions/leave`');
       expect(fallback).toContain('`project_list` is `/projects/list`; likewise `/projects/get`, `/projects/create`, `/projects/update` and `/projects/status`');

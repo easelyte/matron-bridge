@@ -78,7 +78,7 @@ describe('missions wiring', () => {
     expect(claudeMd).toMatch(/^## Missions & milestones/m);
     expect(claudeMd).toMatch(/mission_start/);
     expect(claudeMd).toMatch(/kind: "user_input"/);
-    expect(claudeMd).toMatch(/refused until the conversation has a mission/);
+    expect(claudeMd).toContain('Milestones are refused until the conversation has a mission.');
     expect(codexMd).toMatch(/^## Missions & milestones/m);
     expect(codexMd).toMatch(/`milestone_post` is `\/missions\/post`/);
   });
@@ -86,9 +86,9 @@ describe('missions wiring', () => {
   it('the prompts promise only the inheritance the journal actually wires, and idempotency-key REUSE', () => {
     // Only conversations with a parent_convo_id inherit; a box spawned via
     // agent_session_start does not, so the prompt must not imply it does.
-    expect(claudeMd).toContain("Sub-chats and subagents inherit this conversation's mission automatically; a session you start on another box with `agent_session_start` does not, unless you pass `mission: N` — then it is on mission #N from its first turn.");
+    expect(claudeMd).toContain("Sub-chats and subagents inherit this conversation's mission automatically. When you start a session on another box with `agent_session_start`, pass `mission: N` to put it on that mission from its first turn. Otherwise it does not inherit yours.");
     expect(claudeMd).not.toMatch(/A spawned session inherits its parent's mission/);
-    expect(codexMd).toMatch(/Sub-chats and subagents inherit this conversation's mission automatically; a session you start on another box with `agent_session_start` does not/);
+    expect(codexMd).toMatch(/Sub-chats and subagents inherit this conversation's mission automatically\. When you start a session on another box with `agent_session_start`, pass `mission: N` to put it on that mission from its first turn\. Otherwise it does not inherit yours/);
     // A fresh key per attempt defeats the whole point of the key: the exec
     // fallback makes one per intent and reuses it on a retry.
     const fallback = codexMd.slice(codexMd.indexOf('### Tracker tools without MCP'), codexMd.indexOf('## Messages the user'));
@@ -107,7 +107,7 @@ describe('missions wiring', () => {
 
   it('both prompt files teach mission_create and the agent_session_start mission param', () => {
     expect(claudeMd).toMatch(/`mission_create` creates a mission without joining this conversation to it/);
-    expect(claudeMd).toMatch(/`agent_session_start` .*`mission: N`/);
+    expect(claudeMd).toMatch(/`agent_session_start`.*`mission: N`/);
     expect(codexMd).toMatch(/`mission_create`/);
     expect(codexMd).toMatch(/`mission: N`/);
     expect(codexMd).toMatch(/`mission_create` is `\/missions\/create`/);
@@ -151,10 +151,12 @@ describe('missions wiring', () => {
     for (const [name, md] of [['BRIDGE_CLAUDE.md', claudeMd], ['BRIDGE_CODEX.md', codexMd]]) {
       const section = md.slice(md.indexOf('## Missions & milestones'));
       expect(section, name).toMatch(/`mission_status`/);
-      expect(section, name).toMatch(/Set it when you become blocked or hand off, when the user redirects the work, and after a `progress` milestone that changes the picture on the card \(where it is, what's next, what's blocked\) — not after every checkpoint/);
-      expect(section, name).toMatch(/one status, overwritten, not a second milestone log/);
+      expect(section, name).toContain('when you hit a blocker, hand off work, get redirected or post a `progress` milestone that changes the card');
+      expect(section, name).toContain('Overwrite one short paragraph (≤600 characters)');
+      expect(section, name).toContain('current state, next step, blockers and anything awaiting the user');
+      expect(section, name).toContain('Never log every checkpoint.');
     }
-    expect(codexMd).toMatch(/`mission_close`, `milestone_post`, `mission_status`, `mission_list`, `item_move`/);
+    for (const tool of ['mission_close', 'milestone_post', 'mission_status', 'mission_list', 'item_move']) expect(codexMd).toContain(`\`${tool}\``);
     expect(codexMd).toContain('`mission_status` is `/missions/status`');
     // Fix round 1 (#2): "Close it" read as closing the status, not the mission.
     expect(codexMd).toContain('Close the mission when the work is done, not when the session ends.');
@@ -188,8 +190,9 @@ describe('missions wiring', () => {
 
   it('every instruction file asks for a short mission name', () => {
     const line = 'Give every mission a `name` (≤80 characters): conversations on it are named "[xx] <name>" in the apps, and chat lists show its first 20, so lead with the words that make it recognisable.';
-    expect(claudeMd).toContain(line);
-    expect(codexMd).toContain(line);
+    expect(claudeMd).toContain('Give every mission a `name` (≤80 characters).');
+    expect(claudeMd).toContain('The apps show "[xx] <name>" and chat lists show the first 20 characters, so put distinctive words first.');
+    expect(codexMd).toContain('Give every mission a `name` (≤80 characters), distinctive words first.');
     expect(coordinatorPlaybook()).toContain(line);
   });
 

@@ -105,6 +105,15 @@ describe('raiseNotice', () => {
     expect(r.created[0]).toMatchObject({ kind: 'notice', convo_id: 'convo-sess-a', awaiting: 'user', position: 'top', private: true });
   });
 
+  it('asks for a reply only where the turn can make one', async () => {
+    const readOnly = { ...itemTurn, role: 'guest' };
+    for (const [turn, told] of [[itemTurn, true], [roomTurn, true], [readOnly, false], [{ ...readOnly, mission: null }, false]]) {
+      const r = rig();
+      const out = await r.fs.raiseNotice(sessionIn(r, turn), { title: 't', text: 'x' });
+      expect(/Tell them your user has been told/.test(out.body.note)).toBe(told);
+    }
+  });
+
   it('every call is a notice of its own, in any room or item', async () => {
     const r = rig();
     const s = sessionIn(r, roomTurn);

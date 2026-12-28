@@ -442,7 +442,7 @@ describe('trusted people (MATRON_FOREIGN_ACTION_TRUSTED / MATRON_FOREIGN_NOTICE_
     r.fs.end(s);
     r.occupied.v = false;
     expect(r.fs.drainParked(s)).toBe(true);
-    expect(r.sent.at(-1)[1]).toMatch(/allowed ONE call, once: Bash/);
+    expect(r.sent.at(-1)[1]).toMatch(/your user was not asked: tim is on their trusted list .* allows ONE call, once: Bash/);
     expect(r.sent.at(-1)[1]).toContain('{"command":"git log -3"}');
     expect((await r.fs.check(s, { tool_name: 'Bash', tool_input: { command: 'git log -4' } })).decision).toBe('deny');
     expect((await r.fs.check(s, { tool_name: 'Bash', tool_input: { command: 'git log -3' } })).decision).toBe('allow');
