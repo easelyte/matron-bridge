@@ -154,6 +154,16 @@ describe.runIf(hasSwift)('matron-bridge-launcher process behaviour', () => {
       }
     });
 
+    // Otherwise macOS fires the timers of every session and command late.
+    it('runs both services at normal timer speed, with or without the app', () => {
+      for (const env of [{ MATRON_LAUNCHER_APP: app }, { MATRON_LAUNCHER: '0' }]) {
+        const { plist, viewer } = writePlist(env);
+        for (const text of [plist, viewer]) {
+          expect(text).toMatch(/<key>ProcessType<\/key>\s*<string>Interactive<\/string>/);
+        }
+      }
+    });
+
     it('falls back to the plain service when the app fails its signature check', () => {
       const broken = path.join(tmp, 'Broken', 'Matron Bridge.app');
       fs.cpSync(app, broken, { recursive: true });

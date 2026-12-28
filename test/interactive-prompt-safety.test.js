@@ -5,6 +5,7 @@ import { classifyScreen, PromptDetector } from '../lib/prompt-detector.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from '../lib/prompt-buttons.js';
 import { sendPromptPick } from '../lib/prompt-answer-delivery.js';
 import { effortAutoConfirmResponse } from '../lib/effort-tracker.js';
+import { isTick, isEmptyTextRow } from '../lib/several-answers.js';
 
 const menu = 'Pick one:\n❯ 1. Yes\n  2. No';
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
@@ -15,7 +16,7 @@ function sourceOf(name) {
 function harness(prompt) {
   const session = { pendingInteractivePrompt: prompt, sendCallback: vi.fn(), iv: { respondToPrompt: vi.fn(() => true) } };
   const context = vm.createContext({ promptButtons, promptResponseForButton, resolveInteractivePromptChoice,
-    INCOMPLETE_PROMPT_NOTICE, sendPromptPick, joinHeldTurn: vi.fn(), recordUserAnswer: vi.fn(),
+    INCOMPLETE_PROMPT_NOTICE, sendPromptPick, isTick, isEmptyTextRow, joinHeldTurn: vi.fn(), recordUserAnswer: vi.fn(),
     noteEffortConfirmationAnswer: () => false, journalActivity: vi.fn(), journalSessionState: vi.fn(),
   });
   vm.runInContext(['journalRoutePromptReply', 'maybeResolveInteractivePrompt', 'handleUnclassifiedPrompt'].map(sourceOf).join('\n'), context);

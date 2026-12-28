@@ -132,6 +132,10 @@ After editing `.env`, re-run `setup/service.sh` (on macOS, launchd has no
 `EnvironmentFile` equivalent — values are inlined into the plist at install
 time).
 
+On macOS the service is installed with `ProcessType` `Interactive`. Without it,
+macOS fires the timers of every session and command late (a 30 ms sleep takes
+about 170 ms). An older install picks this up when `setup/service.sh` is re-run.
+
 ### Firewall-friendly process names on macOS
 
 Per-app firewalls on macOS identify a program by its executable file and its
