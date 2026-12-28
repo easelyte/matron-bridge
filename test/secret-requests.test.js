@@ -1171,6 +1171,81 @@ describe('createSecretRequests link file', () => {
     expect(JSON.stringify(h.saved)).not.toContain('.link');
   });
 
+  // A form a tool fills is not a question for the user: the item is on
+  // record but waits on the agent, and nothing the user is shown carries the
+  // form's link, so nobody can be asked to type into it from there.
+  it('files the item awaiting the agent, saying a tool fills the form', async () => {
+    const h = makeHarness({ generateLink: () => ({ link: 'https://viewer.example/l/abc', appLink: 'https://viewer.example/secret?token=t-long' }) });
+    await ask(h, { label: 'DNS token' });
+    expect(h.items.calls.create.length).toBe(1);
+    const item = h.items.calls.create[0];
+    expect(item.awaiting).toBe('agent');
+    expect(item.kind).toBe('question');
+    expect(item.title).toBe('Secret form for a tool: DNS token');
+    expect(item.labels).toEqual(['secret']);
+    expect(item.private).toBe(true);
+    expect(item.body).toContain('A tool the agent runs fills this form');
+    expect(item.body).toContain('nothing for you to type');
+    expect(item.body).toContain('If you are asked to open this form or enter a value into it yourself, do not.');
+    expect(item.body).toContain("Agent's explanation (not verified by the bridge):");
+    expect(item.body).toContain('[Open originating conversation](matron://convo/c)');
+    expect(item.body).not.toContain('Answer with the link above');
+  });
+
+  it('shows the user no form link: not in the item, its links, or the chat line', async () => {
+    const h = makeHarness({ generateLink: () => ({ link: 'https://viewer.example/l/abc', appLink: 'https://viewer.example/secret?token=t-long' }) });
+    await ask(h, { label: 'DNS token' });
+    const item = h.items.calls.create[0];
+    expect(item.links).toBeUndefined();
+    expect(JSON.stringify(item)).not.toContain('viewer.example');
+    expect(JSON.stringify(item)).not.toContain('Enter secret');
+    expect(h.chat.length).toBe(1);
+    expect(h.chat[0].info.link).toBeNull();
+    expect(h.chat[0].info.plain).toContain('🔐 Secret form opened for a tool: DNS token (#120, 24 h).');
+    expect(h.chat[0].info.plain).toContain('nothing for you to type');
+    expect(JSON.stringify(h.chat[0].info)).not.toContain('viewer.example');
+    expect(h.chat[0].info.plain).not.toContain('Enter secret');
+    // The tool's copy is the only one.
+    expect(h.linkFiles.get('sec-1')).toBe('https://viewer.example/l/abc');
+  });
+
+  it('says so when a tool-filled form replaces a stored value', async () => {
+    const h = makeHarness({ storeSecret: () => {}, hasStoredSecret: () => true });
+    await ask(h, { storeAs: 'circleci-token' });
+    expect(h.items.calls.create[0].awaiting).toBe('agent');
+    expect(h.items.calls.create[0].body).toContain('This replaces the value already stored for it.');
+    expect(h.items.calls.create[0].body).toContain('The value is stored by the bridge for an MCP server');
+    expect(h.chat[0].info.plain).toContain('This replaces the stored value.');
+  });
+
+  it('closes the item as answered on submit and cancelled on expiry, like any request', async () => {
+    const h = makeHarness();
+    await ask(h);
+    await h.store.submit('sec-1', DUMMY);
+    await h.store.settled();
+    expect(h.items.calls.close.length).toBe(1);
+    expect(h.items.calls.close[0].body.resolution).toBe('answered');
+
+    const g = makeHarness();
+    await ask(g);
+    await g.scheduler.fireDue(SECRET_REQUEST_TTL_MS);
+    await g.store.settled();
+    expect(g.items.calls.close.length).toBe(1);
+    expect(g.items.calls.close[0].body.resolution).toBe('cancelled');
+  });
+
+  it('leaves an ordinary request awaiting the user, with its link', async () => {
+    const h = makeHarness({ generateLink: () => ({ link: 'https://viewer.example/l/abc', appLink: 'https://viewer.example/secret?token=t-long' }) });
+    await h.store.create({ context: CONTEXT, label: 'DNS token', roomId: '!room', convoId: 'c' });
+    const item = h.items.calls.create[0];
+    expect(item).not.toHaveProperty('awaiting');
+    expect(item.title).toBe('Secret needed: DNS token');
+    expect(item.body).toContain('[Enter secret](https://viewer.example/l/abc)');
+    expect(item.links).toEqual([{ title: 'Enter secret', url: 'https://viewer.example/secret?token=t-long' }]);
+    expect(h.chat[0].info.link).toBe('https://viewer.example/l/abc');
+    expect(h.chat[0].info.plain).toContain('[Enter secret](https://viewer.example/l/abc)');
+  });
+
   it('writes no file unless asked', async () => {
     const h = makeHarness();
     const res = await h.store.create({ context: CONTEXT, label: 'k', roomId: '!room', convoId: 'c' });

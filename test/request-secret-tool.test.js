@@ -15,7 +15,9 @@ beforeAll(async () => {
       const body = JSON.parse(raw);
       requests.push({ path: req.url, body });
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ secretId: 'fixture-secret-request', itemNum: 120, ...(body.linkFile ? { linkFile: '/tmp/secrets/fixture.link' } : {}) }));
+      // A label of "unfiled" stands for a request whose tracker item failed.
+      const unfiled = body.label === 'unfiled' ? { itemNum: null, itemError: 'journal unreachable' } : { itemNum: 120 };
+      res.end(JSON.stringify({ secretId: 'fixture-secret-request', ...unfiled, ...(body.linkFile ? { linkFile: '/tmp/secrets/fixture.link' } : {}) }));
     });
   });
   await new Promise((resolve) => bridge.listen(0, '127.0.0.1', resolve));
@@ -71,7 +73,18 @@ describe('request_secret MCP contract', () => {
     expect(text).toContain('/tmp/secrets/fixture.link');
     expect(text).toMatch(/pass that path/);
     expect(text).toMatch(/never print/i);
+    expect(text).toMatch(/user was shown no link/);
     await client.callTool({ name: 'request_secret', arguments: { label: 'DNS token', context, link_file: false } });
     expect(requests.at(-1).body).not.toHaveProperty('linkFile');
+  });
+
+  it('names the fallback that exists when the tracker item could not be filed', async () => {
+    const context = 'For a delivery script: a DNS token for certbot renewals.';
+    const tool = await client.callTool({ name: 'request_secret', arguments: { label: 'unfiled', context, link_file: true } });
+    expect(tool.content[0].text).toContain('could not be filed (journal unreachable)');
+    expect(tool.content[0].text).toContain('the form still works through the link file');
+    expect(tool.content[0].text).not.toContain('chat link');
+    const plain = await client.callTool({ name: 'request_secret', arguments: { label: 'unfiled', context } });
+    expect(plain.content[0].text).toContain('the chat link still works');
   });
 });

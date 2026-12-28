@@ -73,13 +73,13 @@ for (const method of ['tool', 'registerTool']) {
 
 server.tool(
   'request_secret',
-  'Request a secret from the user via a secure web form: API keys, tokens, passwords, or whole key files (multiline: true) — anything that must not appear in chat. This tool does NOT block and returns nothing secret: it files the request in the user\'s tracker (their For you list) alongside a chat link, then returns immediately. The user has 24 hours. When they submit, you receive a turn telling you the local file path to read the value from — so carry on with other work in the meantime and never poll for it.',
+  'Request a secret from the user via a secure web form: API keys, tokens, passwords, or whole key files (multiline: true) — anything that must not appear in chat. This tool does NOT block and returns nothing secret: it files the request in the user\'s tracker (their For you list) alongside a chat link, then returns immediately (with link_file the form is for a tool to fill: the item is filed for you, not in the user\'s For you list, and the user is shown no link). The user has 24 hours. When they submit, you receive a turn telling you the local file path to read the value from — so carry on with other work in the meantime and never poll for it.',
   {
     label: z.string().describe('A short label describing what secret is needed, e.g. "AWS access key" or "database password"'),
     context: z.string().trim().min(1).max(SECRET_CONTEXT_MAX_LENGTH).describe('Required non-secret explanation: identify and link the related task, explain why this credential is needed, and give the exact permissions and resource scope (or say when scope is not applicable). Displayed with the request and on the secure form. Use plain text; URLs are shown literally. The bridge adds the originating conversation automatically and labels your explanation as unverified. Never include a secret value.'),
     store_as: z.string().optional().describe('Only for a secret an MCP extra needs (the session notice names it, e.g. "circleci-token"): keep the value in the bridge for that extra instead of returning it to you. The session needs a restart after it is saved.'),
     multiline: z.boolean().optional().describe('Render a multi-line box instead of a masked one-line field. Use for PEM keys, certificates and JSON service-account files, whose newlines a one-line field would destroy.'),
-    link_file: z.boolean().optional().describe('Only when a tool, not the user, will fill the form (such as a script that delivers a credential into it): also write the form\'s link to a private file and return its path. Pass the path to that tool; never print the file or paste the link anywhere. The file is removed when the request ends.'),
+    link_file: z.boolean().optional().describe('Only when a tool, not the user, will fill the form (such as a script that delivers a credential into it): also write the form\'s link to a private file and return its path. Pass the path to that tool; never print the file or paste the link anywhere. The file is removed when the request ends. The user still sees that the form was opened (a tracker item and a chat line), but neither carries the link and the item does not wait on them, so never use this for a value the user must type.'),
   },
   async ({ label, context, multiline, store_as, link_file }) => {
     try {
@@ -103,8 +103,10 @@ server.tool(
       // tracker item could not be filed (no journal on this box).
       const { secretId, itemNum, itemError, linkFile } = await postRes.json();
       const ref = Number.isInteger(itemNum) ? `#${itemNum}` : secretId;
-      const filed = itemError ? ` The tracker item could not be filed (${itemError}) — the chat link still works.` : '';
-      const fileNote = linkFile ? ` The form's link is in ${linkFile}: pass that path to the tool that fills the form. Never print the file or paste the link anywhere.` : '';
+      // A link_file request puts no link in chat: its form is reached only
+      // through the link file.
+      const filed = itemError ? ` The tracker item could not be filed (${itemError}) — ${linkFile ? 'the form still works through the link file' : 'the chat link still works'}.` : '';
+      const fileNote = linkFile ? ` The form's link is in ${linkFile}: pass that path to the tool that fills the form. Never print the file or paste the link anywhere. The user was shown no link and the item does not wait on them, so do not expect them to fill this form by hand.` : '';
       return {
         content: [{
           type: 'text',
