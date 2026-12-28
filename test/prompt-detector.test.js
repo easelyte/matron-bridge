@@ -15,6 +15,22 @@ describe('stripAnsi', () => {
   it('removes cursor movements and modes', () => {
     expect(stripAnsi('\x1b[2J\x1b[H\x1b[?25lhello\x1b[?25h')).toBe('hello');
   });
+  it('starts a new line where a full repaint places the cursor on another row', () => {
+    const repaint = '\x1b[2J\x1b[H  29\x1b[2H  30\x1b[4H' + '─'.repeat(8)
+      + '\r\x1b[B  Ask · Size\x1b[7H  Which size?\r\x1b[B  ❯ 1. Small\x1b[9;8HA small one\r\x1b[B    2. Type something\x1b[12H  esc to cancel';
+    expect(stripAnsi(repaint)).toBe([
+      '  29', '  30', '', '─'.repeat(8), '  Ask · Size', '', '  Which size?', '  ❯ 1. Small', '       A small one',
+      '    2. Type something', '', '  esc to cancel',
+    ].join('\n'));
+  });
+  it('keeps text on its row when the cursor is placed on the same row', () => {
+    expect(stripAnsi('\x1b[3;1Hone\x1b[3;8Htwo')).toBe('one    two');
+    expect(stripAnsi('\x1b[3;1Hone\n\x1b[4;3Htwo')).toBe('one\n  two');
+    expect(stripAnsi('\x1b[3;1Hone\x1b[2B\x1b[1A\x1b[4;3Htwo')).toBe('one\n\n  two');
+  });
+  it('starts a new line when the cursor is placed on a row above', () => {
+    expect(stripAnsi('\x1b[9;1Hstatus\x1b[2;1Hmenu')).toBe('status\nmenu');
+  });
   it('removes CSI sequences with intermediates or non-letter finals', () => {
     expect(stripAnsi('\x1b[4 q1. Yes')).toBe('1. Yes');
     expect(stripAnsi('\x1b[1~1. Yes')).toBe('1. Yes');

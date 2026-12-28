@@ -4989,6 +4989,9 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
 
   const surfaceIvPrompt = (prompt) => {
     debug('IV prompt:', prompt.kind, prompt.question);
+    // Shown in the chat, so no dialog that the hook put on a card: an Enter
+    // would answer it, not submit an answer whose own Enter was held back.
+    iv.dropWithheldAnswer();
     session.pendingInteractivePrompt = prompt;
     // A real structured prompt supersedes any best-effort unclassified-prompt
     // notice we may have surfaced for an earlier render of this screen.
@@ -10363,7 +10366,7 @@ async function handleCommand(roomId, text, sendReply) {
           break;
         }
         if (session.iv.sendText(`/${cmdWord}`) === false) {
-          await sendReply(`Could not reach the session TUI — try /restart, then /${cmdWord} again.`);
+          await sendReply(accountCommandNotTypedNotice(session, cmdWord));
           break;
         }
         // This branch used to be silent on success — the TUI shows the
@@ -10916,7 +10919,7 @@ function armOperatorCompact(session, text) {
 // causes: what started the turn this text starts (lib/turn-cause.js), or
 // null when nothing identifiable did; a queued message keeps them on its
 // queue entry for the flush.
-async function journalRouteTextToSession(session, body, { keepRestartBudget = false, causes = null, note = null, bridgeOrigin = false, untilDelivered = false } = {}) {
+async function journalRouteTextToSession(session, body, { keepRestartBudget = false, causes = null, note = null, bridgeOrigin = false, untilDelivered = false, onLateDelivery = null } = {}) {
   const trimmed = (body || '').trim();
   if (!trimmed) return;
   // The user is back in the loop, so restart_session gets a fresh budget.
@@ -10976,7 +10979,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     // text) is not delivered either: a restart note or a held note's Carry
     // on sent then must be kept.
     if (interactiveAnswer === 'blocked' || interactiveAnswer === 'refused') return false;
-    return untilDelivered ? session._pendingPromptAnswerDelivery?.outcome : undefined;
+    const delivery = session._pendingPromptAnswerDelivery;
+    // Told if the answer's Enter is held back and the user's !enter submits it.
+    if (delivery && onLateDelivery) delivery.onLateDelivery = onLateDelivery;
+    return untilDelivered ? delivery?.outcome : undefined;
   }
 
   if (session.pendingUnclassifiedPrompt && session.iv && session.iv.alive && !trimmed.startsWith('!')) {
@@ -11041,7 +11047,9 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
           return;
         }
         try {
-          if (session.iv.sendKeystroke('enter') !== true) {
+          // This Enter also submits an answer left in the input box when its
+          // own Enter was held back: the answer is recorded then.
+          if (session.iv.sendKeystroke('enter', { submitsAnswer: true }) !== true) {
             ctx.sendReply(permissionDialogNotice(session));
             return;
           }
@@ -14985,6 +14993,12 @@ function promptLeftScreen(session) {
     && session.iv.promptOnScreen?.(session.pendingInteractivePrompt) === false;
 }
 const PROMPT_SCREEN_CHANGING_NOTICE = "Claude's screen is changing, so your answer was not typed. Try again in a few seconds.";
+// Why /login or /logout was not typed into a session's screen. While an answer
+// is going in, until its Enter, nothing else may be typed: no restart needed.
+function accountCommandNotTypedNotice(session, cmdWord) {
+  if (session.iv?.alive && session._pendingPromptAnswerDelivery) return ANSWER_GOING_IN_NOTICE;
+  return `Could not reach the session TUI — try /restart, then /${cmdWord} again.`;
+}
 const ANSWER_GOING_IN_NOTICE = 'Your last answer is still going in to Claude, so nothing was typed. Try again in a few seconds.';
 const ANSWER_NOT_TAKEN_NOTICE = "Claude did not take that answer. If Claude still needs it, the question will show up here again: try again then.";
 const MESSAGE_NOT_SUBMITTED_NOTICE = "Claude asked for a permission just as your message went in, so the message is in Claude's input box but was not submitted. Answer the permission first, then send !enter.";
@@ -15042,9 +15056,9 @@ function makeWakeHandler(convoId, text) {
     text,
     findSession: (id) => findSessionByClaudeSessionId(id),
     resumeConvo: (id) => journalResumeConvo(id),
-    routeText: (session, t) => {
+    routeText: (session, t, { onLateDelivery } = {}) => {
       const finishInput = beginInflightInput(session);
-      return journalRouteTextToSession(session, t, { bridgeOrigin: true, untilDelivered: true }).finally(finishInput);
+      return journalRouteTextToSession(session, t, { bridgeOrigin: true, untilDelivered: true, onLateDelivery }).finally(finishInput);
     },
     publishNotice: (message, session) => journalPublishNotice(
       session ? journalConvoIdFor(session) : convoId, message),

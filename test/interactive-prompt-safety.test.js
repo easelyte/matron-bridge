@@ -177,7 +177,7 @@ it('does not add refused text to the held turn', () => {
   const h = harness(prompt);
   const start = source.indexOf('  const interactiveAnswer = session.iv');
   const end = source.indexOf('  if (session.pendingUnclassifiedPrompt &&', start);
-  vm.runInContext(`function route(session, trimmed, causes, untilDelivered) { ${source.slice(start, end)} }`, h.context);
+  vm.runInContext(`function route(session, trimmed, causes, untilDelivered, onLateDelivery) { ${source.slice(start, end)} }`, h.context);
   h.context.route(h.session, '1', [{ seq: 123 }]);
   expect(h.context.joinHeldTurn).not.toHaveBeenCalled();
   expect(h.session.iv.respondToPrompt).not.toHaveBeenCalled();
