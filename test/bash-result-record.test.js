@@ -16,6 +16,7 @@ function finish(event) {
     toolStreamKey: () => 'key',
     toolStreamPumps: new Map([['key', {}]]),
     bashResultRecord,
+    parseInt, // the harness stubs every bare call it does not know
     stopAndFinalizeToolStream,
   } });
   send({ type: 'user', ...event });
