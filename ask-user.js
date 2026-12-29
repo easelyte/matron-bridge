@@ -31,6 +31,7 @@ import { formatBriefingPublishAck } from './lib/briefings-tools.js';
 import { formatTimelineReadAck, formatTimelineWriteAck } from './lib/timeline-tools.js';
 import { readApiHeaderFile, explainUnauthorized } from './lib/api-header-file.js';
 import { shouldRegister } from './lib/tool-roles.js';
+import { PEOPLE_CHAT_ASK_TOOLS } from './lib/foreign-turn.js';
 
 // The session's environment carries the port the bridge really listens on
 // (MATRON_BRIDGE_API_PORT); an explicit BRIDGE_API_URL still wins.
@@ -73,11 +74,21 @@ const server = new McpServer({
 // Filter both SDK registration methods before any tools are registered.
 // Only a confirmed worker role hides tools; other roles keep the full list.
 const TOOL_ROLE = process.env.BRIDGE_TOOL_ROLE;
+const peopleChat = process.argv.includes('--people-chat');
+const peopleChatDescriptions = {
+  agent_chat_send: 'Post a reply in this chat. The other person can read it.',
+  agent_chat_read: 'Read recent messages in this chat.',
+  foreign_notice: 'Tell your person something about this chat with a read-only card.',
+  foreign_action_request: 'Pass on a request to your person. This does not let you run the requested tool.',
+};
 for (const method of ['tool', 'registerTool']) {
   const register = server[method].bind(server);
-  server[method] = (name, ...args) => shouldRegister(name, TOOL_ROLE)
-    ? register(name, ...args)
-    : undefined;
+  server[method] = (name, ...args) => {
+    if (!peopleChat) return shouldRegister(name, TOOL_ROLE) ? register(name, ...args) : undefined;
+    if (!PEOPLE_CHAT_ASK_TOOLS.includes(name)) return undefined;
+    const [, schema] = args;
+    return register(name, peopleChatDescriptions[name], schema, () => sentText({}, 'This chat tool is not connected yet.', true));
+  };
 }
 
 server.tool(
