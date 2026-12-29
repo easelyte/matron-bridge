@@ -28,7 +28,7 @@ describe('items tracker wiring', () => {
   });
 
   it('uploads item attachments through send-attachment\'s guarded resolver, not a bespoke read', () => {
-    expect(index).toMatch(/uploadLocalFile: \(session, reqPath\) => resolveAndUploadLocalFile\(\{ session, reqPath, publisher: journalPublisher \}\)/);
+    expect(index).toMatch(/uploadLocalFile: \(session, reqPath, \{ redactName \} = \{\}\) => resolveAndUploadLocalFile\(\{ session, reqPath, publisher: journalPublisher, redactName \}\)/);
   });
 
   it('callItems attaches an idempotency key for create and comment', () => {

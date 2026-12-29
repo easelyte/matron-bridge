@@ -692,6 +692,16 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
 
 While the agent is busy, messages queue automatically; `!esc` cancels the current turn without killing the session, and sending `interrupt` force-interrupts.
 
+In a Claude session in interactive mode, three more commands work on the terminal itself, for a prompt the bridge cannot show as a card:
+
+| Command | Description |
+|---|---|
+| `!screen` | Show what the terminal shows now, as text |
+| `!keys <keys>` | Press keys one after another, e.g. `!keys down enter`. Keys: `enter`, `esc`, `up`, `down`, `left`, `right`, `tab`, `shift-tab`, `space`, `backspace`, or one character such as `1` or `y` |
+| `!type <text>` | Type text into the terminal without pressing Enter |
+
+They only run for a message you type in the session's own chat. Keys go in only on a screen you have just been shown: if the terminal changed since, nothing is pressed and the new screen is shown instead. While a permission card is waiting, only Esc is pressed. Replies never repeat what you typed.
+
 Any other message is forwarded directly to the selected agent. Claude Code slash commands (e.g. `/commit`, `/review-pr`) are passed through in Claude interactive mode; Codex programmatic sessions treat messages as normal task prompts. `/model` changes a model within the active provider; `/switch` hands the bridge conversation between Claude and Codex.
 
 ### Permissions

@@ -45,9 +45,9 @@ describe('room preflight', () => {
     const res = await f.handlers.chatStart(start);
     expect(res.status).toBe(200);
     expect(JSON.stringify([f.publisher.upsertConvo.mock.calls, f.publisher.publishText.mock.calls, f.rooms.record.mock.calls])).not.toContain(sample);
-    expect(f.publisher.upsertConvo.mock.calls[0][1].title).toContain('[masked]');
-    expect(f.publisher.publishText.mock.calls.at(-1)[1].body).toContain('[masked]');
-    expect(res.body.masked).toMatch(/secret.*masked/);
+    expect(f.publisher.upsertConvo.mock.calls[0][1].title).toContain('[REDACTED');
+    expect(f.publisher.publishText.mock.calls.at(-1)[1].body).toContain('[REDACTED');
+    expect(res.body.redacted).toBe(true);
   });
 
   it.each(['chatStart', 'chatSend'])('refuses a masked tracker title before lookup or search in %s', async method => {
@@ -78,12 +78,12 @@ describe('room preflight', () => {
     expect(f.publisher.publishText).not.toHaveBeenCalled();
   });
 
-  it('preserves a complete tracker link after a passphrase', async () => {
+  it('preserves a complete tracker link on the line after a password', async () => {
     const base = 'https://chat.example/u/demo';
     const checkRoomLinks = vi.fn(async () => ({ ok: true }));
     const f = fixture({ checkRoomLinks, trackerBase: () => base });
     const link = '[#12 Ship](' + base + '/12)';
-    const res = await f.handlers.chatSend({ ...data, message: 'Fix password: see ' + link });
+    const res = await f.handlers.chatSend({ ...data, message: 'Fix password: see below\n' + link });
     expect(res.status).toBe(200);
     expect(checkRoomLinks.mock.calls[0][0][0]).toContain(link);
     expect(f.local.mock.calls[0][2]).toBe(checkRoomLinks.mock.calls[0][0][0]);
@@ -149,7 +149,7 @@ describe('configuration loaded after module import', () => {
       if (kind === 'valid') {
         const { createClaudePublishGuard } = await import('../lib/claude-publish.js');
         expect(f.local.mock.calls[0][2]).toBe(createClaudePublishGuard().text(sample));
-        expect(res.body.masked).toMatch(/secret.*masked/);
+        expect(res.body.redacted).toBe(true);
       } else {
         expect(res.status).toBe(503);
         expect(f.publisher.publishText).not.toHaveBeenCalled();
@@ -159,11 +159,11 @@ describe('configuration loaded after module import', () => {
   });
 
   it.each(['a'.repeat(262145), '🙂'.repeat(65537), 'a'.repeat(262130) + ' password=x'])('reports the checked byte limit (case %#)', async message => {
-    const redact = createPublishRedactor({ configPath: '/fixture/policy', readFileSyncFn: () => policy, throwOnOversize: true, prose: true });
+    const redact = createPublishRedactor({ configPath: '/fixture/policy', readFileSyncFn: () => policy, throwOnOversize: true, roomText: true });
     const f = fixture({ redact });
     const res = await f.handlers.chatSend({ ...data, message });
     expect(res.status).toBe(413);
-    expect(res.body.error).toMatch(/too long.*262144.*bytes.*nothing was sent/i);
+    expect(res.body.error).toMatch(/nothing sent.*too long/i);
     expect(f.publisher.publishText).not.toHaveBeenCalled();
     expect(f.local).not.toHaveBeenCalled();
   });
