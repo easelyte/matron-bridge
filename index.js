@@ -16194,7 +16194,7 @@ const apiServer = createServer(async (req, res) => {
       return;
     }
     try {
-      const docsRoute = url.pathname.match(/^\/docs\/(available|create|read|edit)$/);
+      const docsRoute = url.pathname.match(/^\/docs\/(available|create|read|edit|ask-share)$/);
       if (docsRoute) {
         // Use the authenticated caller alone, including when legacy loopback
         // auth is disabled. A foreign Allow once cannot open these routes.

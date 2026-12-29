@@ -7,7 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { SECRET_CONTEXT_MAX_LENGTH } from './lib/secret-context.js';
 import { resolvePermissionTimeoutMs, classifyPermissionPostResponse, permissionInputRefusal } from './lib/permission-prompt.js';
-import { DOCS_UNCONFIRMED } from './lib/docs-tools.js';
+import { DOCS_SHARE_UNCONFIRMED, DOCS_UNCONFIRMED } from './lib/docs-tools.js';
 import { formatBox } from './lib/agent-boxes-format.js';
 import { formatUsageHistory } from './lib/usage-history-tool.js';
 import { itemLine, formatItemList, formatItemDetail, formatCommentAck, formatHandoverAck, withImageWarnings, withStepUpNote, withMultiSelectNote, withRecommendationNote } from './lib/items-format.js';
@@ -1943,7 +1943,7 @@ server.tool(
 );
 
 async function docsAvailable() {
-  if (!process.env.MATRON_BRIDGE_API_HEADER_FILE) return false;
+  if (!process.env.MATRON_BRIDGE_API_HEADER_FILE) return null;
   try {
     const res = await bridgeFetch(`${BRIDGE_API}/docs/available`, {
       method: 'POST',
@@ -1951,16 +1951,19 @@ async function docsAvailable() {
       body: '{}',
       signal: AbortSignal.timeout(1000),
     });
-    return res.status === 204;
+    if (res.status === 204) return {};
+    if (res.status === 200) return { canAskShare: (await res.json())?.can_ask_share === true };
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 
 async function callDocs(op, args) {
   const failure = (text) => ({ isError: true, content: [{ type: 'text', text }] });
   // Once a write is sent, a lost or unreadable answer does not mean it failed.
-  const lost = (text) => failure(op === 'read' ? text : DOCS_UNCONFIRMED);
+  const askShare = op === 'ask-share';
+  const lost = (text) => failure(op === 'read' ? text : askShare ? DOCS_SHARE_UNCONFIRMED : DOCS_UNCONFIRMED);
   try {
     const res = await bridgeFetch(`${BRIDGE_API}/docs/${op}`, {
       method: 'POST',
@@ -1974,6 +1977,13 @@ async function callDocs(op, args) {
       return res.status >= 500 && !data?.error ? lost(text) : failure(text);
     }
     if (!data) return lost('The bridge did not return a Docs result.');
+    if (askShare) {
+      if (typeof data.message !== 'string' || typeof data.ask_id !== 'string') return lost();
+      return { content: [
+        { type: 'text', text: data.message },
+        { type: 'text', text: JSON.stringify({ ask_id: data.ask_id }) },
+      ] };
+    }
     const { markdown, ...metadata } = data;
     const content = [{ type: 'text', text: JSON.stringify(metadata) }];
     if (markdown) content.push({ type: 'text', text: markdown });
@@ -1984,23 +1994,35 @@ async function callDocs(op, args) {
   }
 }
 
-if (await docsAvailable()) {
+const docsAvailability = await docsAvailable();
+if (docsAvailability) {
+  const sharedDocNote = "The document is your user's own until they share it. shared: true means another person can read the current version, so write nothing there your user wouldn't want that person to see.";
   const docId = z.string().describe('Document ID returned by Docs.');
   const title = z.string().describe('Document title, up to 120 characters.');
   const markdown = z.string().describe('Complete document in Markdown, up to 48 KiB. Keep document text in Docs. For a map, chart or diagram, put one complete SVG in a fenced svg block: it shows as a picture on a white page, about 320 px wide on phones. Use a viewBox about 320 wide, text of 12 or more and a title; scripts, links and outside images do not work. Do not draw with emoji or text characters.');
   server.registerTool('docs_create', {
-    description: 'Create a private document for your user in this chat or its current open mission.',
+    description: `Create a document for your user in this chat or its current open mission. ${sharedDocNote}`,
     inputSchema: z.strictObject({ title, markdown, scope: z.enum(['chat', 'mission']).optional() }),
   }, (args) => callDocs('create', args));
   server.registerTool('docs_read', {
-    description: 'List private documents in this chat and its eligible current mission, or read one by doc_id. Pass next_cursor as cursor to continue reading the same version. If it changed, start over with doc_id.',
+    description: `List documents in this chat and its eligible current mission, or read one by doc_id. Pass next_cursor as cursor to continue reading the same version. If it changed, start over with doc_id. ${sharedDocNote}`,
     inputSchema: z.strictObject({ doc_id: docId.optional(), cursor: z.string().optional() }),
   }, (args) => callDocs('read', args));
   server.registerTool('docs_edit', {
-    description: 'Rename a private document, replace its complete Markdown, or both. Use the version from docs_read as base_version. Before replacing Markdown, read every chunk and confirm with the owner if a viewer link was hidden.',
+    description: `Rename a document, replace its complete Markdown, or both. Use the version from docs_read as base_version. Before replacing Markdown, read every chunk and confirm with the owner if a viewer link was hidden. ${sharedDocNote}`,
     inputSchema: z.strictObject({ doc_id: docId, base_version: z.number().int().positive(), markdown: markdown.optional(), title: title.optional() })
       .refine(({ markdown, title }) => markdown !== undefined || title !== undefined, 'Specify title or markdown.'),
   }, (args) => callDocs('edit', args));
+  if (docsAvailability.canAskShare) {
+    server.registerTool('docs_ask_share', {
+      description: 'Ask your user to share one document with one of their contacts. This grants no access. Your user gets a card and decides whether to share the document themselves. Their answer does not come back to you. Do not ask again after a decline unless your user asks.',
+      inputSchema: z.strictObject({
+        doc_id: docId,
+        contact: z.string().describe('A contact’s user name, or name@host for someone on another server.'),
+        reason: z.string().optional().describe('One line of plain text, at most 200 characters, shown to your user as your words.'),
+      }),
+    }, (args) => callDocs('ask-share', args));
+  }
 }
 
 async function callPeopleChatTool(name, input, signal) {

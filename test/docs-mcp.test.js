@@ -28,8 +28,8 @@ async function start({ available, onWrite }) {
     for await (const chunk of req) chunks.push(chunk);
     calls(req.url, req.headers['x-matron-session-token'], JSON.parse(Buffer.concat(chunks).toString()));
     if (req.url === '/docs/available') {
-      const status = typeof available === 'function' ? await available(req) : available ? 204 : 404;
-      res.writeHead(status, { Connection: 'close' }).end();
+      const result = typeof available === 'function' ? await available(req) : { status: available ? 204 : 404 };
+      res.writeHead(result.status, { Connection: 'close' }).end(JSON.stringify(result.body));
     } else if (req.url === '/docs/read') {
       res.writeHead(200).end(JSON.stringify({
         doc: { id: 'doc_sample', version: 1 }, markdown: 'Sample text', next_cursor: null,
@@ -101,13 +101,51 @@ describe('Docs MCP discovery and calls', () => {
     });
     await start({ available: async (req) => {
       const caller = req.headers['x-matron-session-token'] === 'sample-token' ? { kind: 'session', roomId } : null;
-      return (await handle('available', caller, {})).status;
+      return handle('available', caller, {});
     } });
     const discovered = (await client.listTools()).tools.filter((tool) => tool.name.startsWith('docs_'));
     expect(discovered.map((tool) => tool.name).sort()).toEqual(names);
     expect(fetchImpl.mock.calls.map(([url, opts]) => [url, opts.method])).toEqual([
       [`https://example.com/conversations/${convoId}/docs`, 'GET'],
       [`https://example.com/conversations/${convoId}/docs`, 'GET'],
+    ]);
+  });
+
+  it('explains shared-document privacy in all three ordinary tools', async () => {
+    await start({ available: true });
+    const discovered = (await client.listTools()).tools.filter((tool) => names.includes(tool.name));
+    expect(discovered).toHaveLength(names.length);
+    for (const { description } of discovered) {
+      expect(description).toContain("The document is your user's own until they share it.");
+      expect(description).toContain('shared: true means another person can read the current version');
+      expect(description).toContain("write nothing there your user wouldn't want that person to see");
+      expect(description).not.toContain('private document');
+    }
+  });
+
+  it.each([true, 'true'])('only offers the share ask on an exact true capability (%s)', async (canAskShare) => {
+    const message = "Asked your user. They decide on a card; you won't get the answer here.";
+    const calls = await start({
+      available: () => ({ status: 200, body: { can_ask_share: canAskShare } }),
+      onWrite: (res) => res.writeHead(202).end(JSON.stringify({ ask_id: 'ask_sample', message })),
+    });
+    const discovered = (await client.listTools()).tools.filter((tool) => tool.name.startsWith('docs_'));
+    const share = discovered.find(({ name }) => name === 'docs_ask_share');
+    if (canAskShare !== true) {
+      expect(discovered.map((tool) => tool.name).sort()).toEqual(names);
+      return;
+    }
+    expect(discovered.map((tool) => tool.name).sort()).toEqual(['docs_ask_share', ...names]);
+    expect(share.description).toMatch(/grants no access.*card.*answer does not come back.*after a decline unless your user asks/i);
+    expect(Object.keys(share.inputSchema.properties)).toEqual(['doc_id', 'contact', 'reason']);
+    const args = { doc_id: 'doc_sample', contact: 'bob', reason: 'Please review.' };
+    const result = await client.callTool({ name: share.name, arguments: args });
+    expect(result.content).toEqual([{ type: 'text', text: message }, { type: 'text', text: '{"ask_id":"ask_sample"}' }]);
+    const injected = await client.callTool({ name: share.name, arguments: { ...args, roomId: 'other-chat' } });
+    expect(injected.isError).toBe(true);
+    expect(calls.mock.calls).toEqual([
+      ['/docs/available', 'sample-token', {}],
+      ['/docs/ask-share', 'sample-token', args],
     ]);
   });
 
