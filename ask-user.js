@@ -1983,7 +1983,7 @@ async function callDocs(op, args) {
 if (await docsAvailable()) {
   const docId = z.string().describe('Document ID returned by Docs.');
   const title = z.string().describe('Document title, up to 120 characters.');
-  const markdown = z.string().describe('Complete document in Markdown, up to 48 KiB. Keep document text in Docs.');
+  const markdown = z.string().describe('Complete document in Markdown, up to 48 KiB. Keep document text in Docs. For a map, chart or diagram, put one complete SVG in a fenced svg block: it shows as a picture on a white page, about 320 px wide on phones. Use a viewBox about 320 wide, text of 12 or more and a title; scripts, links and outside images do not work. Do not draw with emoji or text characters.');
   server.registerTool('docs_create', {
     description: 'Create a private document for your user in this chat or its current open mission.',
     inputSchema: z.strictObject({ title, markdown, scope: z.enum(['chat', 'mission']).optional() }),
