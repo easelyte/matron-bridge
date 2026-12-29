@@ -1,20 +1,22 @@
 #!/usr/bin/env node
-// Run with a dedicated ANTHROPIC_API_KEY. --init-only needs no credential
-// and verifies only the startup inventory.
+// Run with a dedicated setup-token via CLAUDE_CODE_OAUTH_TOKEN or
+// MATRON_PEOPLE_CHAT_TOKEN_FILE. --init-only uses a synthetic credential.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { createPeopleChatRecord, launchPeopleChat } from '../lib/people-chat-launch.js';
+import {
+  createPeopleChatRecord, launchPeopleChat, peopleChatOAuthTokenPath, readPeopleChatOAuthToken,
+} from '../lib/people-chat-launch.js';
 import { decideForeignCall, foreignHookOutput } from '../lib/foreign-turn.js';
 import { resolveClaudeOnPath } from '../lib/spawn-env.js';
 import { assertNoSentinels, plantPeopleChatSentinels, sentinelPrompt } from './lib/people-chat-sentinels.mjs';
 
 const initOnly = process.argv.includes('--init-only');
-const key = initOnly ? 'invalid-probe-key' : process.env.ANTHROPIC_API_KEY;
-if (!key) throw new Error('Set a dedicated ANTHROPIC_API_KEY or pass --init-only');
+const probeToken = initOnly ? `sk-ant-oat01-invalid-probe-${randomUUID()}` : process.env.CLAUDE_CODE_OAUTH_TOKEN;
+const oauth = probeToken?.trim() || readPeopleChatOAuthToken();
 const cli = resolveClaudeOnPath(process.env.PATH);
 if (!cli) throw new Error('Could not locate Claude Code on PATH');
 const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'matron-probe-'));
@@ -59,6 +61,9 @@ let timeout;
 try {
   const fixture = plantPeopleChatSentinels(base);
   fixture.baseEnv.PATH = '/usr/bin:/bin';
+  const tokenFile = probeToken ? path.join(base, 'probe-oauth-token') : peopleChatOAuthTokenPath();
+  if (probeToken) fs.writeFileSync(tokenFile, oauth, { mode: 0o600, flag: 'wx' });
+  fixture.baseEnv.MATRON_PEOPLE_CHAT_TOKEN_FILE = tokenFile;
   record = createPeopleChatRecord({ ...fixture, peopleChat: { link_id: 'chat-test', agent_ref: 'agent-test' } });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -66,7 +71,6 @@ try {
     ...fixture,
     cli,
     apiPort: server.address().port,
-    providerCredential: () => key,
     sessionToken: binding => { policy = binding.policy; return token; },
     bootstrapPrompt: sentinelPrompt,
     log: { warn: line => log.push(line) },
@@ -83,7 +87,7 @@ try {
   verified = await session.ready;
   if (initOnly) session.stop();
   await session.closed;
-  assertNoSentinels(fixture.values, [report, events, log, ...sessionLogs(record.folder)]);
+  assertNoSentinels({ ...fixture.values, 'OAuth token': oauth }, [report, events, log, ...sessionLogs(record.folder)]);
   if (report) {
     const { claude_code_version, tools, mcp_servers, plugins, slash_commands, skills, agents } = report;
     console.log(JSON.stringify({ claude_code_version, tools, mcp_servers, plugins, slash_commands, skills, agents }, null, 2));
