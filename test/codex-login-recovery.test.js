@@ -18,7 +18,7 @@ describe('Codex authentication recovery in the bridge', () => {
       _codexLastError: 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses' };
     const reply = vi.fn();
     const finishCodexTurn = vi.fn(s => { s.busy = false; s._codexTurnFinished = true; });
-    const context = vm.createContext({ codex, session, clearInterval, shuttingDown: false, CODEX_APP_SERVER: true, CODEX_FOREIGN_TURNS: false, isCodexAuthError,
+    const context = vm.createContext({ ...turnCause, codex, session, clearInterval, shuttingDown: false, CODEX_APP_SERVER: true, CODEX_FOREIGN_TURNS: false, isCodexAuthError,
       refreshCodexTelemetry: vi.fn(), refreshCodexMetadata: vi.fn(), sessionHasFreshCodexLimits: () => false, finishCodexTurn, offerCodexBuild: vi.fn(),
       runCodexControl: (s, command) => handleCodexControl(s, command, { reply }),
     });
@@ -81,7 +81,9 @@ describe('Codex authentication recovery in the bridge', () => {
     const context = vm.createContext({ reportSessionSendFailure, accountLock: { isLocked: () => false } });
     const start = source.indexOf('function sendToSession(');
     vm.runInContext(source.slice(start, source.indexOf('\n}\n', start) + 2), context);
-    expect(context.sendToSession(session, [{ type: 'text', text: 'ABCD-1234' }])).toBe(false);
+    let dispatched;
+    expect(() => { dispatched = context.sendToSession(session, [{ type: 'text', text: 'ABCD-1234' }]); }).not.toThrow();
+    expect(dispatched).toBe(false);
     expect(session.codex.send).not.toHaveBeenCalled();
     expect(reportSessionSendFailure).toHaveBeenCalledWith(session, expect.stringContaining('Enter the device code there'), { preserveRunningTurn: true });
   });

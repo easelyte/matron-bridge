@@ -10,6 +10,7 @@ node_modules
 mcp-config-generated*.json
 mcp-config.local.json
 journal-cursor.json
+.env.bak*
 
 node_modules
 

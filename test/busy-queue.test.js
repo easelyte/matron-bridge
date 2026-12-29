@@ -9,7 +9,7 @@ import {
   resolveQueueReleaseTap,
 } from '../lib/busy-queue.js';
 import { attachQueuedCleanup, runQueuedCleanup } from '../lib/queue-flush.js';
-import { compactBatchSize } from '../lib/compact-priority.js';
+import { compactBatchSize, isCompactEntry } from '../lib/compact-priority.js';
 import { markOwnTurn } from '../lib/turn-cause.js';
 import { createQueuedReleaseRetry } from '../lib/queued-release-retry.js';
 
@@ -1609,9 +1609,10 @@ describe('index.js queued-send finalizer', () => {
     const flushQueue = runInNewContext(
       `(() => { ${src.slice(start, end)}; return flushQueue; })()`,
       {
-        AGENT_CODEX: 'codex', CLAUDE_STEER_ENABLED: false, ownTurnMustWait: () => false,
+        AGENT_CODEX: 'codex', CLAUDE_STEER_ENABLED: false, isCompactEntry, ownTurnMustWait: () => false,
         console: { log: vi.fn() },
         runQueuedCleanup,
+        plain: () => undefined,
         dispatchMergedFlush,
         emitRelease,
         journalConvoIdFor: () => 'convo-1',

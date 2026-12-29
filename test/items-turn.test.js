@@ -255,6 +255,32 @@ describe('createItemTurnRouter', () => {
     return { deps, route: createItemTurnRouter(deps) };
   }
 
+  it('retires offers before delivering a typed reply, but not for taps or agent comments', async () => {
+    const retireActions = vi.fn(async () => ({ status: 200 }));
+    const { deps, route } = fixture({ retireActions });
+    const session = { busy: false, journalConvoId: 'c1' };
+    const send = (comment, over = {}) => route(session, { payload: { ...base, action: 'commented', ...over, comment } }, { username: 'alice' });
+    await send({ id: 'typed', body: 'My own answer' });
+    expect(retireActions).toHaveBeenCalledExactlyOnceWith(base.item_id, 'typed');
+    expect(retireActions.mock.invocationCallOrder[0]).toBeLessThan(deps.injectBlocks.mock.invocationCallOrder[0]);
+    await send({ id: 'tap', body: 'Go', action: 'Go' });
+    await send({ id: 'multi', body: 'A', action: 'A', selected: ['A', 'B'] });
+    await send({ id: 'agent', body: 'Context' }, { by: 'agent', agent_comment: true });
+    expect(retireActions).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not hold a typed reply behind a hung journal retire call', async () => {
+    const { deps, route } = fixture({ retireActions: vi.fn(() => new Promise(() => {})), retireTimeoutMs: 20 });
+    await route({ busy: false, journalConvoId: 'c1' }, { payload: { ...base, action: 'commented', comment: { id: 'typed', body: 'My answer' } } }, { username: 'alice' });
+    expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
+  });
+
+  it('still delivers typed words when the journal does not support retirement', async () => {
+    const { deps, route } = fixture({ retireActions: vi.fn(async () => ({ status: 400 })) });
+    await route({ busy: false, journalConvoId: 'c1' }, { payload: { ...base, action: 'commented', comment: { id: 'typed', body: 'My answer' } } }, { username: 'alice' });
+    expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
+  });
+
   it('injects immediately when idle, skipping the journal mirror', async () => {
     const { deps, route } = fixture();
     await route({ busy: false, journalConvoId: 'c1' }, { payload: { ...base, action: 'commented', comment: { id: 'ic', body: 'use A', attachments: [] } } }, { username: 'alice' });
@@ -319,6 +345,25 @@ describe('createItemTurnRouter', () => {
     await route({ busy: true, journalConvoId: 'c1' }, { payload: { ...base, action: 'commented', agent_comment: true, from_convo_id: 'c2', comment: { id: 'ic', body: 'x', attachments: [] } } }, { username: 'alice' });
     expect(deps.queueText).toHaveBeenCalledTimes(1);
     expect(deps.queueText.mock.calls[0][1].bridgeOrigin).toBe(true);
+  });
+
+  it.each([
+    ['offered', 'target', '📌 Handover offer:'],
+    ['accepted', 'source', '📌 Handover done:'],
+  ])('queues an %s handover marker silently on a busy session', async (stage, journalConvoId, prefix) => {
+    const { deps, route } = fixture();
+    const session = { busy: true, journalConvoId };
+    const payload = {
+      ...base,
+      action: 'updated',
+      handover: { stage, from_convo_id: 'source', to_convo_id: 'target' },
+    };
+    await route(session, { payload });
+    expect(deps.queueText).toHaveBeenCalledExactlyOnceWith(session, expect.objectContaining({
+      text: expect.stringContaining(prefix),
+      bridgeOrigin: true,
+    }));
+    expect(deps.injectBlocks).not.toHaveBeenCalled();
   });
 
   it('the user\'s own reply and tap on a busy session queue unmarked (card)', async () => {

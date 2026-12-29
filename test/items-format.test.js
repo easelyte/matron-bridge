@@ -188,6 +188,11 @@ describe('formatItemDetail', () => {
     expect(text).toContain('Actions: Go, No');
   });
 
+  it('marks retired offers as retired', () => {
+    const text = formatItemDetail({ item: { ...open, actions: ['Go', 'No'], retired: true }, comments: [] });
+    expect(text).toContain('Actions (retired): Go, No');
+  });
+
   it('omits the actions line when there are none', () => {
     const text = formatItemDetail({ item: { ...open, body: '', actions: [] }, comments: [] });
     expect(text).not.toContain('Actions:');

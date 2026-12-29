@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
@@ -11,6 +11,7 @@ import path from 'node:path';
 // sensitive store's one-time semantics (first fetch wins, the rest get 403).
 
 const SECRET = 'test-secret';
+const WEB_ORIGIN = 'https://app.example.com';
 let server, base, apiServer, tmpDir, storeFile, writer;
 let sensitive; // Map<id, { content, oneTime, viewed }>
 let secretSubmits;
@@ -54,6 +55,7 @@ beforeAll(async () => {
   process.env.DOWNLOAD_RATE_LIMIT = '200';
   process.env.REVEAL_RATE_LIMIT = '200';
   process.env.SHORT_LINK_RATE_LIMIT = '500';
+  vi.stubEnv('MATRON_VIEWER_SECRET_CORS_ORIGINS', WEB_ORIGIN);
   const { startServer } = await import('../viewer/server.js');
   server = startServer(0);
   await new Promise((r) => server.on('listening', r));
@@ -63,6 +65,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  vi.unstubAllEnvs();
   server?.close();
   apiServer?.close();
   try { rmSync(tmpDir, { recursive: true, force: true }); } catch {}
@@ -116,16 +119,18 @@ describe('GET /l/<code> for a page', () => {
 });
 
 describe('codes that do not resolve', () => {
+  // Each refusal page carries a fresh CSP nonce; compare the pages without it.
+  const sameNonce = (html) => html.replace(/nonce="[^"]*"/g, 'nonce=""');
   it('unknown, malformed and expired codes all answer exactly like an expired token', async () => {
     const expiredLong = await fetch(`${base}/sensitive?token=${encodeURIComponent(signed({ sensitiveId: 'x', label: 'k', exp: 1 }))}`);
-    const expected = { status: expiredLong.status, body: await expiredLong.text() };
+    const expected = { status: expiredLong.status, body: sameNonce(await expiredLong.text()) };
     expect(expected.status).toBe(403);
 
     // An expired code: stored, but its exp is in the past.
     const expiredCode = writer.add({ route: 'sensitive', token: signed({ sensitiveId: 'x', label: 'k' }), exp: Math.floor(Date.now() / 1000) - 5 });
     for (const code of ['AAAAAAAAAAAA', 'short', expiredCode, 'AAAAAAAAAAAA%2e', '__proto__']) {
       const res = await fetch(`${base}/l/${code}`);
-      expect({ status: res.status, body: await res.text() }).toEqual(expected);
+      expect({ status: res.status, body: sameNonce(await res.text()) }).toEqual(expected);
     }
   });
 
@@ -145,7 +150,7 @@ describe('codes that do not resolve', () => {
     const code = writer.add({ route: 'page', token: signed({ sensitiveId: 's-x', label: 'k' }), exp });
     const res = await fetch(`${base}/l/${code}`);
     expect(res.status).toBe(403);
-    expect(await res.text()).toBe('Invalid or expired token');
+    expect(await res.text()).toContain('Invalid or expired token');
   });
 });
 
@@ -237,19 +242,22 @@ describe('GET /l/<code> for a secret request', () => {
     expect(secretSubmits).toEqual([{ id: 'sec-9', body: { value: 'dummy-not-a-secret' } }]);
   });
 
-  it('answers the apps in JSON, and takes their submission posted back to the short link', async () => {
+  it('answers the apps in JSON on short links without a CORS grant', async () => {
     const token = signed({ secretId: 'sec-10', label: 'Deploy key', multiline: true });
     const short = await shorten(`${base}/secret?token=${token}`);
-    const res = await fetch(short, { headers: { Accept: 'application/json' } });
+    const headers = { Accept: 'application/json', Origin: WEB_ORIGIN };
+    const res = await fetch(short, { headers });
     expect(res.status).toBe(200);
+    expect(res.headers.get('access-control-allow-origin')).toBeNull();
     const meta = await res.json();
     expect(meta).toMatchObject({ token, label: 'Deploy key', multiline: true });
     const sub = await fetch(short, {
       method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: meta.token, value: 'dummy-not-a-secret' }),
     });
     expect(sub.status).toBe(200);
+    expect(sub.headers.get('access-control-allow-origin')).toBeNull();
     expect(await sub.json()).toEqual({ ok: true });
     expect(secretSubmits).toEqual([{ id: 'sec-10', body: { value: 'dummy-not-a-secret' } }]);
   });

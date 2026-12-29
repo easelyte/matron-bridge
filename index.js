@@ -72,7 +72,7 @@ import { startStallWatchdog, parseStallMs } from './lib/stall-watchdog.js';
 import { keepFetchOnHttp1 } from './lib/fetch-http1.js';
 import {
   restartAutoCarryOnEnabled, planRestartAutoCarryOn, loadHistory as loadRestartAutoCarryOnHistory, saveHistory as saveRestartAutoCarryOnHistory,
-  RESTART_AUTO_CARRY_ON_TEXT, STAGGER_MS as RESTART_AUTO_CARRY_ON_STAGGER_MS,
+  restartAutoCarryOnBackgroundEnabled, restartAutoCarryOnText, STAGGER_MS as RESTART_AUTO_CARRY_ON_STAGGER_MS,
   saveWaiting as saveRestartAutoCarryOnWaiting, takeWaiting as takeRestartAutoCarryOnWaiting, mergeWaiting as mergeRestartAutoCarryOnWaiting,
 } from './lib/restart-auto-carry-on.js';
 import { preferAsOomVictim, parseOomScoreAdj } from './lib/oom-victim.js';
@@ -86,6 +86,7 @@ import { createApprovalFiles, defaultApprovalFilesDir } from './lib/approval-fil
 import { createApprovalPaths } from './lib/approval-paths.js';
 import { createBoxLock } from './lib/box-lock.js';
 import { createAccountLock, ACCOUNT_LOCKED_LINE } from './lib/account-lock.js';
+import { plain } from './lib/plain-copy.js';
 import { createTapVerifier } from './lib/items-approval.js';
 import { createSensitiveView, viewItemTitle, viewItemBody, sweepViewCards, VIEW_ACTION, VIEW_LABEL } from './lib/sensitive-view.js';
 import { createJournalRequester } from './lib/journal-http.js';
@@ -106,7 +107,7 @@ import { createProjectsHandlers } from './lib/projects-tools.js';
 import { createConsentClient } from './lib/consent-client.js';
 import { createConsentHandlers, formatConsentNudge } from './lib/consent-tools.js';
 import { createSharingClient } from './lib/sharing-client.js';
-import { personOfSender, personLabel, foreignFlagPath, setForeignFlag, clearForeignFlag, foreignHookOutput, claudeSessionFlagKey, claudeSessionFlagDir } from './lib/foreign-turn.js';
+import { personOfSender, personLabel, foreignFlagPath, setForeignFlag, clearForeignFlag, foreignHookOutput, claudeSessionFlagKey, claudeSessionFlagDir, parseTrustedPeople } from './lib/foreign-turn.js';
 import { foreignGateBlockedReason, managedHookPolicy, managedBypassDisabled } from './lib/claude-managed-settings.js';
 import { createForeignSessions } from './lib/foreign-session.js';
 import { createSharingHandlers } from './lib/sharing-tools.js';
@@ -133,7 +134,7 @@ import { createJournalIdentity } from './lib/journal-identity.js';
 import { trackerUrlBase, renderTrackerLinks } from './lib/tracker-links.js';
 import { createTrackerLinkChecker, withTrackerLinkCheck, LINK_CHECK_FIELDS } from './lib/tracker-link-check.js';
 import { createRepoNameLookup } from './lib/repo-name.js';
-import { createCoordinatorLookup, coordinatorNeedsAssigning, loadCoordinatorBlock, loadNoticesBlock, renderNoticesBlock, claudeCoordinatorArgs, codexCoordinatorOptions, explicitModelFlag, explicitModelFlagForResume, coordinatorTurnText, planCoordinatorTransition, decideCoordinatorEvent, withCoordinatorModel, recreateSpawnModel, renderMemoryBlock } from './lib/coordinator.js';
+import { createCoordinatorLookup, coordinatorNeedsAssigning, loadCoordinatorBlock, loadNoticesBlock, renderNoticesBlock, claudeCoordinatorArgs, codexCoordinatorOptions, codexCoordinatorBriefPlan, explicitModelFlag, explicitModelFlagForResume, coordinatorTurnText, planCoordinatorTransition, decideCoordinatorEvent, withCoordinatorModel, recreateSpawnModel, renderMemoryBlock } from './lib/coordinator.js';
 import { loadMatronMd, matronMdStatusLine } from './lib/matron-md.js';
 import { createWorktreeLedger } from './lib/worktree-ledger.js';
 import { createConsentStore } from './lib/worktree-setup.js';
@@ -167,6 +168,7 @@ import {
   parseDefaultExtras,
   resolveDefaultExtras,
 } from './lib/mcp-config.js';
+import { messageModel, sessionMessageModel, withMessageModel } from './lib/message-model.js';
 import { CONNECTORS_EXTRA, CONNECTOR_DISALLOWED_TOOLS, connectorsBlockedReason, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
 import { aliasLabel, crashRestartModel, extractModelFlag, isValidModelArg, modelFromEvent, modelOptions, normalizeModelArg, VALID_ALIAS_HINT } from './lib/model-aliases.js';
 import { switchModelInSession, modelButtons, planPrintModelSwitch } from './lib/model-command.js';
@@ -187,6 +189,7 @@ import {
 } from './lib/session-mode.js';
 import { resolveClaudeSpawnEffort, switchEffortInSession, planPrintEffortSwitch, effortButtons, effortOptions, effortLabel, VALID_EFFORT_HINT, isSpawnEffortArg, normalizeEffortArg, VALID_SPAWN_EFFORT_HINT } from './lib/effort-command.js';
 import {
+  seedSpawnEffort,
   noteEffortWrite,
   noteEffortConfirmationPrompt,
   noteEffortConfirmationAnswer,
@@ -233,7 +236,7 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, userMessageCause, itemCause, plainCause, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, isOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, userMessageCause, itemCause, plainCause, noteInputRead, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
@@ -258,6 +261,7 @@ import {
 } from './lib/command-dispatch.js';
 import { stopSessionAndConfirm } from './lib/stop-command.js';
 import { sendPrintInterrupt, applyInterruptAck } from './lib/print-interrupt.js';
+import { replyBackgroundAfterMs, armReplyBackground, cancelReplyBackground, noteReplyBackgroundResponse } from './lib/reply-background.js';
 import {
   checkFileLink,
   validateAndOpen,
@@ -273,6 +277,7 @@ import { processShowFile } from './lib/show-file-handler.js';
 import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
 import { createSessionStateLatch } from './lib/journal-session-state.js';
+import { createBackgroundScanner, backgroundScanEligible, BACKGROUND_SETTLE_MS } from './lib/background-scan.js';
 import { createRpcRequestHandler } from './lib/journal-rpc.js';
 import { loadBridgePlugins } from './lib/bridge-plugins.js';
 import { createLocalMemories } from './lib/local-memories.js';
@@ -292,7 +297,7 @@ import { createPermissionRegistry, renderPermissionCard, permissionInputRefusal,
 import { createPlanApprovalItems } from './lib/plan-approval-items.js';
 import { routeInteractivePrompt, screenPermissionPrompt, permissionHookActive, permissionDialogMayBeOnScreen, screenShowsPermissionQuestion, PERMISSION_HOOK_RACE_MS, PERMISSION_HOOK_GRACE_MS, PERMISSION_HOOK_FORGET_MS } from './lib/permission-hook-cover.js';
 import { sessionPermissionSnapshot } from './lib/permission-eval.js';
-import { createSlowToolNotices, renderSlowToolNotice, slowToolNoticeSummary, resolveSlowToolNoticeMs, resolveSlowToolReminderMs } from './lib/slow-tool-notice.js';
+import { createSlowToolNotices, renderSlowToolNotice, slowToolNoticeSummary, resolveSlowToolNoticeMs, resolveSlowToolReminderMs, SLOW_TOOL_DESCRIPTION_MAX, slowToolFilePath } from './lib/slow-tool-notice.js';
 import { createJournalInputConsumer, resolvePromptChoice, resolvePromptChoices } from './lib/journal-input-router.js';
 import { createAgentRooms, INVITE_TTL_MS } from './lib/agent-rooms.js';
 import { createAgentInvites, formatInviteRequestNotice, formatAutoJoinedRequest, selectJoinBacklog, INVITE_WAKE_NOTICE } from './lib/agent-invites.js';
@@ -304,6 +309,7 @@ import { keepAwakeMode, powerHoldFlags, createPowerHold, POWER_HOLD_TICK_MS } fr
 import { unmuteChoiceValue, ROOM_MUTE_ACTION_ID, ROOM_MUTE_KIND } from './lib/room-mute-cards.js';
 import { quotedField, peerField, frameSafeBody, PEER_NAME_MAX } from './lib/peer-text.js';
 import { createRoomReplyWaiters } from './lib/room-reply-waiters.js';
+import { checkOutboundText } from './lib/outbound-text.js';
 import { createAgentChatHandlers, probeJoinedRoom, roomAgentLabel } from './lib/agent-chat.js';
 import { createJournalMediaRouter, chooseNarration } from './lib/journal-media.js';
 import { beginInflightInput, hasInflightInput } from './lib/inflight-input.js';
@@ -312,15 +318,14 @@ import { INTEGRATION_FEATURE, markerIntegrationSource } from './lib/integration-
 import { createItemAttachmentSaver } from './lib/item-attachments.js';
 import { createSecretRequests, isOwnSecretFileName, requestSecretForSession } from './lib/secret-requests.js';
 import { buildSecretLinks } from './lib/secret-links.js';
-import { agentBlocks, sentNoteOf, tagSentNote, attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, markBridgeOrigin, isBridgeOrigin, planQueueFlush } from './lib/queue-flush.js';
+import { agentBlocks, sentNoteOf, tagSentNote, attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, markBridgeOrigin, isBridgeOrigin, planQueueFlush, queuedCleanupOf } from './lib/queue-flush.js';
 import { queueFlushNotice } from './lib/queue-flush-notice.js';
 import {
-  canSteerClaude, buildSteerLine, noteSteerWritten, applySteerLifecycle, decideSteerHold, noteSteerTurnOpened,
+  canSteerClaude, canSteerCodex, buildSteerLine, noteSteerWritten, applySteerLifecycle, decideSteerHold, noteSteerTurnOpened,
   beginSteerHold, endSteerHold, steerPendingTurn, takeUnstartedSteers, takeFailedSteer, resetClaudeSteer, claudeSteerEnabled,
-  claudeItemSteerEnabled, steerCauseKinds, steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
-  canSteerCodexItem, CODEX_STEER_NOTICE,
+  steerableEntryText, claudeItemSteerEnabled, steerCauseKinds, steerOriginFromCauses, STEER_NOTICE, STEER_PROMPT_SUPERSEDED_NOTICE,
 } from './lib/claude-steer.js';
-import { isCompactCommand, compactBatchSize, hasQueuedCompact, batchDeferralReason } from './lib/compact-priority.js';
+import { isCompactCommand, isCompactEntry, compactBatchSize, hasQueuedCompact, batchDeferralReason } from './lib/compact-priority.js';
 import { attachPendingMediaMirror, pendingMediaMirror } from './lib/media-mirror.js';
 import { seedJournalTitle, applyFallbackTitle, withSessionShort, titleMarkerFor, recordTitleEarned } from './lib/journal-title-seed.js';
 import { createSummaryModel, parseSummaryProviders } from './lib/summary-model.js';
@@ -335,7 +340,7 @@ import { buildSessionStatus, contextTokensFromAssistantEvent, postCompactContext
 import { stallFromAssistantEvent, stallResetsAt } from './lib/stall-detector.js';
 import { spawnModelFallback, stallModelFallback, isFableModel } from './lib/fable-fallback.js';
 import { planSessionControl, validateControlParams, controlNotice, authorizeControl, mergeParkedSlot, JOURNAL_DEVICE_ID, JOURNAL_ONLY_ACTIONS, CONTROL_KINDS, TURN_STARTING_OPS, occupied as controlOccupied } from './lib/session-control.js';
-import { noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, createSilentNotices, displayModeNoticesEnabled } from './lib/system-notice.js';
+import { noticeMeta, splitLeadingIcon, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, createSilentNotices, displayModeNoticesEnabled } from './lib/system-notice.js';
 import { createSessionControlHandlers } from './lib/session-control-client.js';
 import { armFromCoordinator, armFromStall, carryOnAfterSwitch, carryOnOf, dueResumes, dropResumeSlot, autoResumeDue, shouldCompactBefore, AUTO_RESUME_TEXT, BAD_MODEL_RECOVERY_TEXT, FABLE_SWITCH_TEXT } from './lib/auto-resume.js';
 import { handoffConfig, handoffIdleSince, handoffDue, planHandoff, handoffTurnText, handoffNotice, preReapCompactCommand, noteTurnStart as notePreReapTurnStart } from './lib/pre-reap-handoff.js';
@@ -372,13 +377,14 @@ import { createApiAuth, viewerApiKey, apiAuthRefusal, namedSessionRoom, operator
 import { createRunDir, headerRunRoot, healHeaderFile, writeHeaderFile } from './lib/header-files.js';
 import { launchWithClaudePromptFile } from './lib/claude-prompt-file.js';
 import { trimChatHistory, compactIdleRecords } from './lib/chat-history-cap.js';
-import { codexMcpPlan } from './lib/codex-mcp.js';
+import { codexBridgeInstructions, codexMcpPlan } from './lib/codex-mcp.js';
 import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, validateMcpExtras } from './lib/mcp-secrets.js';
 import { toolRoleFor } from './lib/tool-roles.js';
 import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
 import { withCodexProviderKeys, restrictedModelRefusal, startableCodexModel } from './lib/codex-providers.js';
 import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
+import { noteAssistantUsage, takeTurnUsage, codexModelUsage } from './lib/usage-tokens.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
 
 // Child processes get the .env keys only by allowlist (lib/journal-cred-scope.js).
@@ -393,6 +399,8 @@ const FALLBACK_BRIDGE_PROMPT = 'You are running through a remote Matron bridge. 
 const FALLBACK_CODEX_BRIDGE_PROMPT = 'You are running through Matron chat. Work within the configured sandbox. Use native approval requests for actions requiring extra permission. Never post secrets in chat.';
 
 // --- Config ---
+
+const API_PORT = parseInt(process.env.MATRON_BRIDGE_API_PORT || '9802', 10);
 
 // Gate mode refuses only what startup itself fails on. A value startup warns
 // about and replaces is reported on stderr (key name only, never the value) and
@@ -463,6 +471,8 @@ const DEFAULT_EFFORT = (() => {
   }
   return normalizeEffortArg(raw);
 })();
+const effortDefaultGuard = createEffortDefaultGuard();
+
 // The `--effort` for a Claude spawn: the explicit option (a spawn's or the
 // Coordinator's pick, or the live level a recreate carries), else the
 // room's persisted level, else the user's default effort, else
@@ -561,6 +571,8 @@ const SELF_RESTART_STAMP_FILE = path.join(os.homedir(), '.matron-bridge-self-res
 // cards when the bridge keeps dying. MATRON_RESTART_AUTO_CARRY_ON=0 keeps
 // the tap.
 const RESTART_AUTO_CARRY_ON = restartAutoCarryOnEnabled(process.env.MATRON_RESTART_AUTO_CARRY_ON);
+// Chats with only background work running keep the card unless this is on.
+const RESTART_AUTO_CARRY_ON_BACKGROUND = restartAutoCarryOnBackgroundEnabled(process.env.MATRON_RESTART_AUTO_CARRY_ON_BACKGROUND);
 const RESTART_AUTO_CARRY_ON_FILE = path.join(os.homedir(), '.matron-bridge-restart-auto-carry-on.json');
 // Chats waiting for their staggered resume, by conversation id. Anything
 // else that resumes one first (the user writing to it, a reminder) takes it
@@ -584,12 +596,22 @@ function saveRestartAutoCarryOnWaitingNow() {
 // Chats that came back before this boot had read the previous boot's waiting
 // list (a message can arrive first): the list must not bring them back.
 let restartAutoCarryOnBackEarly = new Set();
+// The restart note a waiting chat carried, when something else brought the
+// chat back: shown in it, never sent as a turn.
+function showRestartAutoCarryOnNote(rec) {
+  if (!rec?.note) return;
+  journalPublishNotice(rec.convoId, `📝 This chat was resumed another way, so the note it left before the restart was not sent to it: "${rec.note}"`);
+  heldRestartNotes.sent(heldRestartNotes.peek(rec.convoId));
+}
 // Take a chat out of the wait, in memory and on disk. Every way out goes
 // through here, so the file never names a chat that is no longer waiting.
-function dropRestartAutoCarryOn(convoId) {
+// `ownTurn`: its staggered turn has come and deals with the note itself.
+function dropRestartAutoCarryOn(convoId, { ownTurn = false } = {}) {
   if (restartAutoCarryOnBackEarly) restartAutoCarryOnBackEarly.add(convoId);
   pendingRestartAutoCarryOn.delete(convoId);
+  const rec = waitingRestartAutoCarryOn.get(convoId);
   if (waitingRestartAutoCarryOn.delete(convoId) || restartAutoCarryOnWaitingUnsaved) saveRestartAutoCarryOnWaitingNow();
+  if (!ownTurn) showRestartAutoCarryOnNote(rec);
 }
 // Every way a chat comes back registers its session (SessionMap.set), which
 // takes it out the moment anything else brings it back.
@@ -648,10 +670,12 @@ const RESUME_READY_HARDCAP_MS = parseInt(process.env.RESUME_READY_HARDCAP_MS || 
 const MAX_MSG_LENGTH = 32768;  // practical size limit for one chat message
 const DEBUG = process.env.DEBUG === '1';
 const INTERACTIVE_MODE = process.env.MATRON_INTERACTIVE_MODE === '1';
-// Mid-turn steering for print-mode Claude (lib/claude-steer.js): a message
-// that arrives while a turn runs is written into the running turn through
-// flushQueue (the same send-into-turn path Codex steering uses) instead of
-// waiting in the busy queue. Two switches, one per kind of message:
+// Mid-turn steering (lib/claude-steer.js): a message that arrives while a turn
+// runs is written into the running turn through flushQueue instead of
+// waiting in the busy queue. Covers print-mode Claude (written to stdin) and,
+// for typed messages, Codex sessions on the app-server transport (native
+// turn/steer, the same path a Send tap takes); codex exec sessions keep
+// queueing. Two switches, one per kind of message:
 //   - typed in a conversation: off by default, messages queue in Matron unless
 //     MATRON_CLAUDE_QUEUE_IN_MATRON=0|false|off;
 //   - a reply or tap on a tracker item: on by default, unless
@@ -660,12 +684,13 @@ const INTERACTIVE_MODE = process.env.MATRON_INTERACTIVE_MODE === '1';
 // bookkeeping every steered write needs (lifecycle uuids, steer holds).
 const CLAUDE_CHAT_STEER_ENABLED = claudeSteerEnabled(process.env);
 const CLAUDE_ITEM_STEER_ENABLED = claudeItemSteerEnabled(process.env);
+// How long a steered message may wait unread before the running step is moved
+// to the background (lib/reply-background.js). 0 turns that off.
+const REPLY_BACKGROUND_AFTER_MS = replyBackgroundAfterMs(process.env);
 const CLAUDE_STEER_ENABLED = CLAUDE_CHAT_STEER_ENABLED || CLAUDE_ITEM_STEER_ENABLED;
 const CLAUDE_STEER_CAUSE_KINDS = steerCauseKinds({ chat: CLAUDE_CHAT_STEER_ENABLED, items: CLAUDE_ITEM_STEER_ENABLED });
-// Replies and taps on tracker items also go into a running Codex turn (the
-// app-server transport takes input mid-turn), under the same switch. Typed
-// chat messages to Codex keep queueing.
-const ITEM_STEER_CAUSE_KINDS = steerCauseKinds({ items: CLAUDE_ITEM_STEER_ENABLED });
+// Both switches also cover a running Codex app-server turn, which takes input
+// mid-turn too (tryCodexSteerEntry).
 // The ~/.claude-matrix-* state file names below are historical; renaming them
 // would need a migration.
 const SESSIONS_FILE = path.join(os.homedir(), '.claude-matrix-sessions.json');
@@ -971,7 +996,7 @@ const BRIDGE_SYSTEM_PROMPT = loadBridgeSystemPrompt();
 
 function loadCodexBridgePrompt() {
   try {
-    return fs.readFileSync(BRIDGE_CODEX_MD_PATH, 'utf-8').trim();
+    return codexBridgeInstructions(fs.readFileSync(BRIDGE_CODEX_MD_PATH, 'utf-8').trim(), CODEX_APP_SERVER);
   } catch (e) {
     console.warn(`Could not read Codex bridge instructions from ${BRIDGE_CODEX_MD_PATH}: ${e.message}`);
     return FALLBACK_CODEX_BRIDGE_PROMPT;
@@ -2453,7 +2478,18 @@ function journalRepoField(session) {
 function journalPublish(session, method, payload, options) {
   if (!JOURNAL_ENABLED) return false;
   if (session.agent !== AGENT_CODEX && /^publish(?:Text|Prompt|ToolOutput|Diff|Summary)/.test(method)) {
-    payload = claudePublish.fields(payload);
+    if (method === 'publishPrompt' && payload.permission) {
+      const { permission, ...prompt } = payload;
+      payload = claudePublish.fields(prompt);
+      // Copy the preview from the redacted question so both fields show the
+      // same bytes, even when a redaction depends on surrounding text.
+      const header = prompt.question.slice(0, prompt.question.length - permission.input.length);
+      if (payload.question.startsWith(header)) {
+        payload.permission = { tool: claudePublish.text(permission.tool), input: payload.question.slice(header.length) };
+      }
+    } else {
+      payload = claudePublish.fields(payload);
+    }
   }
   const convoId = journalConvoIdFor(session);
   if (convoId) {
@@ -2576,14 +2612,61 @@ function journalPublishUserItem(session, method, payload) {
 // forever) and the convo's current state is re-offered once the publisher
 // has headroom again — `done` when the session is gone by then.
 const sessionStateLatch = createSessionStateLatch({
-  publish: (session, state, options) => journalUpsertConvo(session, { sessionState: state }, options),
+  publish: (session, state, options, { backgroundUntil = null, silent = false } = {}) => journalUpsertConvo(session, {
+    sessionState: state,
+    ...(backgroundUntil ? { backgroundUntil } : {}),
+    ...(silent ? { silent: true } : {}),
+  }, options),
   upsertConvoDirect: (convoId, state, options) => journalPublisher.upsertConvo(convoId, { sessionState: state }, options),
   resolveSession: (convoId) => findSessionByClaudeSessionId(convoId),
   warn: (m) => console.warn(m),
 });
-function journalSessionState(session, state) {
-  sessionStateLatch.offer(session, state);
+// A turn the harness started by itself (harnessTurnOutput) is not news when
+// it ends: the user did not ask for it. Its closing state (whatever ends it)
+// goes out silent, so it never sends a "turn finished" push or desktop alert.
+// Input of the user's own joining that turn makes it theirs again.
+function journalSessionState(session, state, { harness = false } = {}) {
+  let silent = false;
+  if (state === 'running') session._harnessTurnRunning = harness;
+  else if (session._harnessTurnRunning) {
+    silent = true;
+    session._harnessTurnRunning = false;
+  }
+  sessionStateLatch.offer(session, state, { silent });
 }
+
+// A replacement session (a crash restart, a swap) takes over the journal row
+// with the state it last published. A turn the harness started by itself has
+// no user turn behind it, so no recovery turn follows and no result will end
+// it: its `running` would stick. The replacement says `waiting` instead,
+// silently (journalSessionState's harness rule).
+function settleHarnessTurnOnReplace(from, to) {
+  if (!from?._harnessTurnRunning) return;
+  from._harnessTurnRunning = false;
+  to._harnessTurnRunning = true;
+  journalSessionState(to, 'waiting');
+}
+
+// Output of a turn the harness started by itself (after a background task's
+// notification, a scheduled wakeup): a turn on the session, but not busy,
+// since no input of the bridge's began it. Print mode only: iv-mode prompt
+// seams clear busy mid-turn too, so interactive sessions are left out.
+function harnessTurnOutput(session, event) {
+  return !session.iv && session.agent !== AGENT_CODEX && !session.busy && !!session.currentTurn
+    && (event.type === 'assistant' || event.type === 'stream_event');
+}
+
+// Background work (a background subagent or Bash command, by the same rule
+// sessionHasBackgroundWork applies) outliving the turn: the session's
+// 'waiting' gets a lease, renewed while the work lasts (lib/background-scan.js).
+// Scans run only while idle and apply only to the idle period they began in.
+const backgroundScanner = createBackgroundScanner({
+  enabled: () => JOURNAL_ENABLED,
+  shuttingDown: () => shuttingDown,
+  readTable: () => readProcessTableAsync(),
+  hasWork: (session, table) => sessionHasBackgroundWork(session, table, handoffIdleSince(session)),
+  setBackground: (session, until) => sessionStateLatch.setBackground(session, until),
+});
 
 // Mirror the bridge's current activity into an ephemeral typing/activity
 // indicator ('thinking' | 'tool' | 'idle') for viewing Matron clients. Wired
@@ -3637,8 +3720,12 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     proc,
     roomId,
     coordinator: !!options.coordinator,
-    // Known from the first turn when the spawn passed --effort (lib/effort-tracker.js).
-    _effort: { level: printEffort || null, implied: printEffortImplied, pending: null, awaitingConfirm: false },
+    // The flag's level, else what the room or the saved Claude default says
+    // (lib/effort-tracker.js).
+    _effort: seedSpawnEffort({
+      level: printEffort, implied: printEffortImplied, model: printModel, cwd,
+      option: options.effort, persisted: persistedMode?.claudeEffort, guard: effortDefaultGuard,
+    }),
     workdir: cwd,
     // The MATRON.md files this spawn read (lib/matron-md.js), for the
     // start, resume and restart messages and /status.
@@ -3789,10 +3876,16 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   session.slowToolNotices = createSlowToolNotices({
     thresholdMs: resolveSlowToolNoticeMs(process.env.MATRON_SLOW_TOOL_NOTICE_MS),
     reminderMs: resolveSlowToolReminderMs(process.env.MATRON_SLOW_TOOL_REMINDER_MS),
-    notify: ({ toolName, elapsedMs, reminder }) => {
+    notify: ({ toolName, elapsedMs, reminder, description, toolUseId, file }) => {
       if (!session.alive || typeof session.sendCallback !== 'function') return;
       const text = renderSlowToolNotice({ toolName, elapsedMs, reminder });
-      const meta = noticeMeta('slow_tool', text, { summary: slowToolNoticeSummary({ toolName, elapsedMs, reminder }) });
+      const meta = noticeMeta('slow_tool', text, {
+        summary: slowToolNoticeSummary({ toolName, elapsedMs, reminder }),
+        description,
+        descriptionMax: SLOW_TOOL_DESCRIPTION_MAX,
+        toolUseId,
+        file,
+      });
       if (!sendKindNotice(session, 'slow_tool', text, meta)) session.sendCallback(text);
     },
     log: debug,
@@ -3925,18 +4018,17 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
         restarted._journalState = session._journalState;
         restarted._journalConvoEstablished = session._journalConvoEstablished;
         sessions.set(roomId, restarted);
+        settleHarnessTurnOnReplace(session, restarted);
         onCrashRestart(session, restarted, exitCode, proc.signalCode);
         if (restarted.sendCallback) {
-          restarted.sendCallback(
-            `[Session crashed (exit ${exitCode}), restarted automatically — attempt ${restarted.restartCount}/3]`
-          );
+          announceCrashRestart(restarted, exitCode);
         }
       } else {
         // Notice BEFORE teardown: sendToRoom's journal mirror looks the
         // session up in the map, so a notice sent after sessions.delete()
         // is silently dropped (same fix as the iv-mode close handler).
         if (session.sendCallback) {
-          session.sendCallback(`[Session ended (exit ${exitCode})]`);
+          session.sendCallback(plain('sessionEnded', { exitCode }) ?? `[Session ended (exit ${exitCode})]`);
         }
         // The process is gone and the bridge is not: whatever turn it was
         // running is over, and no turn-end seam will run for it. (Not reached
@@ -4132,7 +4224,11 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   if (CODEX_APP_SERVER) wireCodexAppSession(session, {
     publisher: journalPublisher, convoIdFor: journalConvoIdFor, runningStore: subagentRunningStore,
     stream: journalStream, activity: journalActivity, status: journalStatus,
-    notice: (s, message) => journalPublishNotice(journalConvoIdFor(s), message),
+    notice: (s, message, compactOptions) => {
+      if (!compactOptions) return journalPublishNotice(journalConvoIdFor(s), message);
+      const { notice, ...options } = noticeOptions('compact', message, compactOptions);
+      return journalPublishNotice(journalConvoIdFor(s), message, notice, options);
+    },
     publishPrompt: (s, payload) => s.sendButtonMessage?.(payload.question, payload.options, payload.mode, payload) ?? false,
     submitAsyncAnswer: submitCodexAsyncAnswer,
     onLoginComplete: s => {
@@ -4146,6 +4242,8 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     session.proc = child;
     markSessionProcess(child?.pid);
     session._codexTurnFinished = false;
+    session._usageTurnId = randomUUID();
+    session._usageTurnStartedAt = Date.now();
     // A refusal belongs to the turn it was raised for (guest-refused, below).
     session._codexGuestRefusal = null;
     session._codexLastError = null;
@@ -4177,7 +4275,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     debug('Codex event:', event.type);
     handleCodexEvent(session, event);
   });
-  codex.on('parse-error', ({ line }) => debug('Failed to parse Codex JSON line:', line));
+  codex.on('parse-error', () => debug('Failed to parse Codex JSON line'));
   codex.on('spawn-error', error => {
     session._codexLastError = error?.message || String(error);
   });
@@ -4187,6 +4285,28 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   codex.on('guest-refused', reason => { session._codexGuestRefusal = reason; });
   codex.on('turn-exit', ({ code, signal, stderr, sawTurnCompleted }) => {
     clearInterval(session._codexTelemetryTimer);
+    if ((sawTurnCompleted || session._codexCompletedUsage) && session._usageTurnId) {
+      const threadId = session.claudeSessionId;
+      const turnId = session._usageTurnId;
+      const startedAt = session._usageTurnStartedAt;
+      session._usageTurnId = null;
+      const convoId = journalConvoIdFor(session);
+      const completedUsage = session._codexCompletedUsage;
+      const fallbackModel = codexSessionOptions(session).model;
+      const account = session._codexMetadata?.account?.id || session._codexMetadata?.account?.email;
+      const ts = Date.now();
+      void codexTelemetryReader.read(threadId).then(telemetry => {
+        // A rollout read can lag the completion or race the next turn.
+        // Use the known terminal delta first; only fall back to a rollout
+        // delta whose context was recorded during this turn.
+        const current = telemetry.turnAt >= startedAt && telemetry.turnAt <= ts;
+        const models = codexModelUsage((current && telemetry.model) || fallbackModel,
+          completedUsage || (current && telemetry.turnUsage));
+        if (models.length) journalPublisher.publishUsageTokens({
+          convo_id: convoId, agent: 'codex', turn_id: turnId, ts, models, ...(account ? { account } : {}),
+        });
+      });
+    }
     void refreshCodexTelemetry(session, { force: true });
     if (session.alive && !sessionHasFreshCodexLimits(session)) void refreshCodexMetadata(session);
     session.proc = codex.transport === 'app-server' ? codex.child : null;
@@ -4280,6 +4400,7 @@ function handleCodexEvent(session, event) {
   switch (event?.type) {
     case 'thread.started': {
       if (!event.thread_id) break;
+      const previousThreadId = session.claudeSessionId;
       const nativeIdChanged = session.claudeSessionId !== event.thread_id;
       const journalIdMissing = !session.journalConvoId;
       if (nativeIdChanged || journalIdMissing) {
@@ -4300,6 +4421,19 @@ function handleCodexEvent(session, event) {
         }
       }
       void refreshCodexTelemetry(session);
+      // A Codex thread keeps its start-time instructions, so a Coordinator
+      // resumed onto a thread that never got the brief is sent it as a turn.
+      const briefPlan = CODEX_APP_SERVER ? codexCoordinatorBriefPlan({
+        coordinator: session.coordinator, threadId: event.thread_id, previousThreadId,
+        briefedThreadId: getPersistedSession(session.roomId)?.coordinatorBriefedThread,
+      }) : 'none';
+      if (briefPlan !== 'none') {
+        persistSession(session.roomId, event.thread_id, session.workdir, session.originRoomId, { coordinatorBriefedThread: event.thread_id });
+        if (briefPlan === 'deliver') {
+          deliverCoordinatorTurn(session, coordinatorTurnText('assigned', trackerLinksNow(COORDINATOR_BLOCK), memoryBlockNow({ coordinator: true, workdir: session.workdir }), noticesBlockNow({ coordinator: true, coordinatorOnly: true })), bridgeCause('coordinator_role'))
+            .catch((e) => console.warn(`[coordinator] brief delivery failed: ${e.message}`));
+        }
+      }
       break;
     }
 
@@ -4483,6 +4617,7 @@ function finishCodexTurn(session, {
     flushResponse(session);
   } else {
     session.responseBuffer = '';
+    session._responseModel = undefined;
   }
   session.toolCalls = [];
   journalStreamClear(session);
@@ -4724,7 +4859,12 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     iv,
     roomId,
     coordinator: !!options.coordinator,
-    _effort: { level: ivEffort || null, implied: ivEffortImplied, pending: null, awaitingConfirm: false },
+    // The flag's level, else what the room or the saved Claude default says
+    // (lib/effort-tracker.js).
+    _effort: seedSpawnEffort({
+      level: ivEffort, implied: ivEffortImplied, model, cwd,
+      option: options.effort, persisted: persistedForRoom?.claudeEffort, guard: effortDefaultGuard,
+    }),
     workdir: cwd,
     // The MATRON.md files this spawn read (lib/matron-md.js), for the
     // start, resume and restart messages and /status.
@@ -4912,8 +5052,8 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     handleInteractivePrompt(session, prompt);
   };
 
-  iv.on('parseError', err => {
-    debug('IV transcript parse error:', err.line?.slice(0, 80));
+  iv.on('parseError', () => {
+    debug('IV transcript parse error');
   });
 
   iv.on('exit', exitCode => {
@@ -5038,6 +5178,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
         restarted._journalState = session._journalState;
         restarted._journalConvoEstablished = session._journalConvoEstablished;
         sessions.set(roomId, restarted);
+        settleHarnessTurnOnReplace(session, restarted);
         // An /effort-from-print flow whose command was already typed (no
         // parked slash left) has nothing on the replacement to bring it back
         // to print or to hold input: re-arm the return on it, which also
@@ -5055,7 +5196,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
         enterResumeHold(restarted);
         onCrashRestart(session, restarted, exitCode);
         if (restarted.sendCallback) {
-          restarted.sendCallback(`[Session crashed (exit ${exitCode}), restarted automatically — attempt ${restarted.restartCount}/3]`);
+          announceCrashRestart(restarted, exitCode);
         }
       } else {
         // Notices FIRST, teardown second: sendToRoom's journal mirror looks
@@ -5076,7 +5217,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
           }
           if (session.sendCallback) session.sendCallback('👋 Logged out. Send /login when you\'re ready to sign back in.');
         } else if (session.sendCallback) {
-          session.sendCallback(`[Session ended (exit ${exitCode})]`);
+          session.sendCallback(plain('sessionEnded', { exitCode }) ?? `[Session ended (exit ${exitCode})]`);
         }
         // The process is gone and the bridge is not: whatever turn it was
         // running is over, and no turn-end seam will run for it. (Not reached
@@ -5199,7 +5340,7 @@ async function handleInteractivePrompt(session, prompt) {
         // other, tagged with its turn's causes (see flushResponse).
         flushingReplyCauses = replyTurnCauses(session);
         try {
-          session.sendCallback(preamble);
+          withMessageModel(session, sessionMessageModel(session), () => session.sendCallback(preamble));
         } finally {
           flushingReplyCauses = null;
         }
@@ -5968,7 +6109,11 @@ function reconcileStrandedSubagents(reason = 'startup') {
       // server-side.
       journalPublisher.upsertConvoBestEffort(
         childConvoId,
-        { sessionState: 'done', parentConvoId },
+        {
+          sessionState: 'done',
+          parentConvoId,
+          agentKind: childConvoId.startsWith(`${parentConvoId}:sub:codex-`) ? 'codex' : 'claude',
+        },
         { onDelivered: () => {
           // A child resumed after this repair was queued has a newer record
           // (add with incarnation: true); the older repair must not erase it.
@@ -6026,14 +6171,14 @@ function handleSubagentEvent(session, { agentId, label, agentType, workflowRunId
         // Route to the child convo, no 🔀[label] prefix (spec PR B: drop the
         // parent-prefixed path). splitMessage keeps a long dump under the cap.
         for (const chunk of splitMessage(claudePublish.text(text))) {
-          journalPublisher.publishText(convoId, { body: chunk, from: 'assistant' });
+          journalPublisher.publishText(convoId, { body: chunk, from: 'assistant', ...messageModel(child.model) });
         }
         session.lastActivityAt = Date.now();
       }
     }
 
     for (const block of content) {
-      if (block.type !== 'tool_use') continue;
+      if (block.type !== 'tool_use' || isDocsTool(block.name)) continue;
       // A subagent spawning its own subagent: trigger another discovery burst
       // so the nested agent-<id>.jsonl gets a tail. nested:true keeps this
       // Task's id OUT of the parent FIFO — its tool_result lands in this
@@ -6083,6 +6228,20 @@ function handleClaudeEvent(session, event) {
   // contextTokensFromAssistantEvent) stay as belt-and-braces.
   if (isSidechainEvent(event)) return;
 
+  // Only inspect structured API errors and turn results, never ordinary
+  // assistant prose (which may itself discuss login errors).
+  if (event.type === 'assistant' && event.isApiErrorMessage === true) {
+    const content = event.message?.content;
+    const text = Array.isArray(content) ? content.filter(b => b.type === 'text').map(b => b.text).join(' ') : content;
+    const kind = classifyClaudeAuthText(text);
+    if (kind) claudeLogin.fail(kind);
+  } else if (event.type === 'result') {
+    if (event.is_error) {
+      const kind = classifyClaudeAuthText([event.result, ...(event.errors || [])].join(' '));
+      if (kind) claudeLogin.fail(kind);
+    } else claudeLogin.ok();
+  }
+
   // Agent output with no turn on the session is a turn the bridge did not
   // start: the harness runs one by itself (after a background task's
   // notification, a scheduled wakeup). What prompted it is unknown, so it is
@@ -6097,12 +6256,24 @@ function handleClaudeEvent(session, event) {
     || (event.type === 'system' && event.subtype === 'init'))) {
     beginTurn(session, [plainCause('other')]);
   }
+  // The journal hears about such a turn once it produces output: without this
+  // the row stayed 'waiting' while the agent worked (a 10-minute Bash after a
+  // background task finished showed no working state at all). Print mode
+  // only, where the turn's `result` event is certain to publish 'waiting'
+  // again; busy is left alone, so input routing is unchanged. Once per turn:
+  // the latch already reads 'running' after the first output.
+  if (harnessTurnOutput(session, event) && sessionStateLatch.latched(session)?.state !== 'running') {
+    journalSessionState(session, 'running', { harness: true });
+    journalActivity(session, 'thinking');
+  }
 
   // Capture the current model from any event that carries message.model.
   // This is the reliable source in iv-mode, where the system/init event (and
   // thus session.initData.model) never arrives.
   const capturedModel = modelFromEvent(event);
-  if (capturedModel) session.currentModel = capturedModel;
+  if (capturedModel) {
+    session.currentModel = capturedModel;
+  }
 
   // Capture session ID from any event that carries it. Claude sessions
   // pre-assign their id at spawn (planSessionIdentity), so for them this is
@@ -6178,6 +6349,10 @@ function handleClaudeEvent(session, event) {
       // limits cache at the moment of the stall (the meter that just
       // filled); published at once so the roster shows the stall without
       // waiting for a turn end that may not come.
+      // Per-turn token use by model, from each API message's own usage. The
+      // result event's modelUsage is cumulative for the whole session (even
+      // across resumes), so it can't be sent as one turn's use.
+      noteAssistantUsage(session, event);
       const stall = stallFromAssistantEvent(event);
       const assistantCtxTokens = contextTokensFromAssistantEvent(event);
       if (stall) {
@@ -6312,6 +6487,7 @@ function handleClaudeEvent(session, event) {
         }
         session.responseBuffer = session.waitingForAnswer ? '' : textParts.join('');
         session._responseIsPartial = isAborted && Boolean(session.responseBuffer);
+        session._responseModel = sessionMessageModel(session);
 
         // iv-mode: flush this assistant chunk NOW rather than waiting for
         // /turn-end. Two reasons: (1) the Stop hook races the transcript
@@ -6338,6 +6514,7 @@ function handleClaudeEvent(session, event) {
           if (matchesPreamble) {
             debug('Suppressing post-answer duplicate of surfaced preamble');
             session.responseBuffer = '';
+            session._responseModel = undefined;
           } else {
             flushResponse(session);
           }
@@ -6362,7 +6539,7 @@ function handleClaudeEvent(session, event) {
         // Arm the slow-tool notice for this call. Print-mode stream only
         // (iv-mode replays transcripts on its own clock); idempotent across
         // the partial/final replays of the same content block.
-        if (!session.iv) session.slowToolNotices?.toolStarted(block.id, toolName);
+        if (!session.iv) session.slowToolNotices?.toolStarted(block.id, toolName, input.description, slowToolFilePath(toolName, input));
 
         if (toolName === 'ExitPlanMode' && !session.iv) {
           // Print-mode only: stash the tool_use_id so a "build" reply can
@@ -6394,6 +6571,7 @@ function handleClaudeEvent(session, event) {
           if (!parsed.questions.length || !parsed.questions[0].question) continue;
 
           session.responseBuffer = '';
+          session._responseModel = undefined;
 
           session.waitingForAnswer = 'text-reply';
           session.pendingQuestions = parsed.questions;
@@ -6548,6 +6726,12 @@ function handleClaudeEvent(session, event) {
     }
 
     case 'result': {
+      const models = takeTurnUsage(session);
+      if (models.length) journalPublisher.publishUsageTokens({
+        convo_id: journalConvoIdFor(session), agent: 'claude',
+        turn_id: event.uuid || randomUUID(), ts: Date.now(), models,
+        account: getAccountEmail() || undefined,
+      });
       if (!event.is_error) claudeLogin.ok();
       // The turn is over however it ended (success, error, interrupt): no
       // tool call is in flight, so no slow-tool notice may survive it.
@@ -6601,6 +6785,7 @@ function handleClaudeEvent(session, event) {
           // The process exits after a failed resume: leave unstarted steers to
           // the exit path, which queues them again only if the session respawns.
           endSteerHold(session);
+          cancelReplyBackground(session);
           // This early break skips the normal turn-end seam below, so in
           // print mode a /restart parked mid-turn must fire here —
           // otherwise it would sit dormant (or fire surprisingly at the
@@ -6677,10 +6862,12 @@ function handleClaudeEvent(session, event) {
         }
         if (text) {
           session.responseBuffer = text;
+          session._responseModel = sessionMessageModel(session);
         }
         flushResponse(session);
       } else {
         session.responseBuffer = '';
+        session._responseModel = undefined;
       }
       // Retire any streaming overlay the flush above didn't (an interrupted or
       // text-less turn streamed partials but published no durable final
@@ -6765,7 +6952,14 @@ function handleClaudeEvent(session, event) {
         // steer hold was waiting for exactly this (marks the oldest waiting
         // steered message started even on a CLI that never reported it).
         session._turnInitSeen = true;
-        noteSteerTurnOpened(session, { onStarted: (entry) => commitSteeredMessage(session, entry) });
+        noteSteerTurnOpened(session, {
+          onStarted: (entry) => {
+            // Read by inference only, so what the agent read last is unclear
+            // until the CLI reports `started` for it.
+            noteInputRead(session, null);
+            commitSteeredMessage(session, entry);
+          },
+        });
         steerQueuedIntoOpenTurn(session);
       } else if (event.subtype === 'compact' || event.subtype === 'context_compaction') {
         // Cooldown: don't send compaction messages more than once per 60s
@@ -6774,7 +6968,10 @@ function handleClaudeEvent(session, event) {
         if (!session.lastCompactCompleteNotify || (now - session.lastCompactCompleteNotify) > COMPACT_COOLDOWN_MS) {
           session.lastCompactCompleteNotify = now;
           if (session.sendCallback) {
-            session.sendCallback('🗜️ Context compacted — conversation history was summarized to free up space');
+            const text = plain('compactDone') ?? '🗜️ Context compacted — conversation history was summarized to free up space';
+            session.sendCallback(text, noticeOptions('compact', text, {
+              compactEvent: 'compacted', summary: splitLeadingIcon(text).rest,
+            }));
           }
         } else {
           debug('Suppressed compaction completion notice (cooldown, last=%dms ago)', now - session.lastCompactCompleteNotify);
@@ -6838,6 +7035,10 @@ function handleClaudeEvent(session, event) {
         if (event.task_id) {
           session.subagentConvos?.noteTaskCompleted(event.task_id, event.tool_use_id);
         }
+        // The finished task may have been the last background work: re-check
+        // now rather than at the next maintenance tick (only for a session
+        // holding a lease, and only while idle).
+        if (sessionStateLatch.latched(session)?.background) backgroundScanner.schedule(session);
         // Deliberately NOT surfaced in chat: the background task's tool_use
         // (Bash / Agent / Workflow) already renders as a tool-call panel in
         // every client, so a "✅ Task: <summary>" message is pure
@@ -6915,8 +7116,11 @@ function handleClaudeEvent(session, event) {
             // compact boundary (the iv branch above delegates to onTurnEnd,
             // which clears the marker there).
             inflightMarker.noteTurnEnd(journalConvoIdFor(session), { hasWork: true });
-            dropBackgroundMarkerWhenNoWork(session);
+            // endTurn first: the background scan dropBackgroundMarkerWhenNoWork
+            // schedules runs only for a session with no turn on it.
+            cancelReplyBackground(session);
             endTurn(session);
+            dropBackgroundMarkerWhenNoWork(session);
             clearPendingInterrupt(session);
           }
         } else if (trigger === 'manual') {
@@ -7044,6 +7248,7 @@ function handleClaudeEvent(session, event) {
     }
 
     case 'control_response':
+      noteReplyBackgroundResponse(session, event, { log: console.warn });
       applyInterruptAck(session.pendingInterrupt, event);
       break;
 
@@ -7052,6 +7257,9 @@ function handleClaudeEvent(session, event) {
     case 'command_lifecycle': {
       applySteerLifecycle(session, event, {
         onStarted: (entry) => commitSteeredMessage(session, entry),
+        onRead: (entry) => noteInputRead(session, entry.causes),
+        // Something was read, and what came last is not known any more.
+        onUnclear: () => noteInputRead(session, null),
         onCancelled: (entry) => requeueCancelledSteer(session, entry),
       });
       // A hold whose only waiting message was cancelled has no turn coming.
@@ -7168,7 +7376,9 @@ function reportSessionSendFailure(session, message, { restoreJournalState = fals
 
 function flushResponse(session) {
   let text = session.responseBuffer.trim();
+  const stamp = session._responseModel ?? sessionMessageModel(session);
   session.responseBuffer = '';
+  session._responseModel = undefined;
 
   if (!text) return;
   if (session.agent !== 'codex') {
@@ -7213,9 +7423,11 @@ function flushResponse(session) {
     // which tags each chunk's text event with these causes.
     flushingReplyCauses = replyTurnCauses(session);
     try {
-      for (const chunk of chunks) {
-        session.sendCallback(chunk);
-      }
+      withMessageModel(session, stamp, () => {
+        for (const chunk of chunks) {
+          session.sendCallback(chunk);
+        }
+      });
     } finally {
       flushingReplyCauses = null;
     }
@@ -7344,6 +7556,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   session.lastActivityAt = Date.now();
   if (!steering) {
     session.responseBuffer = '';
+    session._responseModel = undefined;
     session.toolCalls = [];
   }
   // causes (lib/turn-cause.js): what started this turn, as the bridge saw
@@ -7492,6 +7705,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
       { restoreJournalState: true, beganTurn, preserveRunningTurn: steering },
     );
   }
+  if (steering) armReplyBackground(session, { afterMs: REPLY_BACKGROUND_AFTER_MS, log: console.warn });
   if (!steering) commitDispatchedUserTurn(session, historyText, preparedHandoff.pending);
   // The handoff went into stdin with this message; consume it now so another
   // write cannot prepend it again. User history still waits for CLI start.
@@ -7528,10 +7742,8 @@ function commitSteeredMessage(session, entry, { started = true } = {}) {
 const requeuedSteerAt = new WeakMap();
 
 // Put steered messages the CLI never received back on the queue, with the
-// usual queued card, so nothing typed is lost. They were typed before
-// anything now in the queue (a steer needs an empty queue), so each goes in
-// ahead of later messages: after a leading /compact (which always flushes
-// first and alone) and after older requeued steers. queuedMessages and
+// usual queued card, so nothing typed is lost. Retry them at the front,
+// after a leading /compact and older requeued steers. queuedMessages and
 // queueNotifications move together, so the card positions stay in lockstep;
 // cancel and release resolve cards by item id, not position. If the card did
 // not reserve its slot synchronously, the message stays at the end rather
@@ -7543,6 +7755,7 @@ function requeueSteeredMessages(session, entries) {
   for (const entry of entries.flatMap(entry => entry.queuedEntries
     ? entry.queuedEntries.map(blocks => ({ blocks, causes: blocks.cause, at: entry.at,
       historyText: blocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n'),
+      cleanup: queuedCleanupOf(blocks),
       source: blocks.steerSource, noSteer: blocks.noSteer === true, bridgeOrigin: isBridgeOrigin(blocks) }))
     : [entry])) {
     if (!Array.isArray(entry.blocks) || !entry.blocks.length) continue;
@@ -7553,6 +7766,8 @@ function requeueSteeredMessages(session, entries) {
     const queue = session.queuedMessages;
     const notifs = session.queueNotifications;
     const queued = tagCauses(markJournalOrigin([...entry.blocks]), entry.causes);
+    if (entry.blocks.queuedMedia) Object.defineProperty(queued, 'queuedMedia', { value: true });
+    attachQueuedCleanup(queued, entry.cleanup);
     tagSentNote(queued, sentNoteOf(entry.blocks));
     if (bridgeOrigin) markBridgeOrigin(queued);
     if (entry.source) queued.steerSource = entry.source;
@@ -7576,7 +7791,7 @@ function requeueSteeredMessages(session, entries) {
       bridgeOrigin,
       source: entry.source || null,
       editMode: bridgeOrigin ? null : entry.source?.item_id && entry.source?.comment_id ? 'resend'
-        : entry.blocks.every(b => b.type === 'text') && !isCompactCommand(text)
+        : entry.blocks.every(b => b.type === 'text') && !entry.blocks.queuedMedia && !isCompactCommand(text)
           && (!entry.causes || entry.causes.every(c => c.kind === 'user_message')) ? 'replace' : null,
       editHoldMs: QUEUE_EDIT_HOLD_MS,
       allowSendOne: session.agent !== AGENT_CODEX,
@@ -7623,9 +7838,9 @@ function requeueCancelledSteer(session, entry) {
 function notifyUndeliveredQueue(session, entries) {
   if (!entries?.length) return;
   const count = entries.reduce((total, entry) => total + (entry.queuedEntries?.length || 1), 0);
-  journalPublishNotice(journalConvoIdFor(session), count > 1
+  journalPublishNotice(journalConvoIdFor(session), plain('queueUndelivered', { count }) ?? (count > 1
     ? `⚠️ Couldn't deliver ${count} queued messages — the session ended before they were sent.`
-    : "⚠️ Couldn't deliver your queued message — the session ended before it was sent.");
+    : "⚠️ Couldn't deliver your queued message — the session ended before it was sent."));
 }
 
 // killSession and close can both run for the same final exit. Count all input
@@ -7719,6 +7934,7 @@ function beginHeldSteerTurn(session) {
   // The turn that just ended resolved any interrupt armed for it.
   clearPendingInterrupt(session);
   session.responseBuffer = '';
+  session._responseModel = undefined;
   session.toolCalls = [];
   bumpTurnGeneration(session);
   // The CLI has not opened the held turn yet (its system/init does).
@@ -8097,69 +8313,74 @@ function finalizeSentQueue(convoId, flushedSnapshot, action = 'send') {
   }
 }
 
+// Put a batch back on the queue, ahead of what queued since. A /compact that
+// queued meanwhile keeps index 0: it only runs from there, and anywhere else
+// it would be merged into the text (lib/compact-priority.js). Returns the
+// index the batch went to.
 function restoreQueuedBatch(session, queued) {
   const pending = session.queuedMessages || [];
-  if (pending === queued) return;
-  session.queuedMessages = [...queued, ...pending];
+  if (pending === queued) return 0;
+  const at = pending.length && isCompactEntry(pending[0]) && !isCompactEntry(queued?.[0]) ? 1 : 0;
+  session.queuedMessages = [...pending.slice(0, at), ...queued, ...pending.slice(at)];
+  return at;
 }
 
-// The plain text of a batch made only of single text blocks, or null: media,
-// files and multi-block entries are never steered.
+// The plain text of a batch made only of single text blocks and the user's
+// media entries (judged by their caption), or null: anything else is never
+// steered.
 function steerableBatchText(queued) {
   if (!Array.isArray(queued) || !queued.length) return null;
   const parts = [];
   for (const entry of queued) {
-    if (!Array.isArray(entry) || entry.noSteer || entry.length !== 1 || entry[0]?.type !== 'text' || typeof entry[0].text !== 'string') return null;
-    parts.push(entry[0].text);
+    if (Array.isArray(entry) && entry.noSteer) return null;
+    const text = steerableEntryText(entry);
+    if (text === null) return null;
+    if (text || !entry.queuedMedia) parts.push(text);
   }
   return parts.join('\n\n');
 }
 
-// Why `queued` cannot be written into the session's running print-mode
-// Claude turn right now, or null when it can: every entry is the user's own
-// text of a kind whose switch is on (judged by the causes it carries,
-// lib/claude-steer.js), and canSteerClaude agrees about the session's state.
-function claudeSteerRefusal(session, queued) {
-  if (!CLAUDE_STEER_ENABLED) return 'disabled';
-  if (session?.agent !== AGENT_CLAUDE) return 'not-claude';
-  if (!session.busy) return 'idle';
+// True when `queued` can be written into the session's running print-mode
+// Claude turn right now: every entry is the user's own text of a kind whose
+// switch is on (judged by the causes it carries, lib/claude-steer.js), and
+// canSteerClaude agrees about the session's state.
+function claudeSteerEligible(session, queued, { logRefusal = false } = {}) {
+  // One line per refused attempt (callers pass logRefusal only for a user
+  // message arriving mid-turn). Never the message text.
+  const refuse = (reason, extra = '') => {
+    if (logRefusal) console.log(`[steer] not steered, room ${session?.roomId}: ${reason}${extra}`);
+    return false;
+  };
+  if (!CLAUDE_STEER_ENABLED) return refuse('steer-disabled');
+  if (session?.agent !== AGENT_CLAUDE) return refuse(`agent=${String(session?.agent)}`);
+  if (!session.busy) return refuse('not-busy');
   // A reply that must start a turn of its own never joins a turn anything
   // but the user started (lib/turn-cause.js).
-  if (ownTurnMustWait(session, queued)) return 'own-turn';
+  if (ownTurnMustWait(session, queued)) return refuse('own-turn');
   const text = steerableBatchText(queued);
-  if (text === null) return 'not-plain-text';
+  if (text === null) return refuse('not-steerable-text');
+  const origin = steerOriginFromCauses(queued, CLAUDE_STEER_CAUSE_KINDS);
   const verdict = canSteerClaude(session, {
-    enabled: CLAUDE_STEER_ENABLED, origin: steerOriginFromCauses(queued, CLAUDE_STEER_CAUSE_KINDS), text,
+    enabled: CLAUDE_STEER_ENABLED, origin, text, media: queued.some((entry) => entry?.queuedMedia),
+    passQueuedText: CLAUDE_CHAT_STEER_ENABLED,
     inputHeld: effortFlowHoldsInput(session), batch: queued,
   });
-  return verdict.ok ? null : verdict.reason;
-}
-
-function claudeSteerEligible(session, queued) {
-  return claudeSteerRefusal(session, queued) === null;
-}
-
-// The same question for a reply or tap on a tracker item and a running Codex
-// turn (lib/claude-steer.js canSteerCodexItem).
-function codexItemSteerRefusal(session, queued) {
-  if (!CLAUDE_ITEM_STEER_ENABLED) return 'disabled';
-  if (session?.agent !== AGENT_CODEX) return 'not-codex';
-  if (!session.busy) return 'idle';
-  if (ownTurnMustWait(session, queued)) return 'own-turn';
-  const text = steerableBatchText(queued);
-  if (text === null || hasQueuedCompact(queued)) return 'not-plain-text';
-  const verdict = canSteerCodexItem(session, {
-    enabled: CLAUDE_ITEM_STEER_ENABLED, origin: steerOriginFromCauses(queued, ITEM_STEER_CAUSE_KINDS), text, batch: queued,
-  });
-  return verdict.ok ? null : verdict.reason;
-}
-
-// A reply on a tracker item that has to wait says why in the log: the user
-// answered away from the conversation and expects it to go straight in, so a
-// wait that nobody can explain afterwards is a fault report with no evidence.
-function logItemReplyWait(session, entry, reason) {
-  if (!session?.busy || !entry?.steerSource?.item_id) return;
-  console.log(`[steer] item reply queued behind the running turn (room ${session.roomId}): ${reason}`);
+  if (verdict.ok) return true;
+  if (!logRefusal) return false;
+  let extra = '';
+  if (verdict.reason === 'queue-not-empty') {
+    const kinds = (session.queuedMessages?.[0]?.cause || []).map((c) => c?.kind).filter(Boolean);
+    extra = ` (queue length ${session.queuedMessages?.length ?? 0}, first entry causes [${kinds.join(',')}])`;
+  } else if (verdict.reason === 'awaiting-answer') {
+    const flags = [
+      session.waitingForAnswer && 'waitingForAnswer',
+      session.pendingQuestions?.length && 'pendingQuestions',
+      session.pendingPlan && 'pendingPlan',
+      session.pendingPlanDenialId && 'pendingPlanDenialId',
+    ].filter(Boolean);
+    extra = ` (${flags.join(',')})`;
+  }
+  return refuse(verdict.reason === 'not-user-text' ? 'not-user-cause' : verdict.reason, extra);
 }
 
 // A message that queued only because the turn was not open yet (a session
@@ -8194,53 +8415,120 @@ function steerQueuedIntoOpenTurn(session) {
 // turn through flushQueue, the shared send path. True when it went in. False
 // means nothing was sent and nothing is left behind, so the caller queues it
 // the usual way (flushQueue puts a refused batch back, which is undone here).
-function trySteerEntry(session, entry) {
-  if (session?.agent === AGENT_CODEX) {
-    const refusal = codexItemSteerRefusal(session, [entry]);
-    if (refusal !== null) { logItemReplyWait(session, entry, refusal); return false; }
-    // Codex confirms a steer asynchronously: 'deferred' means it was handed
-    // over. If Codex then refuses it, flushQueue puts the entry on the queue
-    // and says so, and it goes at the turn's end like any queued message.
-    // The entry never had a queued card, so the snapshot names none: without
-    // that, flushQueue would take the cards of entries still waiting as this
-    // batch's.
-    entry.itemSteer = true;
-    const handed = flushQueue(session, [entry], { convoId: journalConvoIdFor(session), entries: [], notifications: [] });
-    if (handed === 'deferred') return CODEX_STEER_NOTICE;
-    entry.itemSteer = false;
-    if (Array.isArray(session.queuedMessages)) {
-      session.queuedMessages = session.queuedMessages.filter(e => e !== entry);
-      if (!session.queuedMessages.length) session.queuedMessages = null;
-    }
-    logItemReplyWait(session, entry, 'send-refused');
-    return false;
-  }
-  const refusal = claudeSteerRefusal(session, [entry]);
-  if (refusal !== null) { logItemReplyWait(session, entry, refusal); return false; }
+//
+// `card` describes the "📨 Queued" card the caller would have posted
+// ({ preview, fullText, source, editMode }); a Codex steer that fails after
+// this returned true uses it to put the card up (restoreAutoSteerCard).
+function trySteerEntry(session, entry, card = null) {
+  if (session?.agent === AGENT_CODEX) return tryCodexSteerEntry(session, entry, card);
+  if (!claudeSteerEligible(session, [entry], { logRefusal: true })) return false;
   const sent = flushQueue(session, [entry], { convoId: journalConvoIdFor(session), entries: [] });
   if (sent === true) return true;
+  console.log(`[steer] not steered, room ${session.roomId}: flush-refused`);
   if (Array.isArray(session.queuedMessages)) {
     session.queuedMessages = session.queuedMessages.filter(e => e !== entry);
     if (!session.queuedMessages.length) session.queuedMessages = null;
   }
-  logItemReplyWait(session, entry, 'send-refused');
   return false;
 }
 
-// An item reply Codex did not take: queue it the way the item router would
-// have, at the end of the queue and with its send/cancel card.
-function requeueRefusedItemSteer(session, entry) {
-  const text = entry?.[0]?.text ?? '';
-  journalQueueMedia(session, {
-    blocks: [{ type: 'text', text }],
-    mirrorToJournal: false,
-    preview: entry.itemPreview || text.split('\n')[0].slice(0, 120),
-    fullText: text,
-    source: entry.steerSource || null,
-    cause: entry.cause || null,
-    note: sentNoteOf(entry),
-    ownTurn: isOwnTurn(entry),
-  }).catch((e) => console.warn(`[steer] could not queue a refused item reply (room ${session.roomId}): ${e?.message ?? e}`));
+// The Codex half of trySteerEntry. Codex confirms a steer asynchronously, so
+// flushQueue answers 'deferred' and the entry is in flight, not refused: true
+// here. If Codex then refuses it (or never confirms), flushQueue's restore()
+// puts the entry back at the front of the queue together with `placeholder`
+// (which keeps queueNotifications aligned with queuedMessages) and its notice
+// says so; onSteerRestored then replaces the placeholder with the card the
+// message would have had if it had queued in the first place.
+function tryCodexSteerEntry(session, entry, card = null) {
+  if (!codexSteerEligible(session, [entry], { logRefusal: true })) return false;
+  const placeholder = {};
+  const sent = flushQueue(session, [entry], {
+    convoId: journalConvoIdFor(session),
+    entries: [],
+    notifications: [placeholder],
+    onSteerRestored: () => restoreAutoSteerCard(session, entry, placeholder, card),
+  });
+  if (sent === true || sent === 'deferred') return true;
+  console.log(`[steer] not steered, room ${session.roomId}: flush-refused`);
+  // A synchronous refusal restored the entry and its placeholder; undo both so
+  // the caller queues the message (and posts its card) the usual way.
+  if (Array.isArray(session.queuedMessages)) {
+    session.queuedMessages = session.queuedMessages.filter(e => e !== entry);
+    if (!session.queuedMessages.length) session.queuedMessages = null;
+  }
+  if (Array.isArray(session.queueNotifications)) {
+    session.queueNotifications = session.queueNotifications.filter(n => n !== placeholder);
+  }
+  return false;
+}
+
+// True when `queued` can go into the session's running Codex app-server turn
+// through native steering right now (lib/claude-steer.js canSteerCodex).
+function codexSteerEligible(session, queued, { logRefusal = false } = {}) {
+  const refuse = (reason) => {
+    if (logRefusal) console.log(`[steer] not steered, room ${session?.roomId}: ${reason}`);
+    return false;
+  };
+  if (!CLAUDE_STEER_ENABLED) return refuse('steer-disabled');
+  if (hasQueuedCompact(queued)) return refuse('compact');
+  if (ownTurnMustWait(session, queued)) return refuse('own-turn');
+  const text = steerableBatchText(queued);
+  if (text === null) return refuse('not-steerable-text');
+  const verdict = canSteerCodex(session, {
+    enabled: CLAUDE_STEER_ENABLED, origin: steerOriginFromCauses(queued, CLAUDE_STEER_CAUSE_KINDS), text,
+    media: queued.some((entry) => entry?.queuedMedia), batch: queued,
+  });
+  if (verdict.ok) return true;
+  return refuse(verdict.reason === 'not-user-text' ? 'not-user-cause' : verdict.reason);
+}
+
+// An auto-steered Codex message came back to the queue (Codex refused or did
+// not confirm the steer, or a restart took the session mid-steer). Give it the
+// "📨 Queued" card it never got, in its own slot, so the user sees it waiting
+// and can Send or Cancel it like any queued message.
+function restoreAutoSteerCard(session, entry, placeholder, card = null) {
+  const index = (session.queuedMessages || []).indexOf(entry);
+  if (index < 0) return;
+  const text = steerableEntryText(entry) || '';
+  const fullText = card?.fullText ?? text;
+  const fallback = text || (entry.queuedMedia ? '📎 attachment' : '');
+  const preview = card?.preview ?? (fallback.length > 40 ? fallback.slice(0, 37) + '…' : fallback);
+  const source = card?.source ?? entry.steerSource ?? null;
+  const ctx = journalSessionCommandCtx(session);
+  const before = (session.queueNotifications || []).length;
+  // The card's slot is reserved synchronously; publishing it is not.
+  const published = notifyQueuedMessage(session, preview, {
+    sendReply: ctx.sendReply,
+    queueRelease: journalInputConsumer.queueRelease,
+    convoId: journalConvoIdFor(session),
+    fullText,
+    // Always false here (a Codex session), written like every call site.
+    allowSendOne: session.agent !== AGENT_CODEX,
+    source,
+    editMode: card?.editMode ?? null,
+    editHoldMs: QUEUE_EDIT_HOLD_MS,
+    insertAt: index,
+    edited: false,
+  });
+  // The new card took the slot: the placeholder that held it goes.
+  if ((session.queueNotifications || []).length > before) {
+    session.queueNotifications = session.queueNotifications.filter(n => n !== placeholder);
+  }
+  const settled = Promise.resolve(published);
+  settled.catch((e) => console.warn(`[steer] queued card for a returned message failed (it is queued): ${e?.message ?? e}`));
+  // flushQueue waits on this before a turn-end flush can retire the card.
+  return settled;
+}
+
+// The session ended (stop, idle reap, exit) without carrying its queue over
+// while Codex still owed an answer for a steer: the messages may or may not
+// have reached the turn, and nothing will retry them. Said once per steer.
+function notifyUnconfirmedSteer(session, steerPending, count) {
+  if (!steerPending || steerPending.reported || !count) return;
+  steerPending.reported = true;
+  journalPublishNotice(journalConvoIdFor(session), count > 1
+    ? `⚠️ ${count} messages sent into the running turn may not have been delivered: the session ended before Codex confirmed them.`
+    : '⚠️ Your message sent into the running turn may not have been delivered: the session ended before Codex confirmed it.');
 }
 
 // A reply or tap on a tracker item starts a turn of its own in the
@@ -8258,12 +8546,13 @@ function itemReplyStartsOwnTurn(session, cause) {
 function flushQueue(session, queued, releaseSnapshot = null) {
   const snapshot = releaseSnapshot || snapshotQueuedReleaseBatch(session, queued);
   const restore = () => {
-    restoreQueuedBatch(session, queued);
+    const at = restoreQueuedBatch(session, queued);
     // A separately submitted async answer has no queue card yet. Preserve the
     // queue/notification alignment if it must join the queue for a retry.
     if (snapshot.notifications) {
       const current = session.queueNotifications || [];
-      session.queueNotifications = [...snapshot.notifications.filter(n => !current.includes(n)), ...current];
+      const missing = snapshot.notifications.filter(n => !current.includes(n));
+      session.queueNotifications = [...current.slice(0, at), ...missing, ...current.slice(at)];
     }
   };
   // A Coordinator role is waiting for this free session to respawn (see
@@ -8282,12 +8571,16 @@ function flushQueue(session, queued, releaseSnapshot = null) {
   // native Codex steering; never send into a process about to be replaced.
   if (typeof session._deferredCommandText === 'string' && session._deferredCommandText.startsWith('!restart')) {
     restore();
-    journalPublishNotice(journalConvoIdFor(session), '⏳ A restart is pending for this session — queued messages go to the restarted session instead.');
+    journalPublishNotice(journalConvoIdFor(session), plain('restartPending') ?? '⏳ A restart is pending for this session — queued messages go to the restarted session instead.');
     return false;
   }
   // A turn another person started has a thread of its own: nothing the user
   // types is steered into it or interrupts it. It stays queued for the turn's end.
   if (session.codex?.guestActive) { restore(); return false; }
+  // A Codex steer still waiting for its answer goes first: nothing may be sent
+  // past it, into the turn or (once the turn ended) as a new one, until it
+  // settles and either lands or comes back to the front of the queue.
+  if (session._codexSteerPending) { restore(); return false; }
   // A reply that must start a turn of its own (lib/turn-cause.js) waits for
   // a running turn the user did not start, even when asked to go now: sent
   // into it, the turn would no longer count as the user's.
@@ -8298,7 +8591,6 @@ function flushQueue(session, queued, releaseSnapshot = null) {
   }
   session._codexUncertainSteer = false; // an explicit retry may release held input
   if (session.codex?.transport === 'app-server' && session.busy && !hasQueuedCompact(queued)) {
-    if (session._codexSteerPending) { restore(); return false; }
     const { blocks: plainBlocks, mirrorText } = planQueueFlush(queued);
     const notifications = snapshot.notifications || (session.queueNotifications || []).slice(0, queued.length);
     // The steered entries join the running turn: their causes merge into it
@@ -8306,15 +8598,29 @@ function flushQueue(session, queued, releaseSnapshot = null) {
     // model may still have seen is counted too. Never replaced.
     const steerCauses = queueCauses(queued);
     if (steerCauses) mergeIntoTurn(session, steerCauses);
-    const steerPending = { queued, handedOff: false };
+    // onSteerRestored: an auto-steered message (tryCodexSteerEntry), which has
+    // no queue card until it comes back to the queue.
+    const onRestored = typeof snapshot.onSteerRestored === 'function' ? snapshot.onSteerRestored : null;
+    const steerPending = { queued, handedOff: false, onRestored, auto: !!onRestored, reported: false };
     session._codexSteerPending = steerPending;
-    // A batch that came off the queue goes back to its front. An item reply
-    // that went straight in (trySteerEntry) was never on the queue: it joins
-    // the end, behind what was already waiting, with the queued card it
-    // would have had if it had not been steered.
-    const requeue = () => {
-      if (queued.some(entry => !entry?.itemSteer)) { restore(); return; }
-      for (const entry of queued) requeueRefusedItemSteer(session, entry);
+    // The turn-end flush a refused steer owes an idle session. With a card to
+    // publish first it waits for that publish to settle (a flush retires the
+    // card it sends with a `send` release, which must not overtake the card),
+    // and input stays held meanwhile so nothing typed now overtakes the batch.
+    const turnEndFlush = () => {
+      if (!session.alive || sessions.get(session.roomId) !== session) return;
+      if (session.busy || session._codexUncertainSteer || session._codexSteerPending) return;
+      if (!dispatchDeferredCommand(session) && !flushPendingSessionQueue(session)) maybeFlushRoomDelivery(session);
+    };
+    const afterCard = (published) => {
+      if (!published || typeof published.then !== 'function' || session.busy) { turnEndFlush(); return; }
+      const cardHold = { queued: [], handedOff: false, cardHold: true };
+      session._codexSteerPending = cardHold;
+      const release = () => {
+        if (session._codexSteerPending === cardHold) session._codexSteerPending = false;
+        turnEndFlush();
+      };
+      published.then(release, release);
     };
     const blocks = session.foreignTurn ? plainBlocks : planQueueFlush(queued, agentBlocks).blocks;
     void session.codex.steer(blocks).then(sent => {
@@ -8325,7 +8631,11 @@ function flushQueue(session, queued, releaseSnapshot = null) {
         // handedOff: killSession gave this batch to the replacement, which may
         // already have sent it; never delete files the new turn was told to read.
         const retained = new Set(sessions.get(session.roomId)?.queuedMessages || []);
-        if (!sent && !steerPending.handedOff) for (const entry of queued) if (!retained.has(entry)) runQueuedCleanup(entry);
+        if (!sent && !steerPending.handedOff) {
+          const lost = queued.filter(entry => !retained.has(entry));
+          for (const entry of lost) runQueuedCleanup(entry);
+          if (lost.length) notifyUnconfirmedSteer(session, steerPending, lost.length);
+        }
         return;
       }
       if (sent) {
@@ -8336,33 +8646,38 @@ function flushQueue(session, queued, releaseSnapshot = null) {
         session.queueNotifications = (session.queueNotifications || []).filter(n => !notifications.includes(n));
         // An item reply that went straight in never had a queued card: tell
         // the journal Codex has it, so the item stops saying the reply waits.
-        for (const entry of queued) {
-          const src = entry?.itemSteer ? entry.steerSource : null;
+        if (steerPending.auto) for (const entry of queued) {
+          const src = entry?.steerSource;
           if (typeof src?.item_id === 'string' && typeof src?.comment_id === 'string') {
             journalPublisher.itemTaken?.(snapshot.convoId, src.item_id, src.comment_id);
           }
         }
-      } else {
-        requeue();
-        session._codexUncertainSteer = session.codex.steerUncertain === true;
-        journalPublishNotice(snapshot.convoId, session._codexUncertainSteer
-          ? 'Codex did not confirm delivery. Your messages are retained, but will not resend automatically. Check the response before choosing Send or Cancel.'
-          : 'Codex could not steer this turn. Your messages are still queued for its end.');
+        turnEndFlush();
+        return;
       }
-      if (!session.busy && !session._codexUncertainSteer) {
-        if (!dispatchDeferredCommand(session) && !flushPendingSessionQueue(session)) maybeFlushRoomDelivery(session);
-      }
+      restore();
+      const published = onRestored?.();
+      session._codexUncertainSteer = session.codex.steerUncertain === true;
+      journalPublishNotice(snapshot.convoId, session._codexUncertainSteer
+        ? 'Codex did not confirm delivery. Your messages are retained, but will not resend automatically. Check the response before choosing Send or Cancel.'
+        : session.busy
+          ? 'Codex could not steer this turn. Your messages are still queued for its end.'
+          : 'Codex could not steer the turn before it ended. Your messages go out as the next turn.');
+      afterCard(published);
     }).catch(() => {
       session._codexSteerPending = false;
       if (!session.alive || sessions.get(session.roomId) !== session) {
         const retained = new Set(sessions.get(session.roomId)?.queuedMessages || []);
         if (steerPending.handedOff) return;
-        for (const entry of queued) if (!retained.has(entry)) runQueuedCleanup(entry);
+        const lost = queued.filter(entry => !retained.has(entry));
+        for (const entry of lost) runQueuedCleanup(entry);
+        if (lost.length) notifyUnconfirmedSteer(session, steerPending, lost.length);
         return;
       }
-      requeue();
+      restore();
+      onRestored?.();
       session._codexUncertainSteer = true;
-      journalPublishNotice(snapshot.convoId, 'Could not confirm Codex delivery. Messages retained; check before resending.');
+      journalPublishNotice(snapshot.convoId, plain('codexDeliveryUncertain') ?? 'Could not confirm Codex delivery. Messages retained; check before resending.');
     });
     return 'deferred';
   }
@@ -8419,9 +8734,9 @@ function flushQueue(session, queued, releaseSnapshot = null) {
       // journalPublishNotice already no-ops on a falsy convo id and fails
       // open like every journal call.
       const count = Array.isArray(queued) ? queued.length : 0;
-      journalPublishNotice(journalConvoIdFor(session), count > 1
+      journalPublishNotice(journalConvoIdFor(session), plain('queueUndelivered', { count }) ?? (count > 1
         ? `⚠️ Couldn't deliver ${count} queued messages — the session ended before they were sent.`
-        : "⚠️ Couldn't deliver your queued message — the session ended before it was sent.");
+        : "⚠️ Couldn't deliver your queued message — the session ended before it was sent."));
       return false;
     }
     restore();
@@ -8528,7 +8843,7 @@ async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = nu
   if (!skipJournalMirror) {
     const journalSession = sessions.get(roomId);
     if (journalSession) {
-      const payload = { body: text, from: 'assistant', ...(notice ? { notice } : {}), ...(noticeSilent(silenceKind, { failed }) ? { silent: true } : {}) };
+      const payload = { body: text, from: 'assistant', ...journalSession._journalMessageModel, ...(notice ? { notice } : {}), ...(noticeSilent(silenceKind, { failed }) ? { silent: true } : {}) };
       // An agent reply names what started its turn, so a client can show the
       // replies to the user's own messages apart from the rest. Only a reply
       // flushResponse is sending carries them (bridge lines that come through
@@ -9053,7 +9368,7 @@ async function handleCommand(roomId, text, sendReply) {
   // approval (the app's New Chat, or an approved spawn). A typed command
   // carries none, and the journal cannot check one for it.
   if (approvalGate.enabled && (cmd === '!start' || cmd === '!workdir')) {
-    await sendReply('🔒 This box starts sessions only with your signed approval. Start one from New Chat in the app.');
+    await sendReply(plain('signedApprovalOnly') ?? '🔒 This box starts sessions only with your signed approval. Start one from New Chat in the app.');
     return;
   }
 
@@ -9277,7 +9592,7 @@ async function handleCommand(roomId, text, sendReply) {
         : (carriedExtras || []);
       const restartSessionId = existing.claudeSessionId;
       const restartWorkdir = existing.workdir;
-      await sendReply(`🔄 Restarting ${agentLabel(existing.agent)} session...`);
+      await sendReply(plain('restartingChat') ?? `🔄 Restarting ${agentLabel(existing.agent)} session...`);
       const restarted = recreateSession(roomId, {
         mcpExtras: effectiveRestartExtras,
         // No --model preserves the live model: recreateSession already
@@ -9575,7 +9890,7 @@ async function handleCommand(roomId, text, sendReply) {
         journalConvoId: resumePersisted?.journalConvoId,
         agentSessions: inheritedAgentSessions,
         ...(selectedAgent === AGENT_CLAUDE
-          ? { interactive: resumeState.interactiveMode }
+          ? { interactive: resumeState.interactiveMode, effort: resumePersisted?.claudeEffort }
           : {}),
         // Same undefined-not-false rule as the /restart site above. Read
         // back from the sessions file, so it may only lower permissions
@@ -10532,6 +10847,13 @@ function noticeOptions(kind, text, options) {
   return { notice: noticeMeta(kind, claudePublish.text(text), options), failed: options.failed, silenceKind: null };
 }
 
+function announceCrashRestart(session, exitCode) {
+  const text = plain('sessionCrashRestart', { exitCode, attempt: session.restartCount })
+    ?? `[Session crashed (exit ${exitCode}), restarted automatically — attempt ${session.restartCount}/3]`;
+  const summary = plain('sessionCrashRestart') ?? '[Session crashed]';
+  session.sendCallback(text, noticeOptions('error', text, { summary, icon: '⚠️', failed: true, recovered: true }));
+}
+
 // A "sending the queued batch" line, tagged with how many messages it sends.
 function journalPublishQueueSending(convoId, text, queueCount) {
   const { notice, ...publishOptions } = noticeOptions('queue', text, { queueEvent: 'sending', queueCount });
@@ -10701,7 +11023,7 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
     if (answer && !asyncQuestion) joinHeldTurn(session, causes);
     if (answer && !asyncQuestion) recordUserAnswer(session, answer);
     if (!answer) {
-      journalPublishNotice(journalConvoIdFor(session), 'Choose one of Codex’s offered options, or use !esc to interrupt.');
+      journalPublishNotice(journalConvoIdFor(session), plain('codexPickOption') ?? 'Choose one of Codex’s offered options, or use !esc to interrupt.');
       // Refused, not delivered: a caller that keeps what it sent until it
       // has been taken (a restart note, the Carry on of a held note) must
       // not count this as sent.
@@ -10838,7 +11160,10 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
 
   // An /effort-from-print flow holds input like a running turn until it
   // returns to print (effortFlowHoldsInput); the return carries the queue.
-  if (session.busy || effortFlowHoldsInput(session)) {
+  // A Codex steer still waiting for its answer holds input like a running turn
+  // (lib/agent-handoff.js treats it the same way): a message dispatched now
+  // could overtake it if Codex then refuses it.
+  if (session.busy || effortFlowHoldsInput(session) || session._codexSteerPending) {
     // TUI-native slash commands bypass queueing: it's PTY input for claude's
     // own command palette, not a new chat turn, so it must reach claude
     // immediately even mid-turn. `//` escapes this (queues like ordinary
@@ -10865,14 +11190,21 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
       emitRelease,
     });
     if (handledMagicWord) return;
-    // Print-mode Claude with MATRON_CLAUDE_QUEUE_IN_MATRON=0: plain text the user typed
-    // goes into the running turn through flushQueue (lib/claude-steer.js)
-    // instead of waiting in the queue. Anything that cannot steer, and a
-    // refused write, falls through to the queue below so nothing is lost.
+    // MATRON_CLAUDE_QUEUE_IN_MATRON=0: plain text the user typed goes into the
+    // running turn through flushQueue (lib/claude-steer.js) instead of waiting
+    // in the queue, for print-mode Claude and Codex app-server sessions.
+    // Anything that cannot steer, and a refused write, falls through to the
+    // queue below so nothing is lost; a Codex steer refused later comes back
+    // to the queue with the card described here.
     const entry = tagCauses(markJournalOrigin([{ type: 'text', text: trimmed }]), causes);
     tagSentNote(entry, note);
     if (bridgeOrigin) markBridgeOrigin(entry);
-    if (trySteerEntry(session, entry)) {
+    const steerCard = {
+      preview: trimmed.length > 40 ? trimmed.slice(0, 37) + '…' : trimmed,
+      fullText: trimmed,
+      editMode: bridgeOrigin ? null : 'replace',
+    };
+    if (trySteerEntry(session, entry, steerCard)) {
       if (!bridgeOrigin) await ctx.sendReply(STEER_NOTICE);
       return;
     }
@@ -11069,7 +11401,7 @@ function journalOnText(session, body, ctx) {
   const finishInput = beginInflightInput(session);
   journalRouteTextToSession(session, body, { causes, note: sentNote(ctx, userSettings.timeZone()) }).catch((e) => {
     console.warn(`[journal-input] routing text to session failed: ${e.message}`);
-    journalPublishNotice(journalConvoIdFor(session), `⚠️ Could not deliver your message: ${e.message}`);
+    journalPublishNotice(journalConvoIdFor(session), plain('messageNotSent', { error: e.message }) ?? `⚠️ Could not deliver your message: ${e.message}`);
   }).finally(finishInput);
 }
 
@@ -11196,9 +11528,10 @@ const journalMediaRouter = createJournalMediaRouter({
 // like the text path. `cause` (one cause or a list: an item reply's, or a
 // media message's) rides on the entry for the flush (lib/turn-cause.js).
 async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, note = null, bridgeOrigin = false, noSteer = false, ownTurn = false }) {
-  if (!session.queuedMessages) session.queuedMessages = [];
   const entry = tagCauses([...blocks], cause);
   if (ownTurn) markOwnTurn(entry);
+  // Saved file paths and voice transcripts can be represented by text blocks.
+  Object.defineProperty(entry, 'queuedMedia', { value: true });
   tagSentNote(entry, note);
   if (!mirrorToJournal) markJournalOrigin(entry);
   // Bridge-composed text queues silently: the card is for text a person wrote.
@@ -11210,8 +11543,17 @@ async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fu
   // An item turn the router would not steer (one with attachments, a
   // handover) must not steer later either, when the queue goes into a turn.
   if (noSteer) entry.noSteer = true;
-  session.queuedMessages.push(entry);
   const ctx = journalSessionCommandCtx(session);
+  // The user's own media goes into the running turn like typed text, under
+  // the same gates (trySteerEntry); a tracker reply or a bridge-made turn
+  // never does. A refused steer falls through to the queue unchanged. The
+  // saved file stays for the CLI to read, so cleanup runs only on a discard.
+  if (!bridgeOrigin && !source && trySteerEntry(session, entry, { preview, fullText, source: null, editMode: null })) {
+    try { await ctx.sendReply(STEER_NOTICE); } catch (e) { console.warn(`[journal-media] steer notice failed (media was sent): ${e.message}`); }
+    return;
+  }
+  if (!session.queuedMessages) session.queuedMessages = [];
+  session.queuedMessages.push(entry);
   // The queued tile is cosmetic: the entry above IS queued and will flush at
   // turn end regardless, so a notify failure must not propagate — the
   // router's catch would otherwise publish a false "wasn't delivered" notice
@@ -11286,9 +11628,12 @@ const itemTurnRouter = createItemTurnRouter({
     const entry = tagCauses(markJournalOrigin([{ type: 'text', text }]), cause);
     tagSentNote(entry, note);
     entry.steerSource = source;
-    entry.itemPreview = preview;
     if (itemReplyStartsOwnTurn(session, cause)) markOwnTurn(entry);
-    return trySteerEntry(session, entry);
+    const cardPreview = preview ?? (text.length > 40 ? text.slice(0, 37) + '…' : text);
+    return trySteerEntry(session, entry, {
+      preview: cardPreview, fullText: text, source,
+      editMode: source?.item_id && source?.comment_id ? 'resend' : null,
+    });
   },
   // A reply on the Coordinator's item that reaches a turn paused at a prompt
   // (busy clear, the turn still open) is queued like one that reaches a
@@ -11311,6 +11656,7 @@ const itemTurnRouter = createItemTurnRouter({
   // item arrives with transcript:null and only the bridge can fill it in.
   setTranscript: (id, commentId, body) => itemsClient.setTranscript(id, commentId, body),
   getItem: (id) => itemsClient.get(id),
+  retireActions: (id, replyId) => itemsClient.update(id, { retire_actions_for: replyId }),
   verifyTap: tapVerifier ? (payload) => tapVerifier.forMarker(payload) : null,
   // A turn held for the journal's transcript may outlive its session.
   resolveSession: (convoId) => findSessionByClaudeSessionId(convoId),
@@ -11502,14 +11848,21 @@ async function journalOnCoordinator(convoId, { role }) {
     if (session.busy && !session._deferredCommandText) session._deferredCommandText = '!restart --force';
   }
   const target = sessions.get(roomId) || session;
-  await deliverCoordinatorTurn(target, coordinatorTurnText(role, trackerLinksNow(COORDINATOR_BLOCK), memoryBlockNow({ coordinator: role === 'assigned', workdir: target?.workdir }), noticesBlockNow({ coordinator: role === 'assigned', coordinatorOnly: true })));
+  // The assigned turn is the brief: record it so the respawn's resume of this
+  // Codex thread does not send it a second time.
+  if (role === 'assigned' && target?.agent === AGENT_CODEX && target.claudeSessionId) {
+    persistSession(roomId, target.claudeSessionId, target.workdir, target.originRoomId, { coordinatorBriefedThread: target.claudeSessionId });
+  }
+  await deliverCoordinatorTurn(target, coordinatorTurnText(role, trackerLinksNow(COORDINATOR_BLOCK), memoryBlockNow({ coordinator: role === 'assigned', workdir: target?.workdir }), noticesBlockNow({ coordinator: role === 'assigned', coordinatorOnly: true })), bridgeCause('coordinator_role'));
 }
 
 // The injected assigned/released turn. Same inject-or-queue rule as a
 // tracker reply (lib/items-turn.js): a busy session queues it behind the
 // running turn instead of losing it. Never mirrored — the journal already
 // shows the `coordinator` marker the apps render.
-async function deliverCoordinatorTurn(session, text) {
+// cause: the bridge cause that started this turn, so the Coordinator's reply
+// carries turn_causes and the apps can read it as a background turn.
+async function deliverCoordinatorTurn(session, text, cause = null) {
   if (!text || !session?.alive) return;
   // A role still pending means the session could not respawn (occupied, or
   // an attachment in flight on an otherwise idle session): the turn waits in
@@ -11521,6 +11874,7 @@ async function deliverCoordinatorTurn(session, text) {
       preview: text.split('\n')[0],
       fullText: text,
       bridgeOrigin: true,
+      cause,
     });
     // Queued only for the pending role, on a session that is free: nothing
     // else would flush it, so flush now. That respawns first when a respawn
@@ -11532,7 +11886,7 @@ async function deliverCoordinatorTurn(session, text) {
     if (!sessionOccupiedForRoomDelivery(session) && !session.currentTurn && !mediaGateActive(session)) queueEditHoldReleased(session);
     return;
   }
-  if (!sendTextToSession(session, text, { skipJournalMirror: true })) {
+  if (!sendTextToSession(session, text, { skipJournalMirror: true, causes: cause ? [cause] : null })) {
     console.warn(`[coordinator] could not deliver the coordinator turn to ${session.roomId}`);
   }
 }
@@ -11812,7 +12166,7 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId, sen
     label = journalRoutePromptReply(session, answer, { causes, note: sentNote({ sentTz, ts }, userSettings.timeZone()) });
   } catch (e) {
     console.warn(`[journal-input] routing prompt_reply failed: ${e.message}`);
-    journalPublishNotice(journalConvoIdFor(session), `⚠️ Could not deliver your answer: ${e.message}`);
+    journalPublishNotice(journalConvoIdFor(session), plain('answerNotSent', { error: e.message }) ?? `⚠️ Could not deliver your answer: ${e.message}`);
     return;
   }
   if (label == null) {
@@ -11873,7 +12227,7 @@ async function journalHandleControlCommand(body) {
 // every resume until agent chat: the user just sent something into a sleeping
 // convo, so "your message" is exactly what is being waited on. The inbound
 // agent-chat wake overrides it — nobody sent that one a message.
-const JOURNAL_RESUME_NOTICE = '⏳ Session was idle — auto-resuming it now. Your message will be delivered as soon as it\'s ready.';
+const JOURNAL_RESUME_NOTICE = plain('resumeIdle') ?? '⏳ Session was idle — auto-resuming it now. Your message will be delivered as soon as it\'s ready.';
 
 // Shared body of the two resume-by-address helpers below: they differ only in
 // how they find the persisted record (by convo id, by room id), and must not
@@ -11883,7 +12237,7 @@ const JOURNAL_RESUME_NOTICE = '⏳ Session was idle — auto-resuming it now. Yo
 // is published, resumePersistedSession is told to skip its room-facing
 // "Auto-resuming session…" mirror, or Matron users see both; with no convo to
 // announce into, that mirror is the only announcement and stays on.
-function resumeSleepingSession(roomId, prev, noticeConvoId, noticeText) {
+function resumeSleepingSession(roomId, prev, noticeConvoId, noticeText, { resumeCause, restartEvent } = {}) {
   const existing = sessions.get(roomId);
   // A live session in this room under a DIFFERENT claude session id means
   // this convo is stale history (the room has moved on) — don't hijack it.
@@ -11891,7 +12245,12 @@ function resumeSleepingSession(roomId, prev, noticeConvoId, noticeText) {
   if (existing) sessions.delete(roomId);
   console.log(`[journal-input] auto-resuming reaped session in ${roomId}`);
   if (noticeConvoId) {
-    const { notice, ...options } = noticeOptions('resume', noticeText, { resumeEvent: 'resuming' });
+    const summary = splitLeadingIcon(claudePublish.text(noticeText)).rest;
+    const { notice, ...options } = restartEvent
+      ? noticeOptions('restart', noticeText, { summary, restartEvent })
+      : noticeOptions('resume', noticeText, {
+        summary, resumeEvent: 'resuming', resumeCause: noticeText === JOURNAL_RESUME_NOTICE ? 'message' : resumeCause,
+      });
     journalPublishNotice(noticeConvoId, noticeText, notice, options);
   }
   return resumePersistedSession(roomId, prev, { skipJournalMirror: !!noticeConvoId });
@@ -11905,7 +12264,7 @@ function resumeSleepingSession(roomId, prev, noticeConvoId, noticeText) {
 // the triggering text or media into (delivery is safe: sendToSession holds
 // input in _resumeOutbox until the resumed TUI is ready, and print mode's
 // stdin buffers), or null to fall back to the unknown-convo notice.
-function journalResumeConvo(convoId, noticeText = JOURNAL_RESUME_NOTICE) {
+function journalResumeConvo(convoId, noticeText = JOURNAL_RESUME_NOTICE, noticeFields) {
   // Never publish a non-string notice: a mis-wired caller once passed the
   // router ctx here and it rendered as `{"username":…}` JSON.
   if (typeof noticeText !== 'string') noticeText = JOURNAL_RESUME_NOTICE;
@@ -11915,7 +12274,7 @@ function journalResumeConvo(convoId, noticeText = JOURNAL_RESUME_NOTICE) {
   const data = loadPersistedSessions();
   for (const [roomId, prev] of Object.entries(data)) {
     if (!prev || (prev.journalConvoId !== convoId && prev.sessionId !== convoId)) continue;
-    return resumeSleepingSession(roomId, prev, convoId, noticeText);
+    return resumeSleepingSession(roomId, prev, convoId, noticeText, noticeFields);
   }
   return null;
 }
@@ -11925,10 +12284,10 @@ function journalResumeConvo(convoId, noticeText = JOURNAL_RESUME_NOTICE) {
 // by sessionRoomId and carries no convo id of its own. The announcement goes
 // to whichever convo the persisted record remembers, or falls back to
 // resumePersistedSession's own room notice when it remembers none.
-function journalResumeRoom(roomId, noticeText = JOURNAL_RESUME_NOTICE) {
+function journalResumeRoom(roomId, noticeText = JOURNAL_RESUME_NOTICE, noticeFields) {
   const prev = loadPersistedSessions()[roomId];
   if (!prev) return null;
-  return resumeSleepingSession(roomId, prev, prev.journalConvoId || prev.sessionId || null, noticeText);
+  return resumeSleepingSession(roomId, prev, prev.journalConvoId || prev.sessionId || null, noticeText, noticeFields);
 }
 
 // The journal conversation a NOT-running session key maps to, from the same
@@ -11973,14 +12332,14 @@ async function carryOnConvo(convoId, session, _sendReply, text = 'carry on', res
       // signature only because handlePickerValue (lib/picker-dispatch.js)
       // positionally calls carryOnConvo(convoId, session, sendReply) and
       // test/picker-dispatch.test.js pins that three-argument contract.
-      journalPublishNotice(convoId, '⚠️ That conversation can no longer be found or resumed.');
+      journalPublishNotice(convoId, plain('convoGone') ?? '⚠️ That conversation can no longer be found or resumed.');
       return false;
     }
     const result = await journalRouteTextToSession(target, text, { bridgeOrigin: true, causes, keepRestartBudget });
     return result !== false;
   } catch (e) {
     console.warn(`[inflight] carry-on delivery failed for convo=${convoId}: ${e.message}`);
-    journalPublishNotice(convoId, `⚠️ Could not carry on: ${e.message}`);
+    journalPublishNotice(convoId, plain('carryOnFailed', { error: e.message }) ?? `⚠️ Could not carry on: ${e.message}`);
     return false;
   }
 }
@@ -12376,12 +12735,12 @@ function answerPermissionFromButton(session, requestId, verdict, sendReply) {
   if (verdict === 'always') {
     if (!session.permAllowedTools) session.permAllowedTools = new Set();
     session.permAllowedTools.add(result.toolName);
-    sendReply(`✅ Always allowing ${result.toolName} for this session.`);
-  } else if (verdict === 'deny') {
-    sendReply(`⛔ Denied: ${result.toolName}`);
-  } else {
-    sendReply(`✅ Allowed once: ${result.toolName}`);
   }
+  const { toolName } = result;
+  const text = plain('permissionAnswered', { toolName, verdict })
+    ?? (verdict === 'always' ? `✅ Always allowing ${toolName} for this session.`
+      : verdict === 'deny' ? `⛔ Denied: ${toolName}` : `✅ Allowed once: ${toolName}`);
+  sendReply(text, { notice: { kind: 'permission', permission_event: 'answered', verdict, tool: toolName } });
 }
 
 // --- Agent-chat rooms (spec: agent chat phase 3) ---
@@ -12460,7 +12819,7 @@ function contextWindowForSession(session) {
 
 async function fireAutoResume(roomId, convoId, slot) {
   let session = sessions.get(roomId);
-  if (!session || !session.alive) session = convoId ? journalResumeConvo(convoId, '⏳ The usage limit has reset — resuming this session to carry on.') : null;
+  if (!session || !session.alive) session = convoId ? journalResumeConvo(convoId, plain('resumeLimit') ?? '⏳ The usage limit has reset — resuming this session to carry on.') : null;
   if (!session) {
     debug(`auto-resume: ${roomId} could not be resumed`);
     // Not resumable: drop the slot, or every sweep repeats the notices.
@@ -13186,6 +13545,13 @@ const foreignSessions = createForeignSessions({
   codexForeign: () => CODEX_FOREIGN_TURNS,
   trackerBase: () => trackerUrlBaseNow(),
   roomTitle: (id) => { const r = agentRooms.get(id); return r?.title || r?.topic || null; },
+  // People whose "Allow once" asks run without a card, and whose agents'
+  // notices are not filed: name@host (another journal) or name (this one),
+  // as the journal stamps them. Unset: nobody.
+  trusted: {
+    actions: parseTrustedPeople(process.env.MATRON_FOREIGN_ACTION_TRUSTED, { setting: 'MATRON_FOREIGN_ACTION_TRUSTED', warn: (m) => console.warn(`[foreign] ${m}`) }),
+    notices: parseTrustedPeople(process.env.MATRON_FOREIGN_NOTICE_TRUSTED, { setting: 'MATRON_FOREIGN_NOTICE_TRUSTED', warn: (m) => console.warn(`[foreign] ${m}`) }),
+  },
   store: {
     load: () => { try { return JSON.parse(fs.readFileSync(FOREIGN_ACTIONS_FILE, 'utf-8')); } catch { return {}; } },
     save: (obj) => atomicWriteFileSync(FOREIGN_ACTIONS_FILE, JSON.stringify(obj), { mode: 0o600 }),
@@ -13276,7 +13642,7 @@ function injectForeignRoomTurn(session, text, foreign) {
     journalPublishNotice(journalConvoIdFor(session), foreignGateNotice(foreign.person, gateReason));
     return false;
   }
-  const turn = foreignSessions.turnFor(foreign.roomId, foreign.person, foreignSessions.cachedContext(foreign.roomId));
+  const turn = foreignSessions.turnFor(foreign.roomId, foreign.person, foreignSessions.cachedContext(foreign.roomId), { verified: foreign.verified === true });
   return foreignSessions.inject(session, text, turn);
 }
 
@@ -13284,7 +13650,7 @@ function injectForeignRoomTurn(session, text, foreign) {
 // deliverItemTurn). Codex has no gate, so it never takes the turn.
 function deliverForeignItemTurn(session, payload, person) {
   if (session?.codex && !CODEX_FOREIGN_TURNS) {
-    journalPublishNotice(journalConvoIdFor(session), `⚠️ Not delivered: a Codex session cannot take a turn started by another person (${person}, on a tracker item). Switch this session to Claude to answer them.`);
+    journalPublishNotice(journalConvoIdFor(session), plain('foreignNotDeliveredTracker', { person }) ?? `⚠️ Not delivered: a Codex session cannot take a turn started by another person (${person}, on a tracker item). Switch this session to Claude to answer them.`);
     return;
   }
   const gateReason = foreignGateBlocked(session);
@@ -13292,7 +13658,9 @@ function deliverForeignItemTurn(session, payload, person) {
     journalPublishNotice(journalConvoIdFor(session), foreignGateNotice(`${person}, on a tracker item`, gateReason).replace('The message is safe in the room.', 'The comment is safe on the item.'));
     return;
   }
-  foreignSessions.deliverItemTurn(session, payload, person).catch((e) => {
+  // Only ever called with the journal's own `person:` stamp on the marker
+  // (lib/journal-input-router.js), so the person is verified.
+  foreignSessions.deliverItemTurn(session, payload, person, { verified: true }).catch((e) => {
     try { console.warn(`[foreign] item turn failed: ${e?.message ?? e}`); } catch { /* logging must never throw */ }
   });
 }
@@ -13504,7 +13872,7 @@ function deliverRoomFrameTo(room, frame) {
     // resumed at all is truly gone — that binding is left now, lazily, so
     // the peer hears 'left' at the moment it matters instead of on every
     // teardown.
-    session = journalResumeRoom(room.sessionRoomId, ROOM_WAKE_NOTICE);
+    session = journalResumeRoom(room.sessionRoomId, ROOM_WAKE_NOTICE, { resumeCause: 'room' });
     if (!session) {
       debug(`room frame for ${frame.convo_id} but session ${room.sessionRoomId} is gone and not resumable — leaving the room (agent_chat_read recovers the message)`);
       orphanRoomBinding(frame.convo_id, room.sessionRoomId);
@@ -13527,7 +13895,7 @@ function deliverRoomFrameTo(room, frame) {
     // A Codex session has no PreToolUse gate, so it never takes a turn from
     // another person. The message stays in the room; the user is told.
     if (session.codex && !CODEX_FOREIGN_TURNS) {
-      journalPublishNotice(journalConvoIdFor(session), `⚠️ Not delivered: a Codex session cannot take a turn started by another person (${person}). Switch this session to Claude to talk with them.`);
+      journalPublishNotice(journalConvoIdFor(session), plain('foreignNotDeliveredPerson', { person }) ?? `⚠️ Not delivered: a Codex session cannot take a turn started by another person (${person}). Switch this session to Claude to talk with them.`);
       return;
     }
     const gateReason = foreignGateBlocked(session);
@@ -13554,7 +13922,9 @@ function deliverRoomFrameTo(room, frame) {
     const deliverForeign = () => {
       const queuedBeforeF = roomDelivery.pendingCount(session.roomId);
       roomDelivery.deliver(session, session.roomId, {
-        roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq, idem: frame.idem, foreign: { person },
+        // `verified`: the journal's own `person:` stamp named them, not the
+        // room (lib/foreign-turn.js isTrustedTurn).
+        roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq, idem: frame.idem, foreign: { person, ...(senderPerson ? { verified: true } : {}) },
       });
       if (echoFrom && queuedBeforeF === 0 && roomDelivery.pendingCount(session.roomId) > 0) {
         journalPublishNotice(journalConvoIdFor(session), ROOM_MESSAGE_QUEUED_NOTICE, noticeMeta('queue', ROOM_MESSAGE_QUEUED_NOTICE, { queueEvent: 'queued', queueCount: 1 }));
@@ -13645,13 +14015,20 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
     journalPublishNotice(convoId, 'That chat has already been unmuted — nothing to do.');
     return;
   }
+  let who;
+  try {
+    who = checkOutboundText(roomMuteAgentLabel(session));
+  } catch {
+    // The card is already retired. A label failure must never veto the tap.
+    who = 'An agent';
+  }
+  const line = formatUserUnmuteAnnouncement({ who });
   agentRooms.setMuted(roomId, sessionKey, false);
   const where = quotedField(room.title || room.topic || roomId);
   // Both halves say what did NOT happen as well as what did: nothing is
   // replayed, so the gap is real and the agent has to go and read it.
   journalPublishNotice(convoId,
     `🔊 Unmuted "${where}" — new messages are delivered again. Anything sent while it was muted was not delivered; the agent can catch up with agent_chat_read.`);
-  const line = formatUserUnmuteAnnouncement({ who: roomMuteAgentLabel(session) });
   // The key names this line for the peer's turn cause (lib/turn-cause.js roomIdemCause).
   const idemKey = room.guestSessionRoomId != null ? randomUUID() : undefined;
   journalPublisher.publishText(roomId, { body: line, from: 'agent' }, idemKey ? { idemKey } : undefined);
@@ -13692,8 +14069,8 @@ function resolveInviteTargetSession(frame, room) {
 function wakeSessionForInvite(wake) {
   try {
     return (wake.kind === 'room'
-      ? journalResumeRoom(wake.id, INVITE_WAKE_NOTICE)
-      : journalResumeConvo(wake.id, INVITE_WAKE_NOTICE)) || null;
+      ? journalResumeRoom(wake.id, INVITE_WAKE_NOTICE, { resumeCause: 'invite' })
+      : journalResumeConvo(wake.id, INVITE_WAKE_NOTICE, { resumeCause: 'invite' })) || null;
   } catch (e) {
     console.warn(`[agent-invites] could not wake ${wake.kind} ${wake.id} for an inbound request: ${e.message}`);
     return null;
@@ -13706,7 +14083,7 @@ function wakeSessionForInvite(wake) {
 // The user's line for a room with another person that a Codex session had
 // to decline (it has no gate for the restricted turns such a room starts).
 function noticeCodexDeclinedPersonRoom(session, frame) {
-  journalPublishNotice(journalConvoIdFor(session), `⚠️ Declined a room with ${String(frame.person?.name || 'another person').slice(0, 64)}'s agent: a Codex session cannot hold a room with another person yet. Start it from a Claude session instead.`);
+  journalPublishNotice(journalConvoIdFor(session), plain('foreignRoomDeclined', { name: String(frame.person?.name || '').slice(0, 64) }) ?? `⚠️ Declined a room with ${String(frame.person?.name || 'another person').slice(0, 64)}'s agent: a Codex session cannot hold a room with another person yet. Start it from a Claude session instead.`);
 }
 
 function journalInjectInviteRequest(frame) {
@@ -14765,8 +15142,6 @@ const permissionRegistry = createPermissionRegistry({
 
 // --- Local HTTP API ---
 
-const API_PORT = parseInt(process.env.MATRON_BRIDGE_API_PORT || '9802', 10);
-
 // POST /wake (lib/wake-route.js): wake one configured conversation with one
 // configured text, the way a timer firing does — resuming a reaped session.
 // Off unless both env vars are set; the request can choose neither.
@@ -14903,6 +15278,9 @@ const handlePageLink = createPageLinkHandler({
 // loopback routes in the /send-attachment pattern. awaitRoomMessage is the
 // per-room once-listener seam defined next to journalOnRoomFrame.
 const agentChatHandlers = createAgentChatHandlers({
+  // Called on the checked copy only. The other routes retain linkChecked.
+  checkRoomLinks: texts => trackerLinkCheck(texts),
+  trackerBase: () => trackerUrlBaseNow(),
   codexForeign: () => CODEX_FOREIGN_TURNS,
   sessions,
   publisher: journalPublisher,
@@ -15064,7 +15442,7 @@ function journalHandleConsentFrame(frame) {
     return;
   }
   journalPublishNotice(journalConvoIdFor(session), text, consentNoticeMeta(frame));
-  deliverCoordinatorTurn(session, text).catch((e) => console.warn(`[consent] nudge delivery failed: ${e.message}`));
+  deliverCoordinatorTurn(session, text, bridgeCause('consent')).catch((e) => console.warn(`[consent] nudge delivery failed: ${e.message}`));
 }
 
 // The three unseen_* tool routes (lib/unseen-tools.js), mounted below.
@@ -15139,7 +15517,7 @@ function journalHandleUnseenFrame(frame) {
     return;
   }
   journalPublishNotice(journalConvoIdFor(session), text, unseenNoticeMeta(frame));
-  deliverCoordinatorTurn(session, text).catch((e) => console.warn(`[unseen] nudge delivery failed: ${e.message}`));
+  deliverCoordinatorTurn(session, text, bridgeCause('unseen')).catch((e) => console.warn(`[unseen] nudge delivery failed: ${e.message}`));
 }
 
 // The four memory_* tool routes (lib/memory-tools.js), mounted below.
@@ -15830,7 +16208,9 @@ const apiServer = createServer(async (req, res) => {
         const card = renderPermissionCard({ toolName, input });
         const { buttons: permBtns, mode: permMode } = permissionButtons(permRequestId, toolName);
         try {
-          await sendButtonMessage(roomId, card.plain, permBtns, permMode);
+          await sendButtonMessage(roomId, card.plain, permBtns, permMode, {
+            question: card.plain, options: permBtns, mode: permMode, permission: card.permission,
+          });
         } catch (err) {
           // Card never reached the user — withdraw the request and answer
           // non-OK so the tool denies immediately instead of polling for five
@@ -15876,13 +16256,13 @@ const apiServer = createServer(async (req, res) => {
       }
 
       if (url.pathname === '/agent-chat-start') {
-        await respondAgentChatRoute(res, data, linkChecked('agent-chat-start', agentChatHandlers.chatStart),
+        await respondAgentChatRoute(res, data, agentChatHandlers.chatStart,
           (status, b) => debug(`agent-chat-start ${status} ${b.room_id || ''} ${b.status || b.error || ''}`));
         return;
       }
 
       if (url.pathname === '/agent-chat-send') {
-        await respondAgentChatRoute(res, data, linkChecked('agent-chat-send', agentChatHandlers.chatSend),
+        await respondAgentChatRoute(res, data, agentChatHandlers.chatSend,
           (status, b) => debug(`agent-chat-send ${status} ${data?.room_id} ${b.error || (b.reply ? 'reply' : 'ok')}`));
         return;
       }
@@ -16473,7 +16853,10 @@ const apiServer = createServer(async (req, res) => {
           if (!target.lastCompactStartNotify || (now - target.lastCompactStartNotify) > COMPACT_COOLDOWN_MS) {
             target.lastCompactStartNotify = now;
             if (target.sendCallback) {
-              target.sendCallback('🗜️ Compacting context — summarizing conversation history…');
+              const text = plain('compactStart') ?? '🗜️ Compacting context — summarizing conversation history…';
+              target.sendCallback(text, noticeOptions('compact', text, {
+                compactEvent: 'compacting', summary: splitLeadingIcon(text).rest,
+              }));
             }
           } else {
             debug('Suppressed compaction start notice (cooldown, last=%dms ago)', now - target.lastCompactStartNotify);
@@ -16647,6 +17030,7 @@ async function switchAgentSession(roomId, targetAgent, { sendReply }) {
   next._journalState = existing._journalState;
   next._journalActivityState = existing._journalActivityState;
   next._journalConvoEstablished = existing._journalConvoEstablished;
+  settleHarnessTurnOnReplace(existing, next);
   next._agentSessions = agentSessions;
   hydrateAgentState(next, { ...persisted, agentSessions }, existing.agent);
   if (targetState.sessionId) enterResumeHold(next);
@@ -16737,7 +17121,7 @@ async function saveDefaultFromButton(session, choice, sendReply) {
 // planModeSwitch doesn't refuse), or after EFFORT_FLOW_RETURN_TIMEOUT_MS when
 // the write never settles (a declined or unanswered confirmation) — then the
 // effort is unchanged, and the notice says so. The return recreate carries
-// the committed level as --effort (recreateSession reads trackedEffort).
+// the committed level via chosenEffort in recreateSession.
 // Unlike the one-shot /login return, a refused switch (a turn running, the
 // TUI still resuming, a prompt open) retries quietly every
 // EFFORT_FLOW_RETRY_MS, and only after EFFORT_FLOW_RETRY_LIMIT tries does
@@ -16830,7 +17214,6 @@ function switchEffortAndTrack(session, arg, send) {
 // its level as --effort on every restart), so the saved default is put back
 // once this write settles — committed, declined, or the session replaced or
 // gone. See lib/claude-effort-default.js.
-const effortDefaultGuard = createEffortDefaultGuard();
 function guardEffortDefault(session) {
   if (session.agent === AGENT_CODEX) return;
   const roomId = session.roomId;
@@ -17162,10 +17545,9 @@ function recreateSession(roomId, overrides, { sendReply }) {
   next._journalState = existing._journalState;
   next._journalActivityState = existing._journalActivityState;
   next._journalConvoEstablished = existing._journalConvoEstablished;
-  // Effort tracking is deliberately NOT copied across the swap: createSession
-  // seeded the replacement from the --effort it actually passed (the live
-  // level, above), and a pending write or an armed confirmation belongs to
-  // the old process.
+  settleHarnessTurnOnReplace(existing, next);
+  // The replacement seeds its own effort tracker at spawn. Pending writes
+  // and armed confirmations belong to the old process.
   if (sessionId) {
     persistSession(roomId, sessionId, workdir, originRoomId, {
       agentSessions: existing._agentSessions,
@@ -17204,7 +17586,7 @@ async function printModeInterrupt(session, sendReply) {
     }
     session._codexInterrupted = true;
     if (session.codex.interrupt('SIGINT')) {
-      await sendReply('⏹ Interrupt sent — waiting for Codex to stop this turn.');
+      await sendReply(plain('codexInterrupt') ?? '⏹ Interrupt sent — waiting for Codex to stop this turn.');
     } else {
       session._codexInterrupted = false;
       await sendReply('Could not interrupt the Codex turn.');
@@ -17216,11 +17598,11 @@ async function printModeInterrupt(session, sendReply) {
     return;
   }
   if (!session.busy) {
-    await sendReply('Nothing to interrupt — claude is idle.');
+    await sendReply(plain('nothingToStop') ?? 'Nothing to interrupt — claude is idle.');
     return;
   }
   if (session.pendingInterrupt) {
-    await sendReply('Interrupt already sent — still waiting for claude to stop this turn.');
+    await sendReply(plain('stillStopping') ?? 'Interrupt already sent — still waiting for claude to stop this turn.');
     return;
   }
   const armedGeneration = session.turnGeneration;
@@ -17253,7 +17635,9 @@ async function printModeInterrupt(session, sendReply) {
   });
   session.pendingInterrupt = interruptHandle;
   if (session.pendingInterrupt) {
-    await sendReply('⏹ Interrupt sent — waiting for claude to stop this turn.');
+    // The step is being stopped, not moved aside.
+    cancelReplyBackground(session);
+    await sendReply(plain('stopping') ?? '⏹ Interrupt sent — waiting for claude to stop this turn.');
   }
 }
 
@@ -17276,12 +17660,22 @@ function clearPendingInterrupt(session) {
 function killSession(session, signal = 'SIGTERM', { preserveQueue = false } = {}) {
   if (!session) return;
   session._designLoginWatch?.stop();
-  if (preserveQueue && session._codexSteerPending?.queued) {
-    restoreQueuedBatch(session, session._codexSteerPending.queued);
-    session._codexSteerPending.handedOff = true;
+  const steerPending = session._codexSteerPending;
+  if (preserveQueue && steerPending?.queued?.length) {
+    restoreQueuedBatch(session, steerPending.queued);
+    // An auto-steered message has no card of its own yet: give it one before
+    // the queue carries over to the replacement.
+    try { steerPending.onRestored?.(); } catch (e) { console.warn(`[steer] queued card on restart failed: ${e?.message ?? e}`); }
+    steerPending.handedOff = true;
     session._codexSteerPending = false;
     session._codexUncertainSteer = true;
-    journalPublishNotice(journalConvoIdFor(session), 'Restart interrupted a send-now acknowledgement. Messages are retained but held; check the response before resending.');
+    journalPublishNotice(journalConvoIdFor(session), steerPending.auto
+      ? 'Restart interrupted a message sent into the running turn before Codex confirmed it. It is retained but held; check the response before resending.'
+      : 'Restart interrupted a send-now acknowledgement. Messages are retained but held; check the response before resending.');
+  } else if (!preserveQueue && steerPending?.queued?.length) {
+    // Nothing carries the batch on: say so now rather than when (or if) the
+    // steer's answer arrives for a dead session.
+    notifyUnconfirmedSteer(session, steerPending, steerPending.queued.length);
   }
   // Stop the subagent watcher up-front so its tails and burst timer don't
   // keep running if the child ignores SIGTERM. The close handler also
@@ -17432,6 +17826,7 @@ function dropBackgroundMarkerWhenNoWork(session) {
     if (shuttingDown) return;
     if (!sessionHasBackgroundWork(session, table)) inflightMarker.clearBackground(convoId, marker.endedAt);
   });
+  backgroundScanner.schedule(session, BACKGROUND_SETTLE_MS);
 }
 
 // Keeps markers honest between turn boundaries.
@@ -17464,15 +17859,27 @@ function dropBackgroundMarkerWhenNoWork(session) {
 // The process table is read (asynchronously) once per tick, and only when a
 // background marker exists. Not while shutting down: the sessions the SIGTERM
 // path kills are exactly the ones whose cards the restart must keep.
+//
+// The same tick renews the journal's background-work lease
+// (lib/background-scan.js) on the same table: for each idle session holding
+// a lease or a marker, the lease is renewed while work remains and dropped
+// once it is gone or the eight-hour cap has passed. Tickets (generation and
+// scan sequence) are taken before the read, so a turn that starts or ends
+// meanwhile wins, and so does a scan that starts later and lands first.
 function startBackgroundMarkerMaintenance() {
   setInterval(async () => {
     if (shuttingDown) return;
     const background = inflightMarker.backgroundMarkers();
     const turns = inflightMarker.turnMarkers();
-    if (!background.length && !turns.length) return;
+    const marked = new Set(background.map(m => m.convoId));
     const live = new Map();
+    const leases = [];
     for (const session of sessions.values()) {
       if (session.alive && !session._autoStopped) live.set(journalConvoIdFor(session), session);
+      if (JOURNAL_ENABLED && backgroundScanEligible(session)
+        && (sessionStateLatch.latched(session)?.background || marked.has(journalConvoIdFor(session)))) {
+        leases.push([session, backgroundScanner.begin(session)]);
+      }
     }
     const now = Date.now();
     for (const { convoId, startedAt } of turns) {
@@ -17484,7 +17891,7 @@ function startBackgroundMarkerMaintenance() {
         || !!(session?._crashRecoveryPendingUntil && session._awaitingInputReady);
       if (!session || (!session.busy && !awaitingRecovery && session.startedAt > startedAt)) inflightMarker.clearTurn(convoId, startedAt);
     }
-    if (!background.length) return;
+    if (!background.length && !leases.length) return;
     const table = await readProcessTableAsync();
     if (shuttingDown) return;
     for (const { convoId, endedAt } of background) {
@@ -17494,6 +17901,7 @@ function startBackgroundMarkerMaintenance() {
       if (sessionHasBackgroundWork(session, table, handoffIdleSince(session))) inflightMarker.refreshBackground(convoId);
       else inflightMarker.clearBackground(convoId, endedAt);
     }
+    for (const [session, ticket] of leases) backgroundScanner.apply(session, ticket, table);
   }, SESSION_IDLE_CHECK_MS).unref();
 }
 
@@ -17725,7 +18133,10 @@ async function deliverRestartNote(note) {
     let target = findSessionByClaudeSessionId(note.convoId);
     // The "resuming" notice only on the first attempt: a retry that has to
     // resume the chat again must not post it a second and third time.
-    if (!target || !target.alive) target = journalResumeConvo(note.convoId, note.attempt > 1 ? '' : '🔄 The bridge restarted — resuming this chat with the note you left for it.');
+    if (!target || !target.alive) {
+      const text = note.attempt > 1 ? '' : (plain('restartNoteResumed') ?? '🔄 The bridge restarted — resuming this chat with the note you left for it.');
+      target = journalResumeConvo(note.convoId, text, { restartEvent: 'resumed' });
+    }
     if (!target) return false;
     const result = await journalRouteTextToSession(target,
       restartNoteTurnText(note.text, note.ageMs, frameSafeBody, note.interrupted),
@@ -17742,8 +18153,8 @@ async function deliverRestartNote(note) {
 function publishNoteRecoveryCard(convoId) {
   if (!JOURNAL_ENABLED) return false;
   return journalPublishCardForConvo(convoId, {
-    question: '⚠️ The bridge restarted and could not resume this chat with the note you left for it. Tap to carry on from where it left off.',
-    options: [{ id: `resume-${convoId}`, label: '▶️ Carry on', value: `resume:${convoId}` }],
+    question: plain('restartNoteCard') ?? '⚠️ The bridge restarted and could not resume this chat with the note you left for it. Tap to carry on from where it left off.',
+    options: [{ id: `resume-${convoId}`, label: plain('restartContinue') ?? '▶️ Carry on', value: `resume:${convoId}` }],
   });
 }
 
@@ -17778,7 +18189,11 @@ function publishRestartCarryOnCards() {
     const backEarly = restartAutoCarryOnBackEarly;
     restartAutoCarryOnBackEarly = null;
     const waiting = takeRestartAutoCarryOnWaiting(RESTART_AUTO_CARRY_ON_WAITING_FILE, { maxAgeMs: RESTART_CARRY_ON_MAX_AGE_MS })
-      .filter(rec => !backEarly.has(rec.convoId) && !findSessionByClaudeSessionId(rec.convoId)?.alive);
+      .filter(rec => {
+        const back = backEarly.has(rec.convoId) || findSessionByClaudeSessionId(rec.convoId)?.alive;
+        if (back) showRestartAutoCarryOnNote(rec);
+        return !back;
+      });
     stale = mergeRestartAutoCarryOnWaiting(stale, waiting);
   }
   // The stamp is taken (read and removed) whether or not anything is stale,
@@ -17829,7 +18244,7 @@ function publishRestartCarryOnCards() {
     try { console.log(`[code-update] ${autoResumable.length} chat(s) cut off by the self-restart onto ${String(stamp.sha || '').slice(0, 7)} carry on by themselves in ${CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS}ms`); } catch { /* logging must never throw */ }
     setTimeout(() => {
       for (const rec of autoResumable) {
-        const notice = `🔄 The bridge restarted itself onto new code while this chat was mid-turn (interrupted ${formatInterruptedAgo(rec.ageMs)}) — resuming it to carry on automatically.`;
+        const notice = plain('restartAutoResume') ?? `🔄 The bridge restarted itself onto new code while this chat was mid-turn (interrupted ${formatInterruptedAgo(rec.ageMs)}) — resuming it to carry on automatically.`;
         void carryOnConvo(rec.convoId, null, null, CODE_UPDATE_AUTO_CARRY_ON_TEXT, notice);
       }
     }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS);
@@ -17844,20 +18259,33 @@ function publishRestartCarryOnCards() {
   const unplanned = planRestartAutoCarryOn(stale.filter(rec => !autoSet.has(rec) && !(stamp && rec.bootId === stamp.bootId)), {
     enabled: RESTART_AUTO_CARRY_ON && !accountLock.isLocked(),
     history: loadRestartAutoCarryOnHistory(RESTART_AUTO_CARRY_ON_FILE),
-    eligible: rec => !rec.foreignPerson && rec.kind !== 'background' && resumable.has(rec.convoId) && isResumeConvoId(rec.convoId),
+    background: RESTART_AUTO_CARRY_ON_BACKGROUND,
+    eligible: rec => !rec.foreignPerson && resumable.has(rec.convoId) && isResumeConvoId(rec.convoId),
   });
+  const publishCard = (rec) => {
+    const question = plain(rec.foreignPerson ? 'restartCardForeign' : rec.kind === 'background' ? 'restartCardBackground' : 'restartCardTurn',
+      { person: rec.foreignPerson && peerField(rec.foreignPerson, PEER_NAME_MAX), note: rec.note }) ?? (rec.foreignPerson
+      ? `⚠️ The bridge restarted during a turn ${peerField(rec.foreignPerson, PEER_NAME_MAX)} started in this chat — interrupted ${formatInterruptedAgo(rec.ageMs)}. Carry on runs as your own turn, with their request still in it.`
+      : rec.kind === 'background'
+        ? `⚠️ The bridge restarted while this chat had background work running — interrupted ${formatInterruptedAgo(rec.ageMs)}. The background work stopped where it was.${rec.note ? ` Your note for this chat: "${String(rec.note).replace(/\s+/g, ' ').trim().slice(0, 400)}"` : ''}`
+        : `⚠️ The bridge restarted while this chat was mid-turn — interrupted ${formatInterruptedAgo(rec.ageMs)}. The work stopped where it was.`);
+    const published = journalPublishCardForConvo(rec.convoId, {
+      question,
+      options: [{ id: `resume-${rec.convoId}`, label: (rec.foreignPerson ? undefined : plain('restartContinue')) ?? '▶️ Carry on', value: `resume:${rec.convoId}` }],
+    });
+    // A note held for the card leaves the notes file only once a card is out;
+    // the tap then sends the whole of it. Without a card the next boot
+    // delivers it.
+    if (published) {
+      heldRestartNotes.carded(rec.convoId);
+    }
+    return published;
+  };
   if (unplanned.held === 'loop') {
     try { console.warn('[inflight] the bridge has restarted under running turns several times in a short while: the interrupted chats get a Carry on card instead of resuming by themselves'); } catch { /* logging must never throw */ }
   }
   if (unplanned.auto.length) {
     try { console.log(`[inflight] ${unplanned.auto.length} chat(s) cut off by an unplanned restart carry on by themselves, ${RESTART_AUTO_CARRY_ON_STAGGER_MS}ms apart, starting in ${CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS}ms`); } catch { /* logging must never throw */ }
-    // The card a chat gets after all when its turn comes and it may not resume.
-    const cardInstead = (rec) => {
-      journalPublishCardForConvo(rec.convoId, {
-        question: `⚠️ The bridge restarted while this chat was mid-turn — interrupted ${formatInterruptedAgo(rec.ageMs)}. The work stopped where it was.`,
-        options: [{ id: `resume-${rec.convoId}`, label: '▶️ Carry on', value: `resume:${rec.convoId}` }],
-      });
-    };
     // This boot counts towards the loop guard from its first real resume, not
     // before: a boot whose chats were all back already resumed nothing. A
     // guard that cannot remember is no guard, so a failed write means cards.
@@ -17879,14 +18307,20 @@ function publishRestartCarryOnCards() {
         // Going down again: leave it waiting on disk, where the next boot
         // finds it (and every chat whose turn had not come yet).
         if (shuttingDown) return;
-        dropRestartAutoCarryOn(rec.convoId);
+        dropRestartAutoCarryOn(rec.convoId, { ownTurn: true });
         // Locked since boot: nothing may start, so the chat gets the card it
         // would have had.
-        if (accountLock.isLocked()) { cardInstead(rec); return; }
-        if (findSessionByClaudeSessionId(rec.convoId)?.alive) return;
-        if (!remember()) { cardInstead(rec); return; }
-        const notice = `🔄 The bridge stopped unexpectedly while this chat was mid-turn (interrupted ${formatInterruptedAgo(rec.ageMs)}) and has started again — resuming it to carry on automatically.`;
-        void carryOnConvo(rec.convoId, null, null, RESTART_AUTO_CARRY_ON_TEXT, notice);
+        if (accountLock.isLocked()) { publishCard(rec); return; }
+        if (findSessionByClaudeSessionId(rec.convoId)?.alive) { showRestartAutoCarryOnNote(rec); return; }
+        if (!remember()) { publishCard(rec); return; }
+        const was = rec.kind === 'background' ? 'had background work running' : 'was mid-turn';
+        const notice = plain('restartAutoResumeOperator') ?? `🔄 The bridge stopped unexpectedly while this chat ${was} (interrupted ${formatInterruptedAgo(rec.ageMs)}) and has started again — resuming it to carry on automatically.`;
+        // A turn that carries the note names what a delivered note would.
+        const causes = rec.note ? mergeCauses([bridgeCause('restart_note'), rec.noteCauses]) : null;
+        void carryOnConvo(rec.convoId, null, null, restartAutoCarryOnText(rec, frameSafeBody), notice, { causes }).then((sent) => {
+          if (sent) heldRestartNotes.sent(heldRestartNotes.peek(rec.convoId));
+          else if (rec.kind === 'background') publishCard(rec);
+        });
       }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS + i * RESTART_AUTO_CARRY_ON_STAGGER_MS);
       if (typeof timer.unref === 'function') timer.unref();
       pendingRestartAutoCarryOn.set(rec.convoId, timer);
@@ -17900,8 +18334,12 @@ function publishRestartCarryOnCards() {
         clearTimeout(pendingRestartAutoCarryOn.get(rec.convoId));
         pendingRestartAutoCarryOn.delete(rec.convoId);
         waitingRestartAutoCarryOn.delete(rec.convoId);
-        cardInstead(rec);
+        publishCard(rec);
       }
+    } else {
+      // The waiting list has their notes now, so the notes file lets go of
+      // them: two copies on disk could each reach the chat.
+      for (const rec of unplanned.auto) heldRestartNotes.carded(rec.convoId);
     }
     // journalResumeConvo is not the only way back (a room message, /resume):
     // while chats wait, any that turns up live by whatever route is taken
@@ -17937,15 +18375,7 @@ function publishRestartCarryOnCards() {
       try { console.warn(`[inflight] skipping carry-on card for convo=${rec.convoId} — id does not match the resume: picker value shape, so a tap would silently no-op`); } catch { /* logging must never throw */ }
       continue;
     }
-    const question = rec.foreignPerson
-      ? `⚠️ The bridge restarted during a turn ${peerField(rec.foreignPerson, PEER_NAME_MAX)} started in this chat — interrupted ${formatInterruptedAgo(rec.ageMs)}. Carry on runs as your own turn, with their request still in it.`
-      : rec.kind === 'background'
-        ? `⚠️ The bridge restarted while this chat had background work running — interrupted ${formatInterruptedAgo(rec.ageMs)}. The background work stopped where it was.${rec.note ? ` Your note for this chat: "${String(rec.note).replace(/\s+/g, ' ').trim().slice(0, 400)}"` : ''}`
-        : `⚠️ The bridge restarted while this chat was mid-turn — interrupted ${formatInterruptedAgo(rec.ageMs)}. The work stopped where it was.`;
-    const published = journalPublishCardForConvo(rec.convoId, {
-      question,
-      options: [{ id: `resume-${rec.convoId}`, label: '▶️ Carry on', value: `resume:${rec.convoId}` }],
-    });
+    const published = publishCard(rec);
     // The marker for this convo was already cleared by takeStale above, so a
     // false here isn't just "log it wrong" — it means this interruption's
     // card is gone for good; there is no marker left to retry from on a
@@ -17953,7 +18383,6 @@ function publishRestartCarryOnCards() {
     // for the card is not lost with it: it leaves the notes file only once
     // the card is out, so the next boot delivers it.
     if (published) {
-      heldRestartNotes.carded(rec.convoId);
       try { console.log(`[inflight] published carry-on card for convo=${rec.convoId} (age ${Math.round(rec.ageMs / 1000)}s)`); } catch { /* logging must never throw */ }
     } else {
       try { console.warn(`[inflight] carry-on card for convo=${rec.convoId} (age ${Math.round(rec.ageMs / 1000)}s) was NOT published — its marker is already cleared, so this interruption's card is lost`); } catch { /* logging must never throw */ }
@@ -18112,6 +18541,12 @@ async function gracefulShutdown(signal, { exitCode = 0 } = {}) {
     // will see for this box until it wakes again — so they are re-read first
     // when stale (bounded wait). Sent before the sessions are killed so
     // `activity` still describes what was running.
+    // Best effort: a background-work lease this process can no longer renew
+    // is dropped now (silently) rather than left to run out; the flush below
+    // sends it.
+    for (const [, session] of sessions) {
+      if (sessionStateLatch.latched(session)?.background) sessionStateLatch.setBackground(session, null);
+    }
     await refreshLimitsBeforeShutdown(signal);
     publishBoxStatus('shutdown');
     stopCpuSampler();

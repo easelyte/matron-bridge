@@ -47,6 +47,8 @@ describe('Docs authority', () => {
   ])('refuses discovery and mutations before contacting the journal (%o)', async (options) => {
     const { handle, fetchImpl } = setup(vi.fn(), options);
     expect((await handle('available', {})).status).toBe(404);
+    expect((await handle('read', {})).status).toBe(404);
+    expect((await handle('read', { doc_id: doc.id })).status).toBe(404);
     expect((await handle('create', write)).status).toBe(404);
     expect((await handle('edit', edit)).status).toBe(404);
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -87,8 +89,10 @@ describe('Docs authority', () => {
     expect(await handle('available', {})).toEqual({ status: 204 });
   });
 
-  it('keeps Docs arguments out of permission cards and foreign turns even with an allowance', async () => {
-    const toolName = 'mcp__ask-user__docs_create';
+  it.each([
+    'mcp__ask-user__docs_create', 'mcp__ask-user__docs_read', 'mcp__ask-user__docs_edit',
+    'mcp__ask_user__docs_create', 'mcp__ask_user__docs_read', 'mcp__ask_user__docs_edit',
+  ])('keeps %s out of permission cards and foreign turns even with an allowance', async (toolName) => {
     const allowances = new Map([[actionHash(toolName, write), { itemId: 'item-sample' }]]);
     expect(await decideForeignCall({ turn: { person: 'alice' }, toolName, toolInput: write, allowances }))
       .toMatchObject({ decision: 'deny' });

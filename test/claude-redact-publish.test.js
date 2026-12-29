@@ -10,6 +10,7 @@ import { createToolStreamPump, decodeByteExact, toolOutputSnippet } from '../lib
 import { computeEditDiff } from '../lib/edit-diff.js';
 import { openOwnLiveLog } from '../lib/live-log-dir.js';
 import { armReplyRef, settleReplyRef, streamRefFor } from '../lib/journal-stream.js';
+import { sessionMessageModel, withMessageModel } from '../lib/message-model.js';
 
 const fixture = 'SENTINEL_PRIVATE';
 const policy = "patterns:\n  - name: fixture\n    regex: 'SENTINEL_[A-Z]+'";
@@ -53,7 +54,7 @@ it('redacts complete multiline values before an assistant message is split', () 
   const session = { responseBuffer: 'token="first-line\n' + 'fixture-data\n'.repeat(1000) + 'last-line"', sendCallback: body => received.push(body) };
   const context = vm.createContext({ claudePublish: guard(), briefContextReport: () => null,
     recordConversationMessage() {}, applyFallbackTitle() {}, SERVER_LABEL: 'fixture', updateRoomName() {},
-    armReplyRef, settleReplyRef, replyTurnCauses: () => null, splitMessage: text => text.match(/.{1,80}/gs),
+    armReplyRef, settleReplyRef, sessionMessageModel, withMessageModel, replyTurnCauses: () => null, splitMessage: text => text.match(/.{1,80}/gs),
   });
   vm.runInContext(sourceOf('flushResponse'), context);
   context.flushResponse(session);

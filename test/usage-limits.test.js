@@ -137,6 +137,19 @@ Current week (Fable): 0% used
       resets_at: '2026-08-01T08:59:00.000Z',
     });
   });
+
+  it('keeps resets_at on weekly lines whose reset text names the year', () => {
+    // Real /usage output, captured 2026-12-28.
+    const { lines } = parseUsageLimits(
+      'Current week (all models): 10% used · day 3 of 7 · resets Jan 2, 2027, 4am (America/New_York)\n'
+      + 'Current week (Fable): 0% used · resets Jan 2, 2027, 4am (America/New_York)',
+      new Date('2026-12-28T17:00:00Z'),
+    );
+    expect(lines.map(({ id, percent, resets_at }) => ({ id, percent, resets_at }))).toEqual([
+      { id: 'week_all', percent: 10, resets_at: '2027-01-02T09:00:00.000Z' },
+      { id: 'week_fable', percent: 0, resets_at: '2027-01-02T09:00:00.000Z' },
+    ]);
+  });
 });
 
 describe('resetsAtMs', () => {
@@ -165,6 +178,19 @@ describe('resetsAtMs', () => {
   it('still parses with-minutes text identically after the minutes went optional', () => {
     expect(resetsAtMs('Jul 15 at 12:19am (Europe/London)', new Date('2026-07-14T00:00:00Z')))
       .toBe(Date.parse('2026-07-14T23:19:00.000Z'));
+  });
+
+  it('parses the year Claude adds when the reset falls in the next year', () => {
+    const dec = new Date('2026-12-28T17:00:00Z');
+    expect(resetsAtMs('Jan 2, 2027, 4am (America/New_York)', dec)).toBe(Date.parse('2027-01-02T09:00:00.000Z'));
+    expect(resetsAtMs('Jan 2, 2027, 4:30pm (UTC)', dec)).toBe(Date.parse('2027-01-02T16:30:00.000Z'));
+    expect(resetsAtMs('Jan 2, 2027 at 4am (UTC)', dec)).toBe(Date.parse('2027-01-02T04:00:00.000Z'));
+  });
+
+  it('takes a printed year at its word instead of trying the years around it', () => {
+    const dec = new Date('2026-12-28T17:00:00Z');
+    expect(resetsAtMs('Jan 2, 2026, 4am (UTC)', dec)).toBeNull();
+    expect(resetsAtMs('Jan 2, 2028, 4am (UTC)', dec)).toBeNull();
   });
 
   it('returns null on unparseable input, matching parseResetsAt', () => {

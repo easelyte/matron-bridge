@@ -129,7 +129,7 @@ describe('memory tools wiring (source inspection)', () => {
     for (const file of ['BRIDGE_CLAUDE.md', 'BRIDGE_CODEX.md']) {
       const md = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
       expect(md, `${file} does not point at the injected index`).toMatch(/listed under "Your memories" at the end of these instructions/);
-      expect(md, `${file} does not say to follow them`).toMatch(/follow them without being asked/);
+      expect(md, `${file} does not say to follow them`).toMatch(/Follow them without being asked/);
       expect(md, `${file} still says only the Coordinator reads memories`).not.toMatch(/read by the Coordinator/);
     }
   });

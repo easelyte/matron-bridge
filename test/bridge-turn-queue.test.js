@@ -235,6 +235,16 @@ describe('more bridge-originated paths raise no card', () => {
     expectLockstep(h, 1);
   });
 
+  it('Coordinator nudges carry their bridge cause, queued or injected', async () => {
+    const cause = { kind: 'other', ref: 'bridge:unseen' };
+    const busy = setup();
+    await busy.context.deliverCoordinatorTurn(busy.session, 'Unseen nudge', cause);
+    expect(busy.session.queuedMessages[0].cause).toEqual(mergeCauses([cause]));
+    const idle = setup({ busy: false });
+    await idle.context.deliverCoordinatorTurn(idle.session, 'Unseen nudge', cause);
+    expect(idle.context.sendTextToSession).toHaveBeenCalledWith(idle.session, 'Unseen nudge', { skipJournalMirror: true, causes: [cause] });
+  });
+
   it.each([
     ['secret submitted', 'The secret was saved to a file.'],
     ['request expired', 'The secret request expired.'],

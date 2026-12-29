@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { attachQueuedCleanup, runQueuedCleanup, markJournalOrigin, planQueueFlush, tagSentNote, agentBlocks } from '../lib/queue-flush.js';
-import { hasQueuedCompact } from '../lib/compact-priority.js';
+import { hasQueuedCompact, isCompactEntry } from '../lib/compact-priority.js';
 import { CodexPromptQueue } from '../lib/codex-prompts.js';
 import { queueCauses, joinHeldTurn, tagCauses, mergeIntoTurn, ownTurnMustWait } from '../lib/turn-cause.js';
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
@@ -14,13 +14,13 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 function setup() {
   let ack;
   const session = { agent: 'codex', alive: true, busy: true, roomId: 'room', queuedMessages: [], queueNotifications: [], codex: { transport: 'app-server', steer: vi.fn(() => new Promise(resolve => { ack = resolve; })), interrupt: vi.fn() } };
-  const context = vm.createContext({ AGENT_CODEX: 'codex', claudeSteerEligible: () => false, hasQueuedCompact, markJournalOrigin, planQueueFlush, tagSentNote, agentBlocks, runQueuedCleanup, queueCauses, joinHeldTurn, tagCauses, mergeIntoTurn, ownTurnMustWait, console,
+  const context = vm.createContext({ plain: () => undefined, AGENT_CODEX: 'codex', claudeSteerEligible: () => false, hasQueuedCompact, isCompactEntry, markJournalOrigin, planQueueFlush, tagSentNote, agentBlocks, runQueuedCleanup, queueCauses, joinHeldTurn, tagCauses, mergeIntoTurn, ownTurnMustWait, console,
     sessions: new Map([['room', session]]), pendingMediaMirror: () => [], journalMirrorUserMedia: vi.fn(),
     commitDispatchedUserTurn: vi.fn(), journalPublishUserItem: vi.fn(), finalizeSentQueue: vi.fn(),
     journalPublishNotice: vi.fn(), journalConvoIdFor: () => 'convo', dispatchDeferredCommand: vi.fn(), flushPendingSessionQueue: vi.fn(), maybeFlushRoomDelivery: vi.fn(),
     sendToSession: vi.fn(() => true), recordUserAnswer: vi.fn(),
   });
-  vm.runInContext(['restoreQueuedBatch', 'flushQueue', 'submitCodexAsyncAnswer', 'dispatchMergedFlush', 'journalRoutePromptReply'].map(sourceOf).join('\n'), context);
+  vm.runInContext(['restoreQueuedBatch', 'flushQueue', 'notifyUnconfirmedSteer', 'submitCodexAsyncAnswer', 'dispatchMergedFlush', 'journalRoutePromptReply'].map(sourceOf).join('\n'), context);
   const batch = [[{ type: 'text', text: 'Also check the test' }]];
   const snapshot = { convoId: 'convo', entries: [{ itemId: 'msg-1' }] };
   return { session, context, batch, snapshot, ack: value => ack(value), flush: () => context.flushQueue(session, batch, snapshot) };

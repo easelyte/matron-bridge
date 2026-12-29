@@ -8,6 +8,7 @@ import {
   renderMemoryBlock,
   MEMORY_BLOCK_MAX_BYTES,
   codexCoordinatorOptions,
+  codexCoordinatorBriefPlan,
   coordinatorTurnText,
   explicitModelFlag,
   explicitModelFlagForResume,
@@ -521,6 +522,26 @@ describe('codexCoordinatorOptions', () => {
       .toEqual({ developerInstructions: 'B', sandbox: 'danger-full-access' });
     expect(codexCoordinatorOptions({ coordinator: true, baseInstructions: 'B', block: 'K', baseSandbox: 'danger-full-access' }))
       .toEqual({ developerInstructions: 'B\n\nK', sandbox: 'read-only' });
+  });
+});
+
+describe('codexCoordinatorBriefPlan', () => {
+  const base = { coordinator: true, threadId: 't1', previousThreadId: 't1', briefedThreadId: null };
+  it('delivers once to a resumed, unbriefed Coordinator thread', () => {
+    expect(codexCoordinatorBriefPlan(base)).toBe('deliver');
+  });
+  it('is idempotent: a thread already briefed gets nothing on later resumes', () => {
+    expect(codexCoordinatorBriefPlan({ ...base, briefedThreadId: 't1' })).toBe('none');
+  });
+  it('a fresh thread only records the marker (the brief is in its start instructions)', () => {
+    expect(codexCoordinatorBriefPlan({ ...base, previousThreadId: null })).toBe('mark');
+  });
+  it('a thread switch is a fresh thread and resets the marker', () => {
+    expect(codexCoordinatorBriefPlan({ ...base, threadId: 't2', previousThreadId: 't1', briefedThreadId: 't1' })).toBe('mark');
+  });
+  it('an ordinary chat or a missing thread id does nothing', () => {
+    expect(codexCoordinatorBriefPlan({ ...base, coordinator: false })).toBe('none');
+    expect(codexCoordinatorBriefPlan({ ...base, threadId: null })).toBe('none');
   });
 });
 

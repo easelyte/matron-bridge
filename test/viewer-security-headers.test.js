@@ -79,15 +79,17 @@ describe('viewer security headers', () => {
     const res = await fetch(generateSignedUrl(base, filePath, undefined, 60));
     const { csp, html, nonce } = await checkPage(res);
     const script = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js';
+    // The fork loads a light and a dark stylesheet, each under its media query.
+    const light = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css';
     const style = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css';
     expect(csp.get('script-src')).toEqual([`'nonce-${nonce}'`, script]);
-    expect(csp.get('style-src')).toEqual([`'nonce-${nonce}'`, style]);
+    expect(csp.get('style-src')).toEqual([`'nonce-${nonce}'`, light, style]);
     expect(csp.get('form-action')).toEqual(["'none'"]);
     expect(csp.has('connect-src')).toBe(false);
     const scriptTag = html.match(/<script src="([^"]+)" integrity="(sha384-[A-Za-z0-9+/=]{64})" crossorigin="anonymous"/);
     expect(scriptTag?.[1]).toBe(script);
-    const styleTag = html.match(/<link rel="stylesheet" href="([^"]+)" integrity="(sha384-[A-Za-z0-9+/=]{64})" crossorigin="anonymous">/);
-    expect(styleTag?.[1]).toBe(style);
+    const styleTags = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)" integrity="(sha384-[A-Za-z0-9+/=]{64})" crossorigin="anonymous" media="[^"]+">/g)];
+    expect(styleTags.map((m) => m[1])).toEqual([light, style]);
   });
 
   it('a fresh nonce on every response', async () => {
@@ -136,7 +138,9 @@ describe('viewer security headers', () => {
     for (const url of [`${base}/view?token=x.y`, `${base}/secret`, `${base}/sensitive?token=x.y`, `${base}/download`]) {
       const res = await fetch(url);
       expect(res.status).toBeGreaterThanOrEqual(400);
-      expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+      // The fork renders refusals as a styled page, so its policy adds one
+      // nonce for that page's inline style and nothing else.
+      expect(res.headers.get('content-security-policy')).toMatch(/^default-src 'none'; style-src 'nonce-[A-Za-z0-9+/=]+'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'$/);
       expect(res.headers.get('x-content-type-options')).toBe('nosniff');
       expect(res.headers.get('x-frame-options')).toBe('DENY');
     }

@@ -136,6 +136,16 @@ describe('memory handlers', () => {
     expect(client.save.mock.calls[2][1]).toEqual({ description: 'd', convo_id: 'c1' });
   });
 
+  it('save and delete send the causes of the user\'s input the agent last read, when there is one', async () => {
+    const { h, client, session } = fixture();
+    const read = [{ kind: 'user_message', ref: 'c1:9', at: 2 }];
+    session.currentTurn = { causes: [{ kind: 'routine', ref: 'routine:n@x', at: 1 }, ...read], userInputRead: read };
+    await h.save({ roomId: '!r:s', name: 'avoid-box-a', description: 'd' });
+    expect(client.save.mock.calls[0][1].causes).toEqual(read);
+    await h.delete({ roomId: '!r:s', name: 'avoid-box-a' });
+    expect(client.remove.mock.calls[0][1].causes).toEqual(read);
+  });
+
   it('a 202 from the journal is a proposal: pending, with the item the user was asked on', async () => {
     const pending = (action) => vi.fn(async () => ({ status: 202, data: { pending: 'owner', proposal: { id: 'mp_1', name: 'avoid-box-a', action, state: 'pending' }, item: { id: 'it_9', num: 41 } } }));
     const { h } = fixture({ save: pending('save'), remove: pending('delete') });

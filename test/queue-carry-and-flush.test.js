@@ -18,6 +18,7 @@ function flushHarness({ dispatchMergedFlush }) {
     claudeSteerEligible: () => false,
     ownTurnMustWait: () => false,
     hasQueuedCompact: () => false,
+    isCompactEntry: () => false,
     runQueuedCleanup: vi.fn(),
     finalizeSentQueue: vi.fn(),
     journalPublishNotice: vi.fn(),

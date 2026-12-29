@@ -544,6 +544,81 @@ describe('duplicate_of', () => {
   it('the review turn and the tool tell the agent about it', () => {
     expect(reviewTurnText(review)).toContain('duplicate_of');
     expect(readFileSync(new URL('../ask-user.js', import.meta.url), 'utf8')).toContain('duplicate_of');
-    expect(readFileSync(new URL('../BRIDGE_CLAUDE.md', import.meta.url), 'utf8')).toContain('duplicate_of');
+    for (const file of ['BRIDGE_CLAUDE.md', 'BRIDGE_CODEX.md']) {
+      expect(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')).toContain('foreign_notice_review');
+    }
+    expect(reviewTurnText(review)).toMatch(/private open item|open private item/);
+    expect(reviewTurnText(review)).toContain('Never point to a shared item');
+  });
+});
+
+describe('outbound foreign text', () => {
+  const value = ['sample', 'private', 'value'].join('-');
+  const text = ['password', value].join('=');
+
+  it('keeps bounded fields usable with compact markers and explains residual overflow', async () => {
+    const r = rig();
+    const s = sessionIn(r, roomTurn);
+    const tail = ' password=' + value.slice(0, 1);
+    const over = await r.fs.raiseNotice(s, { text: 'a'.repeat(4000 - tail.length) + tail });
+    expect(over.body.error).toMatch(/too long after masking/i);
+    const longTitle = await r.fs.raiseNotice(s, { title: 'a'.repeat(120 - tail.length) + tail, text: 'review' });
+    expect(longTitle.body.error).toMatch(/too long after masking.*120/i);
+    expect(r.created).toHaveLength(0);
+    const fullTail = ' password=' + value;
+    const notice = await r.fs.raiseNotice(s, { text: 'a'.repeat(4000 - fullTail.length) + fullTail });
+    expect(notice.status).toBe(200);
+    expect(r.created[0].body).toContain('[masked]');
+    r.fs.end(s);
+    r.fs.drainParked(s);
+    const action = label => ({ asking: 'Review', actions: [{ label, does: 'Review the change.' }] });
+    const rejected = await r.fs.postReview(s, action('a'.repeat(29) + tail));
+    expect(rejected.body.error).toMatch(/too long after masking/i);
+    expect(r.comments).toHaveLength(0);
+    const res = await r.fs.postReview(s, action('Reset' + tail));
+    expect(res.status).toBe(200);
+    expect(r.comments[0].actions[0]).toContain('[masked]');
+  });
+
+  it('refuses explicit credentials in exact approvals and permits a schedule', async () => {
+    const r = rig();
+    const s = sessionIn(r, roomTurn);
+    const ask = message => r.fs.requestAction(s, { tool_name: 'Bash', tool_input: { command: message }, why: 'review' });
+    for (const text of ['Cookie: theme=light; sid=x', 'Set-Cookie: theme=light; jwt=x', 'Authorization: token x', 'curl -u demo:sample', 'API_KEY: ' + value + '/suffix', 'https://app.example/?password=a|b|c&next=1']) {
+      expect((await ask(text)).status).toBe(422);
+    }
+    expect(r.created).toHaveLength(0);
+    const clock = 'Next session: 2026-12-28T15:00:00.000Z';
+    expect((await ask(clock)).status).toBe(200);
+    expect(r.created[0].body).toContain(clock);
+  });
+
+  it('masks notice and review text including actions before filing', async () => {
+    const r = rig();
+    const s = sessionIn(r, roomTurn);
+    const notice = await r.fs.raiseNotice(s, { title: text, text });
+    expect(notice.body.masked).toMatch(/secret.*masked/);
+    expect(JSON.stringify(r.created)).not.toContain(value);
+    r.fs.end(s);
+    expect(r.fs.drainParked(s)).toBe(true);
+    const review = await r.fs.postReview(s, { asking: text, related: text, actions: [{ label: text, does: text }] });
+    expect(review.body.masked).toMatch(/secret.*masked/);
+    expect(r.comments[0].actions[0]).toContain('[masked]');
+    expect(JSON.stringify(r.comments)).not.toContain(value);
+  });
+
+  it('masks why and refuses a secret in an exact call before filing or saving', async () => {
+    const r = rig();
+    const s = sessionIn(r, roomTurn);
+    for (const tool_input of [{ command: text }, { params: { password: value } }]) {
+      const res = await r.fs.requestAction(s, { tool_name: 'Bash', tool_input, why: 'check' });
+      expect(res.body.error).toMatch(/message was not sent/i);
+    }
+    expect(r.created).toEqual([]);
+    expect(r.fs.pendingCount()).toBe(0);
+    const res = await r.fs.requestAction(s, { tool_name: 'Bash', tool_input: { command: 'git status' }, why: text });
+    expect(res.body.masked).toMatch(/secret.*masked/);
+    expect(r.created[0].body).toContain('git status');
+    expect(JSON.stringify(r.created)).not.toContain(value);
   });
 });

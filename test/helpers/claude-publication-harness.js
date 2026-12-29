@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { createClaudePublishGuard } from '../../lib/claude-publish.js';
 import { armReplyRef, settleReplyRef } from '../../lib/journal-stream.js';
+import { sessionMessageModel, withMessageModel } from '../../lib/message-model.js';
 
 const currentSource = readFileSync(new URL('../../index.js', import.meta.url), 'utf8');
 const names = ['handleClaudeEvent', 'flushResponse', 'extractTextContent'];
@@ -25,14 +26,14 @@ export function publicationHarness({ interactive = false, source = currentSource
   };
   const context = {
     console: { log() {}, warn() {} }, Boolean,
-    claudePublish: createClaudePublishGuard(), armReplyRef, settleReplyRef,
+    claudePublish: createClaudePublishGuard(), armReplyRef, settleReplyRef, sessionMessageModel, withMessageModel,
     AGENT_CODEX: 'codex', SERVER_LABEL: 'fixture', JOURNAL_ENABLED: false,
     inflightMarker: { touch() {}, noteTurnEnd() {} },
     claudeLogin: { ok() {}, fail() {} }, foreignSessions: { end() {} },
     liveOutputStore: { get() {} },
     recordConversationMessage: (_session, role, text) => history.push({ role, text }),
     updateRoomName() {}, commitSteeredMessage() {}, settleDroppedSteers() {},
-    splitMessage: text => [text],
+    splitMessage: text => [text], takeTurnUsage: () => [],
     journalStream: (_session, _id, text) => streams.push(text),
   };
   // Stub external collaborators, leaving the three functions above real.

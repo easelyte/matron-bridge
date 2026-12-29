@@ -345,15 +345,17 @@ describe('permission snapshot', () => {
     expect(classifyPermission(snapshot, 'mcp__server__allowed_tool')).toBe('allow');
   });
 
-  it('is empty and certain when no sources are given', () => {
+  it('includes only the exact show_file infrastructure grant when no sources are given', () => {
     const snapshot = buildPermissionSnapshot({ sourcePaths: [] });
 
-    expect(snapshot.mcpAllow).toEqual([]);
+    expect(snapshot.mcpAllow).toEqual(['mcp__show-file__show_file']);
     expect(snapshot.mcpDeny).toEqual([]);
     expect(snapshot.mcpAsk).toEqual([]);
     expect(snapshot.uncertain).toBe(false);
-    // No hardcoded default grant: an unknown tool is default-gated (fail-closed).
-    expect(classifyPermission(snapshot, 'mcp__show-file__show_file')).toBe('default-gated');
+    // Other tools remain default-gated (fail-closed).
+    expect(classifyPermission(snapshot, 'mcp__show-file__show_file')).toBe('allow');
+    expect(classifyPermission(snapshot, 'mcp__show-file__other')).toBe('default-gated');
+    expect(classifyPermission(snapshot, 'mcp__other__tool')).toBe('default-gated');
   });
 });
 

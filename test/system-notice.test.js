@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   noticeMeta, consentNoticeMeta, unseenNoticeMeta, roomNoticeMeta, controlNoticeKind, splitLeadingIcon, NOTICE_SUMMARY_MAX,
-  QUEUE_EVENTS, RESUME_EVENTS, NOTICE_KINDS, NEVER_SILENT_BY_ALL, parseSilentNoticeKinds, isSilentNotice,
+  QUEUE_EVENTS, RESUME_EVENTS, RESUME_CAUSES, COMPACT_EVENTS, RESTART_EVENTS, NOTICE_KINDS, NEVER_SILENT_BY_ALL, parseSilentNoticeKinds, isSilentNotice,
   DISPLAY_MODES, DISPLAY_MODE_SILENT_KINDS, displayModeOf, silentKindsForMode, createSilentNotices, displayModeNoticesEnabled,
 } from '../lib/system-notice.js';
 import { readFileSync } from 'node:fs';
@@ -90,6 +90,39 @@ describe('queue and resume notice fields', () => {
   });
 });
 
+describe('wake, compaction, restart, and recovery notice fields', () => {
+  it.each([
+    ['resume', 'resumeCause', 'resume_cause', RESUME_CAUSES, ['message', 'room', 'invite']],
+    ['compact', 'compactEvent', 'compact_event', COMPACT_EVENTS, ['compacting', 'compacted']],
+    ['restart', 'restartEvent', 'restart_event', RESTART_EVENTS, ['resumed']],
+  ])('validates %s fields and omits them on other kinds', (kind, option, field, values, expected) => {
+    expect(Object.isFrozen(values)).toBe(true);
+    expect(values).toEqual(expected);
+    for (const value of values) {
+      expect(noticeMeta(kind, 'Headline', { [option]: value })[field]).toBe(value);
+      for (const otherKind of NOTICE_KINDS.filter(other => other !== kind)) {
+        expect(noticeMeta(otherKind, 'Headline', { [option]: value })).not.toHaveProperty(field);
+      }
+    }
+    for (const value of ['invalid', values[0].toUpperCase(), null, values, 1]) {
+      expect(noticeMeta(kind, 'Headline', { [option]: value })).not.toHaveProperty(field);
+    }
+  });
+
+  it('sets the default compaction icon', () => {
+    expect(noticeMeta('compact', 'Headline').icon).toBe('🗜️');
+  });
+
+  it('emits recovered on any kind only for the boolean true', () => {
+    for (const kind of [...NOTICE_KINDS, 'error']) {
+      expect(noticeMeta(kind, 'Headline', { recovered: true }).recovered).toBe(true);
+      for (const recovered of [undefined, false, null, 0, 1, 'true', [], {}]) {
+        expect(noticeMeta(kind, 'Headline', { recovered })).not.toHaveProperty('recovered');
+      }
+    }
+  });
+});
+
 describe('consentNoticeMeta', () => {
   const chat = {
     ask: {
@@ -148,6 +181,83 @@ describe('restart and slow-tool kinds', () => {
   });
 });
 
+describe('noticeMeta description', () => {
+  it('adds a one-line, capped description only when given', () => {
+    const plain = noticeMeta('slow_tool', '⏳ Still working', { summary: 'Bash still running (5m)' });
+    expect(plain).not.toHaveProperty('description');
+    const meta = noticeMeta('slow_tool', '⏳ Still working', {
+      summary: 'Bash still running (5m)',
+      description: 'Build the app\nand run\tthe tests ' + 'x'.repeat(200),
+      descriptionMax: 80,
+    });
+    expect(meta.summary).toBe('Bash still running (5m)');
+    expect(meta.description).not.toMatch(/\n/);
+    expect(meta.description.startsWith('Build the app and run')).toBe(true);
+    expect(meta.description.length).toBeLessThanOrEqual(80);
+    expect(meta.description.endsWith('…')).toBe(true);
+    expect(noticeMeta('slow_tool', 'x', { summary: 'y', description: '   ' })).not.toHaveProperty('description');
+  });
+});
+
+describe('noticeMeta tool_use_id', () => {
+  it('correlates slow-tool notices without changing their summary or description', () => {
+    const options = { description: 'Build the app', toolUseId: 'toolu_example' };
+    for (const summary of ['Bash still running (5m)', 'Bash is STILL running (10m)']) {
+      expect(noticeMeta('slow_tool', '⏳ Still working', { ...options, summary })).toEqual({
+        kind: 'slow_tool', icon: '⏳', summary, description: 'Build the app', tool_use_id: 'toolu_example',
+      });
+    }
+  });
+  it('omits the id unless it is a non-empty string on a slow-tool notice', () => {
+    expect(noticeMeta('slow_tool', 'Still working')).not.toHaveProperty('tool_use_id');
+    for (const toolUseId of [undefined, null, '', ' \t\n', 42, true, {}, ['toolu_example']]) {
+      expect(noticeMeta('slow_tool', 'Still working', { toolUseId })).not.toHaveProperty('tool_use_id');
+    }
+    expect(noticeMeta('routine', 'Routine fired', { toolUseId: 'toolu_example' })).not.toHaveProperty('tool_use_id');
+  });
+  it('flattens and caps the id like other peer fields', () => {
+    const meta = noticeMeta('slow_tool', 'Still working', { toolUseId: `toolu_\n${'x'.repeat(200)}` });
+    expect(meta.tool_use_id).toBe(`toolu_ ⏎ ${'x'.repeat(118)}…`);
+    expect(meta.tool_use_id.length).toBe(128);
+  });
+});
+
+describe('noticeMeta file', () => {
+  it.each([
+    ['/example/project/report.txt', 'report.txt'],
+    ['relative/report.txt', 'report.txt'],
+    ['report.txt', 'report.txt'],
+    ['C:\\example\\project\\report.txt', 'report.txt'],
+    ['C:\\example/project\\report.txt', 'report.txt'],
+    ['\\\\box-a\\share\\report.txt', 'report.txt'],
+    ['C:report.txt', 'report.txt'],
+    ['/example/report\u0085draft\u2028final.txt', 'report draft final.txt'],
+  ])('extracts only the basename of %s', (file, basename) => {
+    expect(noticeMeta('slow_tool', 'Still working', { file }).file).toBe(basename);
+  });
+  it('extracts before applying the one-line peer field cap, preserving other metadata', () => {
+    const options = {
+      summary: 'Edit still running (5m)',
+      description: 'Update the file',
+      toolUseId: 'toolu_example',
+      file: `/example/${'d'.repeat(200)}\nother/report\r\n${'x'.repeat(100)}.txt`,
+    };
+    expect(noticeMeta('slow_tool', '⏳ Still working', options)).toEqual({
+      kind: 'slow_tool', icon: '⏳', summary: options.summary,
+      description: options.description, tool_use_id: options.toolUseId,
+      file: `report ${'x'.repeat(72)}…`,
+    });
+  });
+  it('omits the file for empty basenames, unusable paths and other notice kinds', () => {
+    for (const file of [undefined, null, '', ' \t\n', 42, true, {}, ['report.txt'],
+      '/', '/example/project/', 'C:\\example\\project\\', 'C:', '/example/   ',
+      '/example/\u0085', '/example/\u0000\n', '/example/\u2028']) {
+      expect(noticeMeta('slow_tool', 'Still working', { file })).not.toHaveProperty('file');
+    }
+    expect(noticeMeta('routine', 'Routine fired', { file: '/example/report.txt' })).not.toHaveProperty('file');
+  });
+});
+
 describe('Coordinator switch and active-writer notices', () => {
   it('lifts the icon and keeps a one-line summary', () => {
     expect(noticeMeta('control', '🧭 This chat is now the Coordinator — applying it now (history preserved).'))
@@ -159,7 +269,7 @@ describe('Coordinator switch and active-writer notices', () => {
 
 describe('MATRON_SILENT_NOTICE_KINDS', () => {
   it('lists every kind the icons know, by the same names', () => {
-    expect(NOTICE_KINDS).toEqual(['consent', 'unseen', 'routine', 'alert', 'control', 'room', 'invite', 'spawn', 'reminder', 'handoff', 'queue', 'resume', 'restart', 'slow_tool']);
+    expect(NOTICE_KINDS).toEqual(['consent', 'unseen', 'routine', 'alert', 'control', 'room', 'invite', 'spawn', 'reminder', 'handoff', 'queue', 'resume', 'restart', 'compact', 'slow_tool']);
   });
 
   it('unset or empty quiets nothing', () => {
@@ -354,36 +464,19 @@ describe('MATRON_DISPLAY_MODE_NOTICES', () => {
     expect(silentKinds(createSilentNotices({ ...ON, envValue: 'queue' }))).toEqual(['queue']);
   });
 
-  it('a failed notice is never silenced by the mode, whatever the kind', () => {
+  it('a failed notice follows its kind\'s silent list, like any other notice', () => {
     for (const mode of DISPLAY_MODES) {
       const silent = createSilentNotices(ON);
       silent.onSettings({ display_mode: mode }, { hello: true });
       for (const kind of NOTICE_KINDS) {
-        expect(silent.isSilent({ kind }, { failed: true })).toBe(false);
-        expect(silent.isSilent({ kind }, { failed: false })).toBe(silent.isSilent({ kind }));
+        expect(silent.isSilent({ kind }, { failed: true })).toBe(silent.isSilent({ kind }));
       }
     }
-    // Before any hello_ok the mode is quiet: control and spawn failures are loud there too.
     const fresh = createSilentNotices(ON);
-    expect(fresh.isSilent({ kind: 'control' })).toBe(true);
-    expect(fresh.isSilent({ kind: 'control' }, { failed: true })).toBe(false);
-    expect(fresh.isSilent({ kind: 'spawn' }, { failed: true })).toBe(false);
-  });
-
-  it('an explicit MATRON_SILENT_NOTICE_KINDS still silences a failure, as the operator chose', () => {
-    const named = createSilentNotices({ ...ON, envValue: 'control' });
-    expect(named.isSilent({ kind: 'control' }, { failed: true })).toBe(true);
-    expect(named.isSilent({ kind: 'spawn' }, { failed: true })).toBe(false);
-    const all = createSilentNotices({ ...ON, envValue: 'all' });
-    expect(all.isSilent({ kind: 'spawn' }, { failed: true })).toBe(true);
-    const none = createSilentNotices({ ...ON, envValue: 'none' });
-    expect(none.isSilent({ kind: 'control' }, { failed: true })).toBe(false);
-  });
-
-  it('failed on an untagged notice, or with the flag off, changes nothing', () => {
+    expect(fresh.isSilent({ kind: 'control' }, { failed: true })).toBe(true);
+    expect(fresh.isSilent({ kind: 'spawn' }, { failed: true })).toBe(true);
+    expect(createSilentNotices({ ...ON, envValue: 'control' }).isSilent({ kind: 'spawn' }, { failed: true })).toBe(false);
     expect(createSilentNotices(ON).isSilent(null, { failed: true })).toBe(false);
-    expect(createSilentNotices({}).isSilent({ kind: 'control' }, { failed: true })).toBe(false);
-    expect(createSilentNotices({ envValue: 'queue' }).isSilent({ kind: 'queue' }, { failed: true })).toBe(true);
   });
 });
 

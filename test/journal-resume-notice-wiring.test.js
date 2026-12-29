@@ -16,7 +16,7 @@ describe('journal auto-resume notice wiring', () => {
   });
 
   it('falls back to the default notice when noticeText is not a string', () => {
-    const fn = indexSrc.match(/function journalResumeConvo\(convoId, noticeText = JOURNAL_RESUME_NOTICE\) \{[\s\S]*?\n\}/);
+    const fn = indexSrc.match(/function journalResumeConvo\(convoId, noticeText = JOURNAL_RESUME_NOTICE, noticeFields\) \{[\s\S]*?\n\}/);
     expect(fn).not.toBeNull();
     expect(fn[0]).toMatch(/if \(typeof noticeText !== 'string'\) noticeText = JOURNAL_RESUME_NOTICE;/);
   });
@@ -24,7 +24,7 @@ describe('journal auto-resume notice wiring', () => {
     const secrets = readFileSync(new URL('../lib/secret-requests.js', import.meta.url), 'utf8');
     expect(secrets).toContain('resumeNotice: RESUME_NOTICE_SUBMITTED');
     expect(indexSrc).toContain('resumeSession: (roomId, notice) => journalResumeRoom(roomId, notice)');
-    expect(indexSrc).toMatch(/noticeOptions\('resume', noticeText, \{ resumeEvent: 'resuming' \}\)/);
+    expect(indexSrc).toMatch(/noticeOptions\('resume', noticeText, \{\s*summary, resumeEvent: 'resuming',/);
     expect(indexSrc).toMatch(/journalPublishNotice\(noticeConvoId, noticeText, notice, options\)/);
   });
 

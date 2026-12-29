@@ -2342,3 +2342,19 @@ describe('createJournalPublisher — roster/messages HTTP GETs', () => {
     pub.close();
   });
 });
+
+it('queues usage_tokens while offline and preserves turn identity', async () => {
+  const port = await getFreePort();
+  const publisher = createJournalPublisher({ url: `ws://127.0.0.1:${port}/ws`, token: 'test', log: silentLog, backoffBaseMs: 20 });
+  let server;
+  try {
+    const frame = { convo_id: 'c', turn_id: 't', agent: 'claude', ts: 123, models: [] };
+    expect(publisher.publishUsageTokens(frame)).toBe(true);
+    server = await startFakeServer({}, port);
+    await waitFor(() => server.received.some(f => f.op === 'usage_tokens'));
+    expect(server.received.find(f => f.op === 'usage_tokens')).toEqual({ ...frame, op: 'usage_tokens' });
+  } finally {
+    publisher.close();
+    await server?.close();
+  }
+});

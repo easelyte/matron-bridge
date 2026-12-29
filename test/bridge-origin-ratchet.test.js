@@ -16,7 +16,6 @@ const CALLEES = ['journalRouteTextToSession', 'journalQueueMedia'];
 const USER_AUTHORED = {
   'journalRouteTextToSession in journalOnText': 'text typed in a Matron chat',
   'journalQueueMedia in queueMedia': 'media, voice notes and files the user sent',
-  'journalQueueMedia in requeueRefusedItemSteer': 'the user\'s own item reply or tap that Codex did not take mid-turn (only user-caused entries are steered)',
 };
 
 // Callers that carry both kinds of text and forward the router's per-turn flag

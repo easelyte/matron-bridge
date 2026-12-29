@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decideCoordinatorEvent, planCoordinatorTransition } from '../lib/coordinator.js';
 import { compactBatchSize } from '../lib/compact-priority.js';
 import { createJournalMediaRouter } from '../lib/journal-media.js';
+import { bridgeCause } from '../lib/turn-cause.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 function between(from, to) {
@@ -66,7 +67,7 @@ function setup(sessionExtra) {
     console: { warn() {}, log() {} },
     sessions,
     shuttingDown: false,
-    decideCoordinatorEvent, planCoordinatorTransition, compactBatchSize,
+    decideCoordinatorEvent, planCoordinatorTransition, compactBatchSize, bridgeCause,
     coordinatorLookup: {
       apply: (convoId, r) => { role = { convoId: r === 'assigned' ? convoId : null }; },
       refresh: async () => ({ fetched: true, known: true, convoId: role.convoId }),

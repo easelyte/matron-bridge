@@ -3,6 +3,7 @@ import vm from 'node:vm';
 import { createClaudePublishGuard } from '../lib/claude-publish.js';
 import { describe, expect, it } from 'vitest';
 import { armReplyRef, settleReplyRef } from '../lib/journal-stream.js';
+import { sessionMessageModel, withMessageModel } from '../lib/message-model.js';
 import { createTitleSummary } from '../lib/title-summary.js';
 
 // The spoken summary (voice mode, matron-apple spec 2026-10-03 §1) as index.js
@@ -25,7 +26,7 @@ function flushWith(session, { splitMessage = (text) => [text] } = {}) {
     briefContextReport: () => null,
     recordConversationMessage: (s, role, text) => s.chatHistory.push({ role, text }),
     applyFallbackTitle: () => {}, SERVER_LABEL: 'bridge', updateRoomName: () => {},
-    splitMessage, armReplyRef, settleReplyRef, replyTurnCauses: () => null,
+    splitMessage, armReplyRef, settleReplyRef, sessionMessageModel, withMessageModel, replyTurnCauses: () => null,
   });
   vm.runInContext(src.slice(start, end), context);
   context.flushResponse(session);
@@ -41,7 +42,7 @@ function sessionWith(extra = {}) {
     sendCallback: (body) => {
       const ref = session._journalDurableRef;
       session._journalDurableRef = null;
-      events.push(ref ? { body, message_ref: ref } : { body });
+      events.push({ body, ...session._journalMessageModel, ...(ref ? { message_ref: ref } : {}) });
     },
     ...extra,
   };
@@ -69,9 +70,14 @@ describe('reply ref wiring (flushResponse)', () => {
   });
 
   it('a reply split into chunks carries the ref on its first chunk only', () => {
-    const { session, events } = sessionWith({ _journalStreamRef: 'msg_A', responseBuffer: 'one two' });
+    const { session, events } = sessionWith({ _journalStreamRef: 'msg_A', responseBuffer: 'one two',
+      currentModel: 'claude-sonnet-5', _responseModel: { model: 'claude-opus-5-5', effort: 'high' } });
     flushWith(session, { splitMessage: (text) => text.split(' ') });
-    expect(events).toEqual([{ body: 'one', message_ref: 'msg_A' }, { body: 'two' }]);
+    expect(events).toEqual([
+      { body: 'one', message_ref: 'msg_A', model: 'claude-opus-5-5', effort: 'high' },
+      { body: 'two', model: 'claude-opus-5-5', effort: 'high' },
+    ]);
+    expect(session._journalMessageModel).toBeUndefined();
     expect(session._lastReplyRef).toBe('msg_A');
   });
 

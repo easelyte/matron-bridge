@@ -35,7 +35,7 @@ describe('rooms survive session teardown', () => {
 
   it('a room frame for a non-live session wakes it through the persisted session record', () => {
     const body = fnBody('deliverRoomFrameTo');
-    expect(body).toMatch(/journalResumeRoom\(room\.sessionRoomId, ROOM_WAKE_NOTICE\)/);
+    expect(body).toMatch(/journalResumeRoom\(room\.sessionRoomId, ROOM_WAKE_NOTICE, \{ resumeCause: 'room' \}\)/);
     expect(index).toMatch(/import \{[^}]*\bROOM_WAKE_NOTICE\b[^}]*\} from '\.\/lib\/room-delivery\.js'/);
     expect(ROOM_WAKE_NOTICE).toMatch(/^⏳ /);
   });

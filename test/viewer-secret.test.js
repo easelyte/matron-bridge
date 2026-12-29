@@ -11,8 +11,10 @@ import crypto from 'node:crypto';
 //
 // No real secret appears anywhere here: DUMMY is a fixed non-secret string.
 const DUMMY = 'dummy-value-not-a-secret';
+const WEB_ORIGIN = 'https://app.example.com';
+const PREVIEW_ORIGIN = 'https://preview.example.com:8443';
 
-let server, port, apiServer, apiPort;
+let server, port, corsServer, corsUrl, apiServer, apiPort;
 let apiResponse; // set per-test: { status, body }
 let stateResponse; // what the bridge says to /secret/:id/state
 let apiRequests; // [{ url, body }] — what the viewer forwarded
@@ -42,14 +44,28 @@ beforeAll(async () => {
 
   process.env.HMAC_SECRET = 'test-secret';
   process.env.MATRON_BRIDGE_API_PORT = String(apiPort);
-  const { startServer } = await import('../viewer/server.js');
-  server = startServer(0);
-  await new Promise(r => server.on('listening', r));
+  server = await startViewer();
   port = server.address().port;
+  corsServer = await startViewer(` ${WEB_ORIGIN}, ${PREVIEW_ORIGIN}, *, null, https://*.example.com`);
+  corsUrl = `http://${corsServer.address().address}:${corsServer.address().port}/secret`;
 });
+
+async function startViewer(origins) {
+  vi.resetModules();
+  vi.stubEnv('MATRON_VIEWER_SECRET_CORS_ORIGINS', origins);
+  try {
+    const { startServer } = await import('../viewer/server.js');
+    const viewer = startServer(0);
+    await new Promise(r => viewer.on('listening', r));
+    return viewer;
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}
 
 afterAll(() => {
   server?.close();
+  corsServer?.close();
   apiServer?.close();
 });
 
@@ -57,6 +73,155 @@ beforeEach(() => {
   apiRequests = [];
   apiResponse = { status: 200, body: { ok: true, path: '/home/u/.secrets/sec-1.txt' } };
   stateResponse = { status: 200, body: { pending: true } };
+});
+
+function preflight(url, origin, method = 'POST', headers = 'content-type') {
+  return fetch(url, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: origin,
+      'Access-Control-Request-Method': method,
+      ...(headers ? { 'Access-Control-Request-Headers': headers } : {}),
+    },
+  });
+}
+
+function expectCors(res, origin) {
+  expect(res.headers.get('access-control-allow-origin')).toBe(origin);
+  expect(res.headers.get('vary')).toMatch(/\bOrigin\b/i);
+  expect(res.headers.get('access-control-allow-credentials')).toBeNull();
+  expect(res.headers.get('cache-control')).toBe('no-store');
+  expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+}
+
+function expectNoCors(res) {
+  expect([...res.headers.keys()].filter((name) => name.startsWith('access-control-'))).toEqual([]);
+}
+
+describe('cross-origin secret requests', () => {
+  it('preflights and answers JSON GET and POST on the same long link', async () => {
+    const token = secretToken({ secretId: 'sec-1', label: 'Deploy key' });
+    const url = `${corsUrl}?token=${encodeURIComponent(token)}`;
+    const options = await preflight(url, WEB_ORIGIN);
+    expect(options.status).toBe(204);
+    expectCors(options, WEB_ORIGIN);
+    expect(options.headers.get('access-control-allow-methods')).toBe('POST');
+    expect(options.headers.get('access-control-allow-headers')).toBe('Content-Type');
+    expect(apiRequests).toEqual([]);
+
+    const getOptions = await preflight(url, PREVIEW_ORIGIN, 'GET', '');
+    expect(getOptions.status).toBe(204);
+    expectCors(getOptions, PREVIEW_ORIGIN);
+    expect(getOptions.headers.get('access-control-allow-methods')).toBe('GET');
+    expect(getOptions.headers.get('access-control-allow-headers')).toBeNull();
+
+    const headers = { Accept: 'application/json', Origin: WEB_ORIGIN };
+    const metadata = await fetch(url, { headers });
+    expect(metadata.status).toBe(200);
+    expectCors(metadata, WEB_ORIGIN);
+    expect(await metadata.json()).toMatchObject({ token, label: 'Deploy key' });
+
+    const submit = () => fetch(url, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, value: DUMMY }),
+    });
+    const res = await submit();
+    expect(res.status).toBe(200);
+    expectCors(res, WEB_ORIGIN);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(JSON.parse(apiRequests[1].body)).toEqual({ value: DUMMY });
+
+    apiResponse = { status: 404, body: {} };
+    const again = await submit();
+    expect(again.status).toBe(409);
+    expectCors(again, WEB_ORIGIN);
+    expect(await again.json()).toMatchObject({ code: 'answered' });
+  });
+
+  it.each(['https://app.example.com:8443', 'https://app.example.com.example.org', 'null', 'https://*.example.com'])(
+    'leaves regular HTTP behavior intact for unlisted origin %s', async (origin) => {
+      const token = secretToken({ secretId: 'sec-1', label: 'Deploy key' });
+      const url = `${corsUrl}?token=${encodeURIComponent(token)}`;
+      const options = await preflight(url, origin);
+      expect(options.status).toBe(200);
+      expectNoCors(options);
+      const headers = { Accept: 'application/json', Origin: origin };
+      const metadata = await fetch(url, { headers });
+      expect(metadata.status).toBe(200);
+      expectNoCors(metadata);
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, value: DUMMY }),
+      });
+      expect(res.status).toBe(200);
+      expectNoCors(res);
+    },
+  );
+
+  it('grants no unsupported methods, headers or other routes', async () => {
+    expectNoCors(await preflight(corsUrl, WEB_ORIGIN, 'PUT'));
+    expectNoCors(await preflight(corsUrl, WEB_ORIGIN, 'POST', 'content-type, authorization'));
+    const url = new URL('/health', corsUrl);
+    expectNoCors(await preflight(url, WEB_ORIGIN));
+    expectNoCors(await fetch(url, { headers: { Origin: WEB_ORIGIN } }));
+  });
+
+  it('keeps the existing behavior when the setting is unset', async () => {
+    const token = secretToken({ secretId: 'sec-1', label: 'Deploy key' });
+    const url = `http://${server.address().address}:${port}/secret?token=${encodeURIComponent(token)}`;
+    const headers = { Accept: 'application/json', Origin: WEB_ORIGIN };
+    const options = await preflight(url, WEB_ORIGIN);
+    expect(options.status).toBe(200);
+    expectNoCors(options);
+    expect(options.headers.get('vary')).toBeNull();
+    const metadata = await fetch(url, { headers });
+    expect(metadata.status).toBe(200);
+    expectNoCors(metadata);
+    expect(metadata.headers.get('vary')).toBeNull();
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, value: DUMMY }),
+    });
+    expect(res.status).toBe(200);
+    expectNoCors(res);
+  });
+
+  it('makes parser errors readable and keeps the submitted value out of logs', async () => {
+    const logged = [];
+    const spies = ['error', 'warn', 'log'].map((method) =>
+      vi.spyOn(console, method).mockImplementation((...args) => logged.push(args.map(String).join(' '))));
+    try {
+      const submit = (body) => fetch(corsUrl, {
+        method: 'POST',
+        headers: { Accept: 'application/json', Origin: WEB_ORIGIN, 'Content-Type': 'application/json' },
+        body,
+      });
+      const token = secretToken({ secretId: 'sec-1', label: 'Deploy key' });
+      const res = await submit(JSON.stringify({ token, value: DUMMY }));
+      expect(res.status).toBe(200);
+      const malformed = await submit(`{"token":"x","value":"${DUMMY}`);
+      expect(malformed.status).toBe(400);
+      expectCors(malformed, WEB_ORIGIN);
+      expect(await malformed.text()).not.toContain(DUMMY);
+      const oversized = await submit(JSON.stringify({ token, value: DUMMY.repeat(24_000) }));
+      expect(oversized.status).toBe(413);
+      expectCors(oversized, WEB_ORIGIN);
+      expect(await oversized.json()).toMatchObject({ code: 'too_large' });
+
+      const expiredToken = secretToken({ secretId: 'sec-1', label: 'Deploy key' }, { expIn: -10 });
+      const expired = await submit(JSON.stringify({ token: expiredToken, value: DUMMY }));
+      expect(expired.status).toBe(403);
+      expectCors(expired, WEB_ORIGIN);
+      expect(await expired.json()).toMatchObject({ code: 'expired' });
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
+    expect(logged.join('\n')).not.toContain(DUMMY);
+    expect(apiRequests).toHaveLength(1);
+  });
 });
 
 const getForm = (payload, opts) =>

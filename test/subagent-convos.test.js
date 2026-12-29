@@ -185,6 +185,7 @@ describe('createSubagentConvoTracker', () => {
     const { convoId, opts } = publisher.calls.upsertConvo[0];
     expect(convoId).toBe('parent-uuid:sub:agent-1');
     expect(opts.parentConvoId).toBe('parent-uuid');
+    expect(opts.agentKind).toBe('claude');
     expect(opts.sessionState).toBe(CHILD_STATE_RUNNING);
     expect(opts.title).toBe('Explore auth');
   });
@@ -350,6 +351,7 @@ describe('createSubagentConvoTracker', () => {
     // `running` upsert was lost this `done` frame becomes the INSERT — and
     // parent_convo_id is INSERT-only. Omitting it would mint a root orphan.
     expect(opts.parentConvoId).toBe('parent-uuid');
+    expect(opts.agentKind).toBe('claude');
   });
 
   it('an unrelated Task tool_result does not finish any child', () => {
@@ -455,7 +457,7 @@ describe('createSubagentConvoTracker', () => {
       expect(publisher.calls.upsertConvo).toEqual([
         {
           convoId: 'parent-uuid:sub:agent-bg',
-          opts: { sessionState: CHILD_STATE_FINISHED, parentConvoId: 'parent-uuid' },
+          opts: { sessionState: CHILD_STATE_FINISHED, agentKind: 'claude', parentConvoId: 'parent-uuid' },
         },
       ]);
       // Idempotent — a duplicate notification or late finishAll never re-emits.
@@ -1027,7 +1029,7 @@ describe('createSubagentConvoTracker', () => {
       // Re-published as running, carrying parentage (the row may have been lost).
       const last = publisher.calls.upsertConvo.at(-1);
       expect(last.convoId).toBe('parent-uuid:sub:agent-1');
-      expect(last.opts).toMatchObject({ sessionState: CHILD_STATE_RUNNING, parentConvoId: 'parent-uuid' });
+      expect(last.opts).toMatchObject({ sessionState: CHILD_STATE_RUNNING, agentKind: 'claude', parentConvoId: 'parent-uuid' });
       // Reconciliation can find it again if the bridge dies mid-resume.
       expect(runningStore.list()).toHaveLength(1);
     });

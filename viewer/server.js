@@ -7,6 +7,7 @@ import { formatSecretContextHtml, secretConversationUrl } from '../lib/secret-co
 import { viewerApiKey, VIEWER_KEY_HEADER_NAME } from '../lib/api-auth.js';
 import { validateAndOpen, FileLinkDenied, MAX_DOWNLOAD_BYTES, MAX_PAGE_BYTES, PAGE_HEADERS, isPageFile } from '../lib/file-link-guard.js';
 import { createShortLinkReader, shortLinksFile } from '../lib/short-links.js';
+import { PAGE_CSS, renderMessagePage as renderSharedMessagePage } from './page-style.js';
 export { generateSignedUrl, verifyToken };
 
 // Port resolution with a legacy-name fallback: the Matrix→Matron rename left
@@ -71,6 +72,11 @@ function hasPublicBaseUrl(env) {
 
 const PORT = resolveViewerPort();
 const SECRET = process.env.HMAC_SECRET;
+const secretCorsOrigins = new Set((process.env.MATRON_VIEWER_SECRET_CORS_ORIGINS ?? '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter((origin) => /^https?:\/\//.test(origin) && !origin.includes('*')
+    && URL.canParse(origin) && new URL(origin).origin === origin));
 
 const app = express();
 app.set('trust proxy', resolveTrustProxy());
@@ -81,6 +87,37 @@ app.use((req, res, next) => {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
   });
+  next();
+});
+
+// Check the original URL because short links re-enter the router at /secret.
+// Set headers before parsing and rate limiting so their errors are readable.
+app.use((req, res, next) => {
+  const { method } = req;
+  if (!secretCorsOrigins.size || req.originalUrl.split('?', 1)[0] !== '/secret'
+    || !['GET', 'POST', 'OPTIONS'].includes(method)) return next();
+
+  res.vary('Origin');
+  const origin = req.get('Origin');
+  if (!secretCorsOrigins.has(origin)) return next();
+
+  if (method === 'OPTIONS') {
+    res.vary('Access-Control-Request-Method');
+    res.vary('Access-Control-Request-Headers');
+    const requestedMethod = req.get('Access-Control-Request-Method');
+    const requestedHeaders = req.get('Access-Control-Request-Headers');
+    if (requestedMethod !== 'GET' && requestedMethod !== 'POST') return next();
+    if (requestedHeaders && requestedHeaders.trim().toLowerCase() !== 'content-type') return next();
+    res.set('Access-Control-Allow-Methods', requestedMethod);
+    if (requestedHeaders) res.set('Access-Control-Allow-Headers', 'Content-Type');
+  }
+
+  res.set({
+    'Access-Control-Allow-Origin': origin,
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+  });
+  if (method === 'OPTIONS') return res.status(204).end();
   next();
 });
 
@@ -151,6 +188,12 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+// Browser-facing refusal for a missing, expired or unknown link: the same
+// status and wording as before, in the shared page look.
+function refuse(res, status, message) {
+  return res.status(status).type('html').send(renderMessagePage(res, status === 404 ? 'Not found' : 'Link unavailable', message));
+}
+
 // Security headers. Every response gets a deny-all Content-Security-Policy,
 // nosniff and a framing ban by default (an error string sent by res.send is
 // text/html too). A page this server renders then replaces the policy with
@@ -182,14 +225,15 @@ function pageSecurity(res, { scripts = null, styles = [], connect = false, form 
 // rather than run on a page that shows a token-gated file.
 const HLJS_SCRIPT = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js';
 const HLJS_SCRIPT_SRI = 'sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp';
+const HLJS_STYLE_LIGHT = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css';
+const HLJS_STYLE_LIGHT_SRI = 'sha384-eFTL69TLRZTkNfYZOLM+G04821K1qZao/4QLJbet1pP4tcF+fdXq/9CdqAbWRl/L';
 const HLJS_STYLE = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css';
 const HLJS_STYLE_SRI = 'sha384-wH75j6z1lH97ZOpMOInqhgKzFkAInZPPSPlZpYKYTOqsaizPvhQZmAtLcPKXpLyH';
 
-// A plain message page (errors on the secret form), styled under the page's
-// own nonce: an inline style attribute would need 'unsafe-inline'.
+// A plain message page (refused links, errors on the secret form) in the
+// shared page look, its inline style under this response's nonce.
 function renderMessagePage(res, title, message) {
-  const nonce = pageSecurity(res);
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style nonce="${nonce}">body{background:#0d1117;color:#e6edf3;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;}</style></head><body><div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p></div></body></html>`;
+  return renderSharedMessagePage(title, message, pageSecurity(res));
 }
 
 // Syntax highlighting via highlight.js CDN
@@ -208,13 +252,14 @@ function renderHtml(filename, content, nonce) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${safeFilename}</title>
-  <link rel="stylesheet" href="${HLJS_STYLE}" integrity="${HLJS_STYLE_SRI}" crossorigin="anonymous">
-  <style nonce="${nonce}">
-    body { margin: 0; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
-    .header { padding: 12px 20px; background: #161b22; border-bottom: 1px solid #30363d; font-size: 14px; }
+  <link rel="stylesheet" href="${HLJS_STYLE_LIGHT}" integrity="${HLJS_STYLE_LIGHT_SRI}" crossorigin="anonymous" media="(prefers-color-scheme: light)">
+  <link rel="stylesheet" href="${HLJS_STYLE}" integrity="${HLJS_STYLE_SRI}" crossorigin="anonymous" media="(prefers-color-scheme: dark)">
+  <style nonce="${nonce}">${PAGE_CSS}
+    .header { padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--line); font-size: 14px; }
     .filename { font-weight: 600; }
     pre { margin: 0; padding: 16px 20px; overflow-x: auto; }
-    code { font-family: 'SF Mono', 'Fira Code', monospace; font-size: 13px; line-height: 1.5; }
+    code { font-family: var(--mono); font-size: 13px; line-height: 1.5; }
+    pre code.hljs { background: transparent; color: var(--text); }
   </style>
 </head>
 <body>
@@ -250,24 +295,22 @@ function renderSecretForm(nonce, label, token, multiline = false, context = '', 
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Enter Secret</title>
-  <style nonce="${nonce}">
-    body { margin: 0; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
-    .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 32px; max-width: 544px; width: 100%; box-sizing: border-box; margin: 16px; }
+  <style nonce="${nonce}">${PAGE_CSS}
+    body { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+    .card { padding: 28px; max-width: 544px; width: 100%; box-sizing: border-box; margin: 16px; }
     .card.wide { max-width: 760px; }
     h2 { margin: 0 0 8px; font-size: 18px; }
-    .label { color: #8b949e; margin-bottom: 20px; font-size: 14px; }
+    .label { color: var(--text-2); margin-bottom: 20px; font-size: 14px; }
     .origin { margin-bottom: 20px; font-size: 14px; line-height: 1.5; }
-    .origin a { color: #58a6ff; }
     .origin .note { margin-top: 4px; }
-    .context { margin-bottom: 20px; padding: 12px; border: 1px solid #30363d; border-radius: 6px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+    .context { margin-bottom: 20px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
     .context-heading { font-weight: 600; }
     .context-text { margin-top: 8px; white-space: pre-wrap; }
-    input[type="password"], textarea { width: 100%; padding: 10px 12px; background: #0d1117; border: 1px solid #30363d; border-radius: 6px; color: #e6edf3; font-family: 'SF Mono', 'Fira Code', monospace; font-size: 14px; box-sizing: border-box; }
-    input[type="password"]:focus, textarea:focus { outline: none; border-color: #58a6ff; }
+    input[type="password"], textarea { width: 100%; padding: 10px 12px; background: var(--page); border: 1px solid var(--line); border-radius: 11px; color: var(--text); font-family: var(--mono); font-size: 14px; box-sizing: border-box; }
+    input[type="password"]:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); }
     textarea { resize: vertical; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
-    button { margin-top: 16px; padding: 10px 24px; background: #238636; border: none; border-radius: 6px; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; width: 100%; }
-    button:hover { background: #2ea043; }
-    .note { margin-top: 12px; font-size: 12px; color: #8b949e; }
+    button { margin-top: 16px; padding: 10px 24px; width: 100%; }
+    .note { margin-top: 12px; font-size: 12px; color: var(--text-2); }
   </style>
 </head>
 <body>
@@ -296,10 +339,11 @@ function renderSecretSuccess(nonce) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Secret Submitted</title>
-  <style nonce="${nonce}">
-    body { margin: 0; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
-    .card { text-align: center; padding: 40px; }
-    h2 { color: #3fb950; }
+  <style nonce="${nonce}">${PAGE_CSS}
+    body { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+    .card { text-align: center; padding: 40px; margin: 16px; }
+    h2 { margin-top: 0; color: var(--ok); }
+    p { margin-bottom: 0; color: var(--text-2); }
   </style>
 </head>
 <body>
@@ -356,31 +400,29 @@ function renderSensitiveShell(nonce, label, token, mode, oneTime = true) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${labelEscaped}</title>
-  <style nonce="${nonce}">
-    body { margin: 0; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 20px; }
-    .header { padding: 20px; background: #161b22; border: 1px solid #30363d; border-radius: 8px; margin-bottom: 20px; }
+  <style nonce="${nonce}">${PAGE_CSS}
+    body { padding: 20px; }
+    .header { padding: 20px; margin-bottom: 20px; }
     .label { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
-    .warning { color: #f85149; font-size: 13px; display: flex; align-items: center; gap: 8px; }
-    .note { color: #8b949e; font-size: 13px; margin-top: 8px; }
-    .content { padding: 20px; background: #161b22; border: 1px solid #30363d; border-radius: 8px; position: relative; }
-    .content pre { margin: 0; font-family: 'SF Mono', 'Fira Code', monospace; font-size: 14px; line-height: 1.6; white-space: pre-wrap; word-wrap: break-word; }
+    .warning { color: var(--danger); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+    .note { color: var(--text-2); font-size: 13px; margin-top: 8px; }
+    .content { padding: 20px; position: relative; }
+    .content pre { margin: 0; font-family: var(--mono); font-size: 14px; line-height: 1.6; white-space: pre-wrap; word-wrap: break-word; }
     .btns { position: absolute; top: 12px; right: 12px; display: flex; gap: 8px; }
-    button { padding: 10px 24px; background: #238636; border: none; border-radius: 6px; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
-    button:hover { background: #2ea043; }
-    .btns button { padding: 6px 12px; font-size: 12px; font-weight: 400; }
-    .btns button.copied { background: #1f6feb; }
-    .dl-btn { background: #1f6feb !important; }
-    .dl-btn:hover { background: #388bfd !important; }
-    .error { color: #f85149; }
+    button { padding: 10px 24px; }
+    .btns button { padding: 6px 12px; font-size: 12px; font-weight: 500; }
+    .btns button.copied { background: var(--ok); color: var(--page); }
+    .dl-btn { background: var(--sunken) !important; color: var(--text) !important; box-shadow: inset 0 0 0 1px var(--line); }
+    .error { color: var(--danger); }
   </style>
 </head>
 <body>
-  <div class="header">
+  <div class="header card">
     <div class="label">🔐 ${labelEscaped}</div>
     <div class="warning">${warning}</div>
     <div class="note">Nothing has been revealed yet — the data is fetched only when you press the button below.</div>
   </div>
-  <div class="content" id="box">
+  <div class="content card" id="box">
     <button id="go"></button>
   </div>
   <script nonce="${nonce}">
@@ -464,11 +506,11 @@ const viewReadLimiter = fileReadLimiter(viewToken);
 
 app.get('/view', viewLimiter, viewReadLimiter, async (req, res) => {
   const { token } = req.query;
-  if (!token) return res.status(400).send('Missing token');
+  if (!token) return refuse(res, 400, 'Missing token');
 
   const data = verifyToken(token);
   // Page and download tokens are minted for their own routes only.
-  if (!data || data.dl === true || data.page === true) return res.status(403).send('Invalid or expired token');
+  if (!data || data.dl === true || data.page === true) return refuse(res, 403, 'Invalid or expired token');
 
   try {
     // Serve-time boundary (lib/file-link-guard.js): fd-pinned symlink,
@@ -477,11 +519,11 @@ app.get('/view', viewLimiter, viewReadLimiter, async (req, res) => {
     // rejection — denied, missing, oversize — is a uniform 404 so the
     // response leaks nothing about why.
     const { content, realPath } = await validateAndOpen(data.path, scopeFromToken(data));
-    const nonce = pageSecurity(res, { scripts: [HLJS_SCRIPT], styles: [HLJS_STYLE] });
+    const nonce = pageSecurity(res, { scripts: [HLJS_SCRIPT], styles: [HLJS_STYLE_LIGHT, HLJS_STYLE] });
     res.type('html').send(renderHtml(path.basename(realPath), content.toString('utf-8'), nonce));
   } catch (err) {
     if (!(err instanceof FileLinkDenied)) console.error('Error reading file:', err);
-    res.status(404).send('File not found');
+    refuse(res, 404, 'File not found');
   }
 });
 
@@ -493,12 +535,12 @@ const downloadReadLimiter = fileReadLimiter(downloadToken);
 
 app.get('/download', downloadLimiter, downloadReadLimiter, async (req, res) => {
   const { token } = req.query;
-  if (!token) return res.status(400).send('Missing token');
+  if (!token) return refuse(res, 400, 'Missing token');
 
   const data = verifyToken(token);
   // dl is the route discriminator — a /view token must not turn into a raw
   // download with the larger size budget just by switching the path.
-  if (!data || data.dl !== true) return res.status(403).send('Invalid or expired token');
+  if (!data || data.dl !== true) return refuse(res, 403, 'Invalid or expired token');
 
   try {
     const { content, realPath } = await validateAndOpen(data.path, {
@@ -513,7 +555,7 @@ app.get('/download', downloadLimiter, downloadReadLimiter, async (req, res) => {
     res.send(content);
   } catch (err) {
     if (!(err instanceof FileLinkDenied)) console.error('Error reading file:', err);
-    res.status(404).send('File not found');
+    refuse(res, 404, 'File not found');
   }
 });
 
@@ -532,11 +574,11 @@ const pageReadLimiter = fileReadLimiter(signedPageToken);
 // file and never anything outside the workdir or sensitive-named.
 app.get('/page', pageLimiter, pageReadLimiter, async (req, res) => {
   const { token } = req.query;
-  if (!token) return res.status(400).send('Missing token');
+  if (!token) return refuse(res, 400, 'Missing token');
 
   // The path and workdir are sealed inside the token (lib/viewer-tokens.js).
   const data = readPageToken(token);
-  if (!data) return res.status(403).send('Invalid or expired token');
+  if (!data) return refuse(res, 403, 'Invalid or expired token');
 
   try {
     if (!isPageFile(data.path)) throw new FileLinkDenied('not-html');
@@ -548,7 +590,7 @@ app.get('/page', pageLimiter, pageReadLimiter, async (req, res) => {
     res.send(content);
   } catch (err) {
     if (!(err instanceof FileLinkDenied)) console.error('Error reading page:', err);
-    res.status(404).send('File not found');
+    refuse(res, 404, 'File not found');
   }
 });
 
@@ -596,11 +638,11 @@ app.get('/secret', secretReadLimiter, async (req, res) => {
   const json = wantsJson(req);
   res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
   const { token } = req.query;
-  if (!token) return json ? secretJsonError(res, 400, 'missing_token', 'Missing token') : res.status(400).send('Missing token');
+  if (!token) return json ? secretJsonError(res, 400, 'missing_token', 'Missing token') : refuse(res, 400, 'Missing token');
 
   const data = verifyToken(token);
-  if (!data) return json ? secretJsonError(res, 403, 'expired', 'This link has expired or is not valid') : res.status(403).send('Invalid or expired token');
-  if (!data.secretId || !data.label) return json ? secretJsonError(res, 400, 'invalid_token', 'Invalid secret token') : res.status(400).send('Invalid secret token');
+  if (!data) return json ? secretJsonError(res, 403, 'expired', 'This link has expired or is not valid') : refuse(res, 403, 'Invalid or expired token');
+  if (!data.secretId || !data.label) return json ? secretJsonError(res, 400, 'invalid_token', 'Invalid secret token') : refuse(res, 400, 'Invalid secret token');
 
   if (json) {
     // Already answered (here, in a browser, or on another device): say so
@@ -650,12 +692,12 @@ app.post('/secret', secretFormParser, secretJsonParser, secretLimiter, async (re
   // spaces, a trailing newline, CRLF — is forwarded byte-for-byte, because a
   // credential is not text to be tidied up.
   if (!token || typeof value !== 'string' || value === '') {
-    return json ? secretJsonError(res, 400, 'missing_value', 'Missing token or value') : res.status(400).send('Missing token or value');
+    return json ? secretJsonError(res, 400, 'missing_value', 'Missing token or value') : refuse(res, 400, 'Missing token or value');
   }
 
   const data = verifyToken(token);
-  if (!data) return json ? secretJsonError(res, 403, 'expired', 'This link has expired or is not valid') : res.status(403).send('Invalid or expired token');
-  if (!data.secretId) return json ? secretJsonError(res, 400, 'invalid_token', 'Invalid secret token') : res.status(400).send('Invalid secret token');
+  if (!data) return json ? secretJsonError(res, 403, 'expired', 'This link has expired or is not valid') : refuse(res, 403, 'Invalid or expired token');
+  if (!data.secretId) return json ? secretJsonError(res, 400, 'invalid_token', 'Invalid secret token') : refuse(res, 400, 'Invalid secret token');
 
   try {
     const resp = await fetch(`http://127.0.0.1:${BRIDGE_API_PORT}/secret/${encodeURIComponent(String(data.secretId))}/submit`, {
@@ -679,10 +721,10 @@ app.post('/secret', secretFormParser, secretJsonParser, secretLimiter, async (re
     }
 
     res.type('html').send(renderSecretSuccess(pageSecurity(res)));
-  } catch (err) {
-    console.error('Secret submit proxy error:', err?.message ?? err);
+  } catch {
+    console.error('[viewer] secret submission failed: bridge API error');
     if (json) return secretJsonError(res, 502, 'unreachable', 'Failed to reach bridge API');
-    res.status(500).send('Failed to reach bridge API');
+    refuse(res, 500, 'Failed to reach bridge API');
   }
 });
 
@@ -704,7 +746,7 @@ app.use((err, req, res, next) => {
   if (err && (err.type === 'entity.parse.failed' || err.status === 400)) {
     console.warn('[viewer] secret submission rejected: unreadable body');
     if (wantsJson(req)) return secretJsonError(res, 400, 'bad_body', 'The submission could not be read');
-    return res.status(400).send('Missing token or value');
+    return refuse(res, 400, 'Missing token or value');
   }
   return next(err);
 });
@@ -723,12 +765,12 @@ const sensitiveShellLimiter = failedTokenLimiter(
 
 app.get('/sensitive', sensitiveShellLimiter, (req, res) => {
   const { token } = req.query;
-  if (!token) return res.status(400).send('Missing token');
+  if (!token) return refuse(res, 400, 'Missing token');
 
   const data = verifyToken(token);
   const json = wantsJson(req);
-  if (!data) return json ? secretJsonError(res, 403, 'expired', 'This link has expired or is not valid') : res.status(403).send('Invalid or expired token');
-  if (!data.sensitiveId || !data.label) return json ? secretJsonError(res, 400, 'invalid_token', 'Invalid sensitive data token') : res.status(400).send('Invalid sensitive data token');
+  if (!data) return json ? secretJsonError(res, 403, 'expired', 'This link has expired or is not valid') : refuse(res, 403, 'Invalid or expired token');
+  if (!data.sensitiveId || !data.label) return json ? secretJsonError(res, 400, 'invalid_token', 'Invalid sensitive data token') : refuse(res, 400, 'Invalid sensitive data token');
 
   // The Matron apps read a Face ID share's details as JSON, then post a
   // signed View tap to /sensitive/reveal. Nothing secret is in this answer:
@@ -778,11 +820,11 @@ function renderAppOnlyPage(nonce, label) {
 // distinct in chat even though both now land on a click-through page.
 app.get('/sensitive-download', sensitiveShellLimiter, (req, res) => {
   const { token } = req.query;
-  if (!token) return res.status(400).send('Missing token');
+  if (!token) return refuse(res, 400, 'Missing token');
 
   const data = verifyToken(token);
   if (!data || data.dl !== true || !data.sensitiveId || !data.label) {
-    return res.status(403).send('Invalid or expired token');
+    return refuse(res, 403, 'Invalid or expired token');
   }
 
   if (data.ap === true) return res.type('html').send(renderAppOnlyPage(pageSecurity(res), data.label));
@@ -867,7 +909,7 @@ app.get('/l/:code', shortLinkLimiter, (req, res, next) => {
   if (!entry) {
     // The apps ask for JSON, and the long link answers them in JSON.
     if (wantsJson(req)) return secretJsonError(res, 403, 'expired', 'This link has expired or is not valid');
-    return res.status(403).send('Invalid or expired token');
+    return refuse(res, 403, 'Invalid or expired token');
   }
   req.url = `/${entry.route}?token=${encodeURIComponent(entry.token)}`;
   return app.router.handle(req, res, next);
@@ -882,7 +924,7 @@ app.post('/l/:code', shortLinkLimiter, (req, res, next) => {
   const entry = shortLinks.resolve(req.params.code);
   if (!entry || entry.route !== 'secret') {
     if (wantsJson(req)) return secretJsonError(res, 403, 'expired', 'This link has expired or is not valid');
-    return res.status(403).send('Invalid or expired token');
+    return refuse(res, 403, 'Invalid or expired token');
   }
   req.url = '/secret';
   return app.router.handle(req, res, next);
