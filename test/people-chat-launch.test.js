@@ -23,6 +23,7 @@ const tools = ['ToolSearch', 'TodoWrite', 'agent_chat_send', 'agent_chat_read', 
   .map(name => toolNames.includes(name) ? 'mcp__ask-user__' + name : name);
 const week = 7 * 24 * 60 * 60 * 1000;
 const oauth = 'sk-ant-oat01-test-subscription-token';
+const cliVersion = '2.1.355';
 const builtins = ['agents-md', 'telemetry', 'privacy', 'plugin-authoring', 'flag-gate', 'flag', 'verbs'];
 const plugin = source => ({ path: 'builtin', source });
 
@@ -46,16 +47,22 @@ describe.skipIf(process.platform !== 'linux')('people chat launch', () => {
     return {
       type: 'system', subtype: 'init', session_id: record.sessionId, tools,
       mcp_servers: [{ name: 'ask-user', status: 'connected' }],
-      plugins: [], slash_commands: [], skills: [], agents: [], permissionMode: 'default', ...overrides,
+      plugins: [], slash_commands: [], skills: [], agents: [], permissionMode: 'default', claude_code_version: cliVersion,
+      ...overrides,
     };
   }
 
-  function fakeCli(report, { proof = true, exitAfter = 1, crash = false } = {}) {
+  function fakeCli(report, { proof = true, exitAfter = 1, crash = false, version = cliVersion } = {}) {
     const cli = path.join(base, 'fake-claude');
     fs.writeFileSync(cli, `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  if (process.env.CLAUDE_CODE_OAUTH_TOKEN) process.exit(1);
+  console.log(${JSON.stringify(version + ' (Claude Code)')});
+  process.exit(0);
+}
 const arg = name => args[args.indexOf(name) + 1];
 const observed = [];
 const emit = value => process.stdout.write(JSON.stringify(value) + '\\n');
@@ -173,6 +180,42 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(checkPeopleChatInit(init({ tools: tools.filter(name => name !== 'TodoWrite') }), record.sessionId)).toBeNull();
   });
 
+  it('accepts dontAsk permission mode', () => {
+    expect(checkPeopleChatInit(init({ permissionMode: 'dontAsk' }), record.sessionId)).toBeNull();
+  });
+
+  it('gives a different CLI version one new inventory check', async () => {
+    const old = fakeCli(init({ tools: [...tools, 'Bash'] }));
+    const rejected = launchPeopleChat(record, { ...options, cli: old });
+    expect(await rejected.ready).toBe(false);
+    await rejected.closed;
+    expect(fs.readFileSync(path.join(record.folder, 'inventory-rejected'), 'utf8')).toContain(cliVersion);
+    expect(() => preparePeopleChatLaunch(record, { ...options, cli: old })).toThrow('previous startup check');
+    const version = '2.1.356';
+    const next = fakeCli(init({ claude_code_version: version, tools: [...tools, 'Bash'] }), { version });
+    const anotherRejection = launchPeopleChat(record, { ...options, cli: next });
+    expect(await anotherRejection.ready).toBe(false);
+    await anotherRejection.closed;
+    expect(() => preparePeopleChatLaunch(record, { ...options, cli: next })).toThrow('previous startup check');
+
+    const fixed = '2.1.357';
+    const cli = fakeCli(init({ claude_code_version: fixed }), { version: fixed });
+    const recovered = launchPeopleChat(record, { ...options, cli });
+    expect(await recovered.ready).toBe(true);
+    await recovered.closed;
+    expect(() => preparePeopleChatLaunch(record, { ...options, cli })).not.toThrow();
+  });
+
+  it('uses a sixty-second startup deadline', async () => {
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const session = launchPeopleChat(record, { ...options, cli: fakeCli(init()) });
+      expect(timers.mock.calls.some(([, delay]) => delay >= 59_900 && delay <= 60_000)).toBe(true);
+      expect(await session.ready).toBe(true);
+      await session.closed;
+    } finally { timers.mockRestore(); }
+  });
+
   const attempts = base => fs.readFileSync(path.join(base, 'attempts'), 'utf8').trim().split('\n').map(JSON.parse);
 
   it('retries once for a built-in-only mismatch and persists the exclusion without resuming the refused transcript', async () => {
@@ -241,6 +284,51 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(attempts(base).at(-1)).toMatchObject({ resumed: true, oldTranscript: true, emptyWork: true, emptyHome: true });
   });
 
+  it('retries an interrupted resume once with the old transcript before signaling a fresh start', async () => {
+    fs.writeFileSync(path.join(record.folder, 'config', 'bootstrap.jsonl'), 'previous transcript');
+    const onReady = vi.fn();
+    const broken = fakeCli(init(), { crash: true });
+    for (let i = 0; i < 2; i++) {
+      const session = launchPeopleChat(record, { ...options, resume: true, cli: broken, onReady });
+      expect(await session.ready).toBe(false);
+      await session.closed;
+    }
+    expect(onReady).not.toHaveBeenCalled();
+    const session = launchPeopleChat(record, { ...options, resume: true, cli: fakeCli(init()), onReady });
+    expect(await session.ready).toBe(true);
+    await session.closed;
+    expect(attempts(base)).toMatchObject([
+      { resumed: true, oldTranscript: true }, { resumed: true, oldTranscript: true },
+      { resumed: false, oldTranscript: false },
+    ]);
+    expect(onReady).toHaveBeenCalledExactlyOnceWith({ fresh: true });
+  });
+
+  it('signals a resumed context when the retry succeeds', async () => {
+    const broken = launchPeopleChat(record, { ...options, resume: true, cli: fakeCli(init(), { crash: true }) });
+    expect(await broken.ready).toBe(false);
+    await broken.closed;
+    const onReady = vi.fn();
+    const resumed = launchPeopleChat(record, { ...options, resume: true, cli: fakeCli(init()), onReady });
+    expect(await resumed.ready).toBe(true);
+    await resumed.closed;
+    expect(attempts(base).at(-1)).toMatchObject({ resumed: true, oldTranscript: true });
+    expect(onReady).toHaveBeenCalledExactlyOnceWith({ fresh: false });
+  });
+
+  it('recreates missing runtime directories privately and starts fresh if config was lost', async () => {
+    for (const name of ['work', 'home', 'config']) fs.rmdirSync(path.join(record.folder, name));
+    const onReady = vi.fn();
+    const session = launchPeopleChat(record, { ...options, resume: true, cli: fakeCli(init()), onReady });
+    expect(await session.ready).toBe(true);
+    await session.closed;
+    for (const name of ['work', 'home', 'config']) {
+      expect(fs.statSync(path.join(record.folder, name)).mode & 0o777).toBe(0o700);
+    }
+    expect(attempts(base).at(-1)).toMatchObject({ resumed: false, oldTranscript: false });
+    expect(onReady).toHaveBeenCalledExactlyOnceWith({ fresh: true });
+  });
+
   it('unlinks runtime symlinks without touching their targets and discards cached account metadata', () => {
     const outside = path.join(base, 'outside');
     fs.writeFileSync(outside, 'keep');
@@ -273,27 +361,25 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     [[plugin('one@builtin')], { agents: ['Plan'] }, 1],
   ])('refuses plugins outside the single built-in retry policy (%j, %j)', async (plugins, extra, count) => {
     const onEvent = vi.fn();
-    const session = launchPeopleChat(record, {
-      ...options, cli: fakeCli([init({ plugins, ...extra }), init({ plugins: [plugin('two@builtin')] })]), onEvent,
-    });
+    const cli = fakeCli([init({ plugins, ...extra }), init({ plugins: [plugin('two@builtin')] })]);
+    const session = launchPeopleChat(record, { ...options, cli, onEvent });
     expect(await session.ready).toBe(false);
     await session.closed;
     expect(attempts(base)).toHaveLength(count);
     expect(onEvent).not.toHaveBeenCalled();
-    expect(() => preparePeopleChatLaunch(record, { ...options, resume: true })).toThrow('previous startup check');
+    expect(() => preparePeopleChatLaunch(record, { ...options, resume: true, cli })).toThrow('previous startup check');
   });
 
   it('stops before delivering events and logs only the mismatch category', async () => {
     const onEvent = vi.fn();
-    const session = launchPeopleChat(record, {
-      ...options, cli: fakeCli(init({ tools: [fixture.values.user] })), onEvent,
-    });
+    const cli = fakeCli(init({ tools: [fixture.values.user] }));
+    const session = launchPeopleChat(record, { ...options, cli, onEvent });
     expect(await session.ready).toBe(false);
     expect(session.send('chat input')).toBe(false);
     await session.closed;
     expect(onEvent).not.toHaveBeenCalled();
     expect(options.log.warn).toHaveBeenCalledWith('People chat Claude start blocked: tool inventory mismatch.');
-    expect(() => preparePeopleChatLaunch(record, { ...options, resume: true })).toThrow('previous startup check');
+    expect(() => preparePeopleChatLaunch(record, { ...options, resume: true, cli })).toThrow('previous startup check');
     assertNoSentinels(fixture.values, options.log.warn.mock.calls);
   });
 
