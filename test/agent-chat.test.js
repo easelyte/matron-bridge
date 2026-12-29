@@ -91,6 +91,19 @@ function makeFixture(overrides = {}) {
   return { handlers, calls, publisher, rooms, invites, sessions, pendingJoin, log, deliverLocalInvite, localAnswer, routeLocalRoomMessage, publishSessionNotice, publishMuteCard, retireMuteCard, dropPendingRoomMessages, notifyMessageRefusal };
 }
 
+it('keeps people chat histories and workspaces out of the ordinary agent roster', async () => {
+  const { handlers } = makeFixture({ publisher: { fetchRoster: async () => ({
+    ...ROSTER,
+    conversations: [...ROSTER.conversations, { id: 'pchat_sample', title: 'Chat' }, { id: 'pca_sample', title: 'Workspace' }],
+    people: [{ person: 'priya', sessions: [{ convo_id: 'pca_remote', title: 'Workspace' }, { convo_id: 'convo-shared', title: 'Shared work' }] }],
+  }) } });
+  const result = await handlers.roster({ roomId: '!sess' });
+  expect(result.body.conversations.map(c => c.id)).toEqual(ROSTER.conversations.map(c => c.id));
+  expect(result.body.people[0].sessions.map(c => c.id)).toEqual(['convo-shared']);
+  const sessions = await handlers.agentSessions({ roomId: '!sess' });
+  expect(JSON.stringify(sessions.body)).not.toMatch(/pchat_sample|pca_sample/);
+});
+
 describe('federated room message limits', () => {
   const convoId = 'room-test';
   const person = 'priya@peer.test';

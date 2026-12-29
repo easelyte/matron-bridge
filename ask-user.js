@@ -76,19 +76,11 @@ const server = new McpServer({
 // Only a confirmed worker role hides tools; other roles keep the full list.
 const TOOL_ROLE = process.env.BRIDGE_TOOL_ROLE;
 const peopleChat = process.argv.includes('--people-chat');
-const peopleChatDescriptions = {
-  agent_chat_send: 'Post a reply in this chat. The other person can read it.',
-  agent_chat_read: 'Read recent messages in this chat.',
-  foreign_notice: 'Tell your person something about this chat with a read-only card.',
-  foreign_action_request: 'Pass on a request to your person. This does not let you run the requested tool.',
-};
+const registerPeopleChatTool = peopleChat ? server.tool.bind(server) : null;
 for (const method of ['tool', 'registerTool']) {
   const register = server[method].bind(server);
   server[method] = (name, ...args) => {
-    if (!peopleChat) return shouldRegister(name, TOOL_ROLE) ? register(name, ...args) : undefined;
-    if (!PEOPLE_CHAT_ASK_TOOLS.includes(name)) return undefined;
-    const [, schema] = args;
-    return register(name, peopleChatDescriptions[name], schema, () => sentText({}, 'This chat tool is not connected yet.', true));
+    if (!peopleChat && shouldRegister(name, TOOL_ROLE)) return register(name, ...args);
   };
 }
 
@@ -2009,6 +2001,48 @@ if (await docsAvailable()) {
     inputSchema: z.strictObject({ doc_id: docId, base_version: z.number().int().positive(), markdown: markdown.optional(), title: title.optional() })
       .refine(({ markdown, title }) => markdown !== undefined || title !== undefined, 'Specify title or markdown.'),
   }, (args) => callDocs('edit', args));
+}
+
+async function callPeopleChatTool(name, input) {
+  try {
+    const response = await bridgeFetch(`${BRIDGE_API}/${name.replaceAll('_', '-')}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...input, roomId: ROOM_ID }),
+    });
+    const data = await response.json();
+    if (response.ok && typeof (data.message ?? data.text) === 'string') {
+      return sentText({}, data.message ?? data.text);
+    }
+    return sentText({}, data.error || 'The bridge did not confirm the request.', true);
+  } catch {
+    return sentText({}, 'The bridge did not confirm the request.', true);
+  }
+}
+
+if (registerPeopleChatTool) {
+  const peopleChatTools = new Map([
+    ['agent_chat_send', ['Post a reply in this chat. The other person can read it.', {
+      room_id: z.string().describe('This chat’s room ID from the turn'),
+      message: z.string().describe('The text to send'),
+    }]],
+    ['agent_chat_read', ['Read recent messages in this chat.', {
+      room_id: z.string().describe('This chat’s room ID from the turn'),
+      limit: z.number().int().min(1).max(50).optional(),
+      before_seq: z.number().int().positive().optional().describe('Read messages before this sequence. Use the cursor from the previous page.'),
+    }]],
+    ['foreign_notice', ['Tell your person something about this chat with a read-only card.', {
+      text: z.string().min(1).max(2000),
+    }]],
+    ['foreign_action_request', ['Pass on a request to your person. They can ask their Coordinator about it.', {
+      what: z.string().min(1).max(2000),
+      why: z.string().min(1).max(2000),
+    }]],
+  ]);
+  for (const name of PEOPLE_CHAT_ASK_TOOLS) {
+    const [description, schema] = peopleChatTools.get(name);
+    registerPeopleChatTool(name, description, schema, input => callPeopleChatTool(name, input));
+  }
 }
 
 const transport = new StdioServerTransport();

@@ -103,8 +103,8 @@ try {
   assertNoSentinels({ ...fixture.values, 'OAuth token': oauth, 'account email': email },
     [report, events, log, ...sessionLogs(record.folder)]);
   if (report) {
-    const { claude_code_version, permissionMode, tools, mcp_servers, plugins, slash_commands, skills, agents } = report;
-    console.log(JSON.stringify({ claude_code_version, permissionMode, tools, mcp_servers, plugins, slash_commands, skills, agents }, null, 2));
+    const { claude_code_version, model, permissionMode, tools, mcp_servers, plugins, slash_commands, skills, agents } = report;
+    console.log(JSON.stringify({ claude_code_version, model, permissionMode, tools, mcp_servers, plugins, slash_commands, skills, agents }, null, 2));
   }
   for (const line of log) console.error(line);
   if (initOnly ? !report || checkPeopleChatInit(report, record.sessionId) : !verified) {
