@@ -146,9 +146,9 @@ describe('Allow once', () => {
     const s = session();
     r.fs.begin(s, { roomId: 'room-1', person: 'sam', role: 'owner', mission: null });
     const res = await r.fs.requestAction(s, { tool_name: 'mcp__ask-user__agent_chat_send', tool_input: { room_id: 'room-2', message: 'hi' }, why: 'review' });
-    expect(res.body.masked).toMatch(/secret.*masked/);
+    expect(res.body.redacted).toBe(true);
     expect(JSON.stringify(r.created)).not.toContain(value);
-    expect(r.created[0].title).toContain('[masked]');
+    expect(r.created[0].title).toContain('[REDACTED');
   });
 
   it('names the room by its title, and a lookup that throws falls back to the id', async () => {

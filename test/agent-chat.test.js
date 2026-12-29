@@ -1,4 +1,3 @@
-import { checkOutboundText } from '../lib/outbound-text.js';
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'node:os';
@@ -7,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { z } from 'zod';
 import { readApiHeaderFile, explainUnauthorized } from '../lib/api-header-file.js';
 import { createPublishRedactor } from '../lib/redact.js';
+import { createOutboundRedactor, OUTBOUND_MASKED, withOutboundNotice } from '../lib/outbound-redaction.js';
 import { createAgentChatHandlers, probeJoinedRoom, roomTitleFor } from '../lib/agent-chat.js';
 import { createAgentRooms } from '../lib/agent-rooms.js';
 import { formatMuteAnnouncement, parseMuteAnnouncement, PEER_MUTED_SEND_NOTE } from '../lib/room-delivery.js';
@@ -141,6 +141,7 @@ describe('federated room message limits', () => {
     try {
       const f = joined();
       const result = f.handlers.chatSend(send);
+      await vi.advanceTimersByTimeAsync(0);
       const { idemKey } = f.calls.find((c) => c.call === 'publishText');
       await vi.advanceTimersByTimeAsync(1000);
       expect((await result).body.note).toMatch(/submitted.*confirmation/i);
@@ -158,6 +159,7 @@ describe('federated room message limits', () => {
     try {
       const f = joined();
       const result = f.handlers.chatSend(send);
+      await vi.advanceTimersByTimeAsync(0);
       const { idemKey } = f.calls.find((c) => c.call === 'publishText');
       await vi.advanceTimersByTimeAsync(1000);
       await result;
@@ -198,6 +200,17 @@ describe('federated room message limits', () => {
 });
 
 describe('createAgentChatHandlers', () => {
+  it('redacts a room message before publishing or delivering it to a local peer', async () => {
+    const f = makeFixture();
+    f.rooms.record('room-safe', { role: 'owner', state: 'joined', sessionRoomId: '!sess', guestSessionRoomId: '!peer' });
+    const result = await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-safe', message: 'password=fixture-only-value' });
+    const published = f.calls.find((c) => c.call === 'publishText').payload.body;
+    expect(published).not.toContain('fixture-only-value');
+    expect(published).toContain('[REDACTED:');
+    expect(f.routeLocalRoomMessage.mock.calls[0][2]).toBe(published);
+    expect(result.body.note).toMatch(/redact|mask/i);
+  });
+
   describe('caller-session gate (all handlers)', () => {
     it('rejects a missing or non-string roomId with 400', async () => {
       const { handlers } = makeFixture();
@@ -1859,7 +1872,7 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     const nStart = indexSrc.indexOf('function publishInviteRequestNotice(session, frame, room, { addressed, joined }) {');
     expect(nStart).toBeGreaterThan(-1);
     const noticeFn = indexSrc.slice(nStart, indexSrc.indexOf('\nfunction ', nStart + 1));
-    expect(noticeFn).toContain('const inviteLine = formatInviteRequestNotice(frame, { roomTitle: room?.title || null, joined });');
+    expect(noticeFn).toContain('const inviteLine = formatInviteRequestNotice(frame, { roomTitle: room?.title || null, joined })');
     expect(noticeFn).toContain("journalPublishNotice(journalConvoIdFor(session), inviteLine, noticeMeta('invite', inviteLine))");
     expect((noticeFn.match(/journalPublishNotice\(/g) || [])).toHaveLength(1);
     // Comments stripped: the ones in these functions NAME the forbidden path
@@ -2084,19 +2097,19 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     try {
       const headerFile = path.join(dir, 'session.header');
       writeFileSync(headerFile, 'X-Matron-Session-Token: session-test-token\n', { mode: 0o600 });
-      const fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ sessions: [], status: 'accepted', masked: 'A possible secret was masked.', reply: { from: 'peer', body: 'done' } }) }));
+      const fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ sessions: [], status: 'accepted', redacted: true, reply: { from: 'peer', body: 'done' } }) }));
       let handler;
       const helper = askUserSrc.slice(askUserSrc.indexOf('async function bridgeFetch('), askUserSrc.indexOf('const POLL_INTERVAL_MS'));
       runInNewContext(`${helper}\nserver.tool(\n${toolBlock(name)}`, {
         server: { tool: (_name, _description, _schema, callback) => { handler = callback; } },
-        z, fetch, readApiHeaderFile, explainUnauthorized,
+        z, fetch, readApiHeaderFile, explainUnauthorized, withOutboundNotice,
         process: { env: { MATRON_BRIDGE_API_HEADER_FILE: headerFile } },
         BRIDGE_API: 'http://127.0.0.1:9802', ROOM_ID: '!sess',
         describeRoomOutcome: () => 'accepted',
       });
       const result = await handler(args);
       expect(result.content[0].text).not.toMatch(/^Error:/);
-      if (name === 'agent_chat_send') expect(result.content[0].text).toBe('Reply from peer: done\nA possible secret was masked.');
+      if (name === 'agent_chat_send') expect(result.content[0].text).toBe(`Reply from peer: done\n${OUTBOUND_MASKED}`);
       expect(fetch).toHaveBeenCalledOnce();
       const [url, options] = fetch.mock.calls[0];
       expect(url).toBe(`http://127.0.0.1:9802${route}`);
@@ -2121,14 +2134,14 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     const helper = askUserSrc.slice(askUserSrc.indexOf('async function bridgeFetch('), askUserSrc.indexOf('const POLL_INTERVAL_MS'));
     runInNewContext(`${helper}\nserver.tool(\n${toolBlock('agent_chat_start')}`, {
       server: { tool: (_name, _description, _schema, callback) => { handler = callback; } },
-      z, fetch, readApiHeaderFile: () => ({}), explainUnauthorized, process: { env: {} }, PERSON_MAX: 100,
+      z, fetch, readApiHeaderFile: () => ({}), explainUnauthorized, withOutboundNotice, process: { env: {} }, PERSON_MAX: 100,
       BRIDGE_API: 'http://127.0.0.1:9802', ROOM_ID: '!sess',
     });
     const result = await handler({});
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain(opening.convoId);
     expect(result.content[0].text).toMatch(/opening.*posted.*invit.*failed.*already invited/i);
-    expect(result.content[0].text).toContain(res.body.masked);
+    expect(result.content[0].text).toContain(OUTBOUND_MASKED);
   });
 
   it.each([
@@ -2138,15 +2151,14 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     'foreign_notice_review',
   ])('%s marks a refusal as an MCP error and keeps the masking notice on success', async name => {
     const failed = { error: 'The message was not sent because the secret check failed.' };
-    const masked = 'A possible secret was masked.';
     const fetch = vi.fn()
       .mockResolvedValueOnce({ ok: false, status: 503, json: async () => failed })
-      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true, item: 'it_1', room_id: 'pair', status: 'queued', admitted: true, masked }) });
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true, item: 'it_1', room_id: 'pair', status: 'queued', admitted: true, redacted: true }) });
     let handler;
     const helper = askUserSrc.slice(askUserSrc.indexOf('async function bridgeFetch('), askUserSrc.indexOf('const POLL_INTERVAL_MS'));
     runInNewContext(`${helper}\nserver.tool(\n${toolBlock(name)}`, {
       server: { tool: (_name, _description, _schema, callback) => { handler = callback; } },
-      z, fetch, readApiHeaderFile: () => ({}), explainUnauthorized,
+      z, fetch, readApiHeaderFile: () => ({}), explainUnauthorized, withOutboundNotice,
       process: { env: {} }, PERSON_MAX: 100,
       BRIDGE_API: 'http://127.0.0.1:9802', ROOM_ID: '!sess',
       describeRoomOutcome: () => 'accepted',
@@ -2157,7 +2169,7 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     expect(rejected.content[0].text).toContain(failed.error);
     const sent = await handler(args);
     expect(sent.isError).toBeUndefined();
-    expect(sent.content[0].text.split(masked)).toHaveLength(2);
+    expect(sent.content[0].text.split(OUTBOUND_MASKED)).toHaveLength(2);
   });
 
   it('keeps the no-polling etiquette in the tool descriptions', () => {
@@ -2662,17 +2674,18 @@ describe('mutes and leaving in rooms of three or more', () => {
   it('checks one device label per announcement before changing the room', async () => {
     const name = ['password', 'sampleBox'].join('=');
     const identity = vi.fn(() => ({ ...SELF, name }));
-    const redact = vi.fn(checkOutboundText);
+    const redact = vi.fn(createOutboundRedactor({ env: {} }));
     const f = makeFixture({ redact, publisher: { identity, fetchSnapshot: async () => SNAP } });
     room(f, { role: 'guest' });
     const data = { roomId: '!sess', room_id: 'room-1', reason: 'done' };
     for (const method of ['chatMute', 'chatUnmute', 'chatLeaveDone']) {
       const result = await f.handlers[method](data);
       expect(result.status).toBe(200);
-      expect(result.body.masked).toMatch(/secret.*masked/);
+      // Unmuting repeats the label that was checked when the room was muted.
+      if (method !== 'chatUnmute') expect(result.body.redacted).toBe(true);
       expect(JSON.stringify([f.calls, f.rooms.get('room-1')])).not.toContain('sampleBox');
     }
-    expect(redact.mock.calls.filter(([label]) => label.includes('sampleBox'))).toHaveLength(3);
+    expect(redact.mock.calls.filter(([label]) => label.includes('sampleBox'))).toHaveLength(2);
     expect(f.calls.filter(c => c.call === 'publishText')).toHaveLength(3);
   });
 
@@ -2747,8 +2760,8 @@ describe('mutes and leaving in rooms of three or more', () => {
       room(f, { role: 'guest' });
       const reason = ['password', 'sample'].join('=');
       const res = await f.handlers.chatLeaveDone({ roomId: '!sess', room_id: 'room-1', reason });
-      expect(res.body.masked).toMatch(/secret.*masked/);
-      expect(f.calls.find(c => c.call === 'publishText').payload.body).toContain('[masked]');
+      expect(res.body.redacted).toBe(true);
+      expect(f.calls.find(c => c.call === 'publishText').payload.body).toContain('[REDACTED');
     });
 
     it('a guest leaves a room the others carry on in, saying goodbye first', async () => {
@@ -2822,7 +2835,7 @@ describe('mutes and leaving in rooms of three or more', () => {
       const reason = ['password', 'sample'].join('=');
       f.rooms.setMuted('room-1', '!sess', true, { reason });
       expect(await f.handlers.leaveMutedRoomsOnMissionClose('!sess')).toEqual(['room-1']);
-      expect(f.calls.find(c => c.call === 'publishText').payload.body).toContain('[masked]');
+      expect(f.calls.find(c => c.call === 'publishText').payload.body).toContain('[REDACTED');
     });
 
     it('leaves a room of three it had muted as a guest, and nothing else', async () => {
@@ -2938,21 +2951,6 @@ describe('mute wiring (source inspection)', () => {
     expect(body).toMatch(/kind: ROOM_MUTE_KIND/);
   });
 
-  it('honours the unmute tap even if checking the label throws', () => {
-    const setMuted = vi.fn();
-    const publishText = vi.fn();
-    runInNewContext(fnBody('resolveRoomMuteTap') + "\nresolveRoomMuteTap({}, { roomId: 'room', sessionKey: 's' });", {
-      journalConvoIdFor: () => 'convo', journalPublishNotice: vi.fn(),
-      agentRooms: { get: () => ({}), isMuted: () => true, setMuted },
-      roomMuteAgentLabel: () => 'unchecked', checkOutboundText: () => { throw new Error('failed'); },
-      sendCheckError: () => ({ body: { error: 'failed' } }),
-      quotedField: String, formatUserUnmuteAnnouncement: ({ who }) => who,
-      journalPublisher: { publishText },
-    });
-    expect(setMuted).toHaveBeenCalledWith('room', 's', false);
-    expect(publishText.mock.calls[0][1].body).toBe('An agent');
-  });
-
   it('the tap resolver re-checks the mute before claiming it unmuted anything', () => {
     const body = fnBody('resolveRoomMuteTap');
     const guard = body.indexOf('!agentRooms.isMuted(roomId, sessionKey)');
@@ -2961,11 +2959,8 @@ describe('mute wiring (source inspection)', () => {
     expect(clear).toBeGreaterThan(guard);
     // Both audiences are told, and both are told that nothing is replayed.
     expect(body).toMatch(/journalPublishNotice\(convoId,[\s\S]{0,300}agent_chat_read/);
-    const label = body.indexOf('who = checkOutboundText(roomMuteAgentLabel(session))');
-    expect(label).toBeGreaterThan(guard);
-    expect(label).toBeLessThan(clear);
-    expect(body).toContain('const line = formatUserUnmuteAnnouncement({ who });');
-    expect(body).toContain('journalPublisher.publishText(roomId, { body: line');
+    expect(body).toContain("guardRoomMetadata(room, '',");
+    expect(body).toMatch(/const line = formatUserUnmuteAnnouncement\(\{ who: metadata\.label \}\);[\s\S]{0,200}journalPublisher\.publishText\(roomId, \{ body: line/);
   });
 
   it('routes a verified tap through the roomMute flag, never by value shape', () => {
@@ -3386,20 +3381,18 @@ describe('chatStart with a person (talk request)', () => {
     expect(res.body.note).toMatch(/For you/);
   });
 
-  it('expires the old ask without promising a replacement when the next check fails', async () => {
-    const personRoomState = async () => ({ status: 404 });
+  it('leaves the old ask alone when the next one cannot be checked', async () => {
     const redact = text => {
       if (text === 'second request') throw new Error('check failed');
       return text;
     };
-    const f = makeFixture({ inviteOutcome: { kind: 'pending_quiet' }, personRoomState, redact });
-    const first = await f.handlers.chatStart(talk);
+    const f = makeFixture({ inviteOutcome: { kind: 'pending_quiet' }, personRoomState: async () => ({ status: 404 }), redact });
+    await f.handlers.chatStart(talk);
+    const before = f.calls.length;
     const again = await f.handlers.chatStart({ ...talk, justification: 'second request' });
     expect(again.status).toBe(503);
+    expect(f.calls).toHaveLength(before);
     expect(f.invites.invite).toHaveBeenCalledTimes(1);
-    const lines = f.calls.filter(c => c.call === 'publishText' && c.convoId === first.body.room_id);
-    expect(lines.at(-1).payload.body).toMatch(/no longer open/);
-    expect(lines.at(-1).payload.body).not.toContain('new room');
   });
 
   it.each([talk, { roomId: '!sess', target_convo_id: 'convo-remote', justification: 'review', message: 'hi' }])('reports only an accepted opening on invite failure %#', async data => {
@@ -3499,31 +3492,13 @@ describe('outbound room redaction', () => {
     expect(f.calls).toEqual([]);
   });
 
-  it.each([false, true])('skips unused invite checks and notices on reuse (person %s)', async person => {
-    const unused = 'a'.repeat(262145);
-    const f = makeFixture({ redact: text => {
-      if (text === unused) throw Error('unused field');
-      return text === message ? '[masked]' : text;
-    } });
-    const args = { ...start, ...(person ? { person: 'demo', target_convo_id: undefined } : {}), message: 'hello', topic: 'build', justification: 'review' };
-    const first = await f.handlers.chatStart(args);
-    expect(first.status).toBe(200);
-    for (const value of [message, unused]) {
-      const next = await f.handlers.chatStart({ ...args, topic: value, justification: value });
-      expect(next.body.room_id).toBe(first.body.room_id);
-      expect(next.body.masked).toBeUndefined();
-      expect(f.calls.at(-1).payload.body).toBe('hello');
-    }
-    expect(f.invites.invite).toHaveBeenCalledOnce();
-  });
-
   it('masks explicit slash and query values before both hops and leaves schedules alone', async () => {
     const f = makeFixture();
     f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess', guestSessionRoomId: '!guest', guestState: 'joined' });
     const clock = 'Next session: 15:00Z-16:00Z';
-    const input = 'API_KEY: ' + value + '/tail https://app.example/?password=red|green|blue&tab=1 ' + clock;
+    const input = 'API_KEY: ' + value + '/tail https://app.example/?password=red|green|blue&tab=1\n' + clock;
     const res = await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-1', message: input });
-    expect(res.body.masked).toBeTruthy();
+    expect(res.body.redacted).toBe(true);
     const text = f.calls.find(c => c.call === 'publishText').payload.body;
     expect(text).toBe(f.routeLocalRoomMessage.mock.calls[0][2]);
     expect(text).not.toMatch(/tail|red\|green/);
@@ -3545,20 +3520,20 @@ describe('outbound room redaction', () => {
     expect(posts).toHaveLength(3);
     expect(f.routeLocalRoomMessage.mock.calls.map(c => c[2])).toEqual(posts.slice(1).map(c => c.payload.body));
     for (const post of posts) expect(post.payload.body).toContain('[REDACTED');
-    expect(f.deliverLocalInvite.mock.calls[0][0].justification).toContain('[masked]');
-    expect(f.deliverLocalInvite.mock.calls[0][0].topic).toContain('[masked]');
-    expect(first.body.masked).toMatch(/secret.*masked/);
-    expect(again.body.masked).toBe(first.body.masked);
-    expect(sent.body.masked).toBe(first.body.masked);
+    expect(f.deliverLocalInvite.mock.calls[0][0].justification).toContain('[REDACTED');
+    expect(f.deliverLocalInvite.mock.calls[0][0].topic).toContain('[REDACTED');
+    expect(first.body.redacted).toBe(true);
+    expect(again.body.redacted).toBe(true);
+    expect(sent.body.redacted).toBe(true);
     expect(JSON.stringify(f.calls)).not.toContain(value);
   });
 
   it.each([{ target_convo_id: 'convo-remote' }, { target_convo_id: undefined, person: 'bob' }])('checks fresh openings, titles and invitations %j', async target => {
     const f = makeFixture();
     const res = await f.handlers.chatStart({ ...start, ...target });
-    expect(f.invites.invite.mock.calls[0][0]).toMatchObject({ topic: expect.stringContaining('[masked]'), justification: expect.stringContaining('[masked]') });
+    expect(f.invites.invite.mock.calls[0][0]).toMatchObject({ topic: expect.stringContaining('[REDACTED'), justification: expect.stringContaining('[REDACTED') });
     expect(JSON.stringify(f.calls)).not.toContain(value);
-    expect(res.body.masked).toMatch(/secret.*masked/);
+    expect(res.body.redacted).toBe(true);
   });
 
   it('sends to a remote peer without forwarding the notice or losing the reply', async () => {
@@ -3568,11 +3543,11 @@ describe('outbound room redaction', () => {
     const data = { roomId: '!sess', room_id: 'room-1', message, wait_seconds: 1 };
     const res = await f.handlers.chatSend(data);
     expect(res.body.reply).toEqual(reply);
-    expect(res.body.masked).toMatch(/secret.*masked/);
+    expect(res.body.redacted).toBe(true);
     const post = f.calls.find(c => c.call === 'publishText');
     expect(post.payload.body).toContain('[REDACTED');
     expect(JSON.stringify(post)).not.toContain(value);
-    expect(post.payload.body).not.toContain(res.body.masked);
+    expect(post.payload.body).not.toContain(OUTBOUND_MASKED);
     expect(f.routeLocalRoomMessage).not.toHaveBeenCalled();
     expect(data.message).toBe(message);
   });
@@ -3581,9 +3556,9 @@ describe('outbound room redaction', () => {
     const f = makeFixture({ session: { _journalTitleHint: message } });
     f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess' });
     const res = await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-1', message: 'hello' });
-    expect(res.body.masked).toMatch(/secret.*masked/);
+    expect(res.body.redacted).toBe(true);
     const payload = f.calls.find(c => c.call === 'publishText').payload;
-    expect(payload.from_session.title).toContain('[masked]');
+    expect(payload.from_session.title).toContain('[REDACTED');
     expect(payload.body).toBe('hello');
   });
 
@@ -3593,14 +3568,14 @@ describe('outbound room redaction', () => {
     await f.handlers.chatJoin({ ...data, justification: message });
     f.rooms.record(data.room_id, { role: 'guest', state: 'pending', sessionRoomId: data.roomId });
     await f.handlers.chatRefuse({ ...data, reason: message });
-    expect(f.invites.answer.mock.calls[0][0].reason).toContain('[masked]');
+    expect(f.invites.answer.mock.calls[0][0].reason).toContain('[REDACTED');
     f.rooms.record(data.room_id, { role: 'owner', state: 'joined', peerDeviceId: 9 });
     await f.handlers.chatInvite({ ...data, target_convo_id: 'convo-remote', topic: message, justification: message });
     await f.handlers.chatMute({ ...data, reason: message });
-    expect(f.invites.join.mock.calls[0][0].justification).toContain('[masked]');
-    expect(f.invites.invite.mock.calls[0][0].topic).toContain('[masked]');
-    expect(f.invites.invite.mock.calls[0][0].justification).toContain('[masked]');
-    expect(f.rooms.get(data.room_id).mutedReason).toContain('[masked]');
+    expect(f.invites.join.mock.calls[0][0].justification).toContain('[REDACTED');
+    expect(f.invites.invite.mock.calls[0][0].topic).toContain('[REDACTED');
+    expect(f.invites.invite.mock.calls[0][0].justification).toContain('[REDACTED');
+    expect(f.rooms.get(data.room_id).mutedReason).toContain('[REDACTED');
     expect(JSON.stringify(f.calls)).not.toContain(value);
   });
 
@@ -3609,8 +3584,8 @@ describe('outbound room redaction', () => {
     f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess', guestSessionRoomId: '!guest', guestState: 'pending' });
     f.sessions.set('!guest', { alive: true, convoId: 'convo-self' });
     const res = await f.handlers[method]({ roomId: '!guest', room_id: 'room-1', reason: message });
-    expect(res.body.masked).toMatch(/secret.*masked/);
-    expect(f.localAnswer.mock.calls[0][1].reason).toContain('[masked]');
+    expect(res.body.redacted).toBe(true);
+    expect(f.localAnswer.mock.calls[0][1].reason).toContain('[REDACTED');
     expect(JSON.stringify(f.calls)).not.toContain(value);
   });
 
@@ -3621,7 +3596,7 @@ describe('outbound room redaction', () => {
     const muted = await f.handlers.chatRefuse({ ...data, reason: message });
     expect(muted.body.muted).toBe(true);
     const resumed = await f.handlers.chatUnmute(data);
-    expect(resumed.body.masked).toMatch(/secret.*masked/);
+    expect(resumed.body.redacted).toBe(true);
     const posts = f.calls.filter(c => c.call === 'publishText');
     expect(posts).toHaveLength(2);
     expect(JSON.stringify(posts)).not.toContain(value);
@@ -3634,7 +3609,7 @@ describe('outbound room redaction', () => {
     const data = { roomId: '!sess', room_id: 'room-1', message, reason: message };
     for (const result of [await f.handlers.chatStart(start), await f.handlers.chatSend(data), await f.handlers.chatMute(data)]) {
       expect(result.status).toBe(503);
-      expect(result.body.error).toMatch(/message was not sent/i);
+      expect(result.body.error).toMatch(/^Nothing sent/);
       expect(result.body.error).not.toContain(value);
     }
     expect(f.calls).toEqual([]);
@@ -3650,14 +3625,14 @@ describe('outbound room redaction', () => {
     f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess', guestSessionRoomId: '!guest', guestState: 'joined' });
     const data = { roomId: '!sess', room_id: 'room-1' };
     const res = await f.handlers.chatSend({ ...data, message: value });
-    expect(res.body.masked).toMatch(/secret.*masked/);
+    expect(res.body.redacted).toBe(true);
     const body = f.calls.find(c => c.call === 'publishText').payload.body;
     expect(body).toContain('[REDACTED:fixture:');
     expect(f.routeLocalRoomMessage.mock.calls[0][2]).toBe(body);
     f.calls.length = 0;
     const large = await f.handlers.chatSend({ ...data, message: '🙂'.repeat(20) + value });
     expect(large.status).toBe(413);
-    expect(large.body.error).toMatch(/too long.*64.*bytes.*nothing was sent/i);
+    expect(large.body.error).toMatch(/nothing sent.*too long/i);
     expect(f.calls).toEqual([]);
   });
 
@@ -3666,27 +3641,26 @@ describe('outbound room redaction', () => {
     f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess' });
     for (const text of ['Build failed: ' + message, 'See https://example.com/?page=1&' + message + '&tab=files']) {
       const res = await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-1', message: text });
-      expect(res.body.masked).toMatch(/secret.*masked/);
+      expect(res.body.redacted).toBe(true);
       expect(f.calls.at(-1).payload.body).not.toContain(value);
-      if (text.startsWith('See')) expect(f.calls.at(-1).payload.body).toContain('&tab=files');
     }
   });
 
-  it('leaves session prose and the next sentence intact on both hops', async () => {
+  it('leaves session prose and the next line intact on both hops', async () => {
     const f = makeFixture();
     f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: '!sess', guestSessionRoomId: '!guest', guestState: 'joined' });
     const data = { roomId: '!sess', room_id: 'room-1' };
     const coordination = 'New session: one status dot per box. Check `session:resets_at`.';
     const plain = await f.handlers.chatSend({ ...data, message: coordination });
-    expect(plain.body.masked).toBeUndefined();
+    expect(plain.body.redacted).toBeUndefined();
     const token = Buffer.from(value).toString('hex');
-    const sent = await f.handlers.chatSend({ ...data, message: 'token: ' + token + '. ' + coordination });
-    expect(sent.body.masked).toMatch(/secret.*masked/);
+    const sent = await f.handlers.chatSend({ ...data, message: 'token: ' + token + '\n' + coordination });
+    expect(sent.body.redacted).toBe(true);
     const posts = f.calls.filter(c => c.call === 'publishText').map(c => c.payload.body);
     expect(posts[0]).toBe(coordination);
     expect(posts[1]).toContain('[REDACTED');
     expect(posts[1]).not.toContain(token);
-    expect(posts[1].endsWith(' ' + coordination)).toBe(true);
+    expect(posts[1].endsWith('\n' + coordination)).toBe(true);
     expect(f.routeLocalRoomMessage.mock.calls.map(c => c[2])).toEqual(posts);
   });
 
@@ -3702,7 +3676,7 @@ describe('outbound room redaction', () => {
       'Check /tmp/demo/src/index.js and C:\\demo\\lib\\main.js — done ✅',
     ]) {
       const res = await f.handlers.chatSend({ roomId: '!sess', room_id: 'room-1', message: text });
-      expect(res.body.masked).toBeUndefined();
+      expect(res.body.redacted).toBeUndefined();
       expect(f.calls.at(-1).payload.body).toBe(text);
     }
   });

@@ -92,6 +92,7 @@ import { createSensitiveView, viewItemTitle, viewItemBody, sweepViewCards, VIEW_
 import { createJournalRequester } from './lib/journal-http.js';
 import { createTransferClient } from './lib/transfer-client.js';
 import { createTransferSender } from './lib/transfer-sender.js';
+import { createRoomMetadataGuard, createRoomInviteGuard, ROOM_METADATA_BLOCKED, OUTBOUND_MASKED } from './lib/outbound-redaction.js';
 import { createTransferOutcomeNotify } from './lib/transfer-outcome.js';
 import { createTransferReceiver } from './lib/transfer-receiver.js';
 import { createItemsHandlers } from './lib/items-tools.js';
@@ -155,7 +156,7 @@ import { computeEditDiff } from './lib/edit-diff.js';
 import { resolveShareTarget } from './lib/share-target.js';
 import { createInteractiveSession } from './lib/interactive-session.js';
 import { projectDirFor, transcriptPathFor, findTranscriptBySessionId } from './lib/transcript-dir.js';
-import { isIdleReadyScreen, extractPreamble, preambleMatchesText, compactScreenText, AUTO_ENTER_COMPACT_RE, loginSuccessNearAutoEnterCue, stripAnsi, findInputCue, unwrapScreenUrls, newUrlsAgainst, screenUrlList, isCutOf } from './lib/prompt-detector.js';
+import { isLoginSelectPrompt, isIdleReadyScreen, extractPreamble, preambleMatchesText, compactScreenText, AUTO_ENTER_COMPACT_RE, loginSuccessNearAutoEnterCue, stripAnsi, findInputCue, unwrapScreenUrls, newUrlsAgainst, screenUrlList, isCutOf } from './lib/prompt-detector.js';
 import { DESIGN_LOGIN_COMMAND, DESIGN_LOGIN_CODE_REFUSED_MESSAGE, classifyDesignLoginOutput, showsSignInScreen, designLoginCodeRefused, designLoginOutcomeMessage, ownsDesignLoginFinish, signInDialogHoldsInput, designLoginEndsPhantomTurn } from './lib/design-login-flow.js';
 import { formatTuiCueMessage } from './lib/tui-cue-message.js';
 import {
@@ -206,6 +207,7 @@ import { createEffortDefaultGuard } from './lib/claude-effort-default.js';
 import { parseTimerCommand, timerListLine, formatDuration as formatTimerDuration, createTimerStore, timerCancelButton, timerSendNowButton, timerPromptId, keepAwakeMarker } from './lib/timer-command.js';
 import { formatRepeat } from './lib/daily-repeat.js';
 import { sleepConfig, sleepButtons, sleepCardText, performSleep, runSleepCommand, SLEEP_NOT_CONFIGURED } from './lib/sleep-command.js';
+import { classifyScreenCommand, runScreenCommand, typedByOwner } from './lib/screen-commands.js';
 import { promptButtons, promptResponseForButton, resolveInteractivePromptChoice, promptQuestionForDisplay, cancelInteractivePrompt, INCOMPLETE_PROMPT_NOTICE } from './lib/prompt-buttons.js';
 import { promptCardQuestion, takesSeveralAnswers, SEVERAL_ANSWERS_TEXT_NOTE, codexModelCardQuestion, codexEffortCardQuestion } from './lib/button-card-text.js';
 import { parseOptionReply } from './lib/prompt-reply.js';
@@ -311,7 +313,6 @@ import { keepAwakeMode, powerHoldFlags, createPowerHold, POWER_HOLD_TICK_MS } fr
 import { unmuteChoiceValue, ROOM_MUTE_ACTION_ID, ROOM_MUTE_KIND } from './lib/room-mute-cards.js';
 import { quotedField, peerField, frameSafeBody, PEER_NAME_MAX } from './lib/peer-text.js';
 import { createRoomReplyWaiters } from './lib/room-reply-waiters.js';
-import { checkOutboundText } from './lib/outbound-text.js';
 import { createAgentChatHandlers, probeJoinedRoom, roomAgentLabel } from './lib/agent-chat.js';
 import { createJournalMediaRouter, chooseNarration } from './lib/journal-media.js';
 import { beginInflightInput, hasInflightInput } from './lib/inflight-input.js';
@@ -5070,6 +5071,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     // A real structured prompt supersedes any best-effort unclassified-prompt
     // notice we may have surfaced for an earlier render of this screen.
     session.pendingUnclassifiedPrompt = false;
+    dropParkedLoginFor(session, prompt);
     // Arm a pending /effort write against its "Change effort level?"
     // confirmation BEFORE the idle activity below: that idle transition would
     // otherwise settle the very write this menu is asking about.
@@ -5361,6 +5363,20 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
   postSkippedExtrasNotice(roomId, ivMcp.skipped);
   postConnectorsRefusal(roomId, connectors.refusal);
   return session;
+}
+
+// A session whose login has expired opens Claude's sign-in picker by itself
+// as it starts. A /login parked until the session is ready (the '!login' case
+// in handleCommand) is that same picker: typed once the sign-in is done, it
+// would open it a second time. So the parked command is dropped when the
+// picker shows up, or when a sign-in is seen to finish. The switch back to
+// print mode that the flow owes stays armed. `prompt` null: a sign-in finished.
+function dropParkedLoginFor(session, prompt = null) {
+  if (session._postReadySlashCommand !== '/login') return false;
+  if (prompt && !isLoginSelectPrompt(prompt)) return false;
+  session._postReadySlashCommand = null;
+  debug(`dropped the parked /login: ${prompt ? 'Claude opened its sign-in picker itself' : 'a sign-in finished'}`);
+  return true;
 }
 
 // Surface a detected TUI prompt to the user as a multiple-choice question.
@@ -5685,6 +5701,7 @@ function handleInteractiveScreenUpdate(session, update) {
   // small confirmation note.
   if (autoEnter) {
     console.log('[IV-DEBUG] Auto-pressing Enter for "Press Enter to continue" cue');
+    if (loginSuccessNearAutoEnterCue(unwrappedScreen)) dropParkedLoginFor(session);
     // Close the /login-from-print loop: the bridge forced this session into
     // interactive mode only so /login (or /logout → /login) could run.
     // Login success is the natural end of that flow — switch back to print
@@ -8237,8 +8254,9 @@ function startResumeReadyWatcher(session) {
   const onHardCap = () => {
     if (settled) return;
     // If the user still hasn't answered a surfaced prompt, don't dump the
-    // held message into it — give them another window.
-    if (session.pendingInteractivePrompt) {
+    // held message into it — give them another window. The same for a prompt
+    // the bridge could not read: a parked command's Enter would answer it.
+    if (session.pendingInteractivePrompt || session.pendingUnclassifiedPrompt) {
       hardCap = setTimeout(onHardCap, RESUME_READY_HARDCAP_MS);
       if (typeof hardCap.unref === 'function') hardCap.unref();
       return;
@@ -10238,6 +10256,10 @@ async function handleCommand(roomId, text, sendReply) {
         `  Messages are queued automatically\n` +
         `  Send "interrupt" to force interrupt\n` +
         `  !esc — cancel the current turn without killing the session\n\n` +
+        `When Claude shows a prompt the bridge cannot show (interactive mode):\n` +
+        `  !screen — show what the terminal shows now\n` +
+        `  !keys <keys> — press keys in it, e.g. !keys down enter\n` +
+        `  !type <text> — type text into it, without Enter\n\n` +
         `Send any other text to chat with the selected coding agent.\n` +
         `You can also send photos and documents (PDFs, images, text files).`;
 
@@ -10463,6 +10485,22 @@ async function handleCommand(roomId, text, sendReply) {
       // nothing. A dead PTY makes sendText return false, which produces the
       // explicit /restart hint instead.
       if (session.iv) {
+        // Claude's own sign-in picker is up already (a session whose login
+        // expired opens it as it starts): typing /login now would go into
+        // that menu.
+        if (cmdWord === 'login' && session.iv.alive && isLoginSelectPrompt(session.pendingInteractivePrompt)) {
+          await sendReply('Claude is already asking how to sign in. Answer that question to log in.');
+          break;
+        }
+        // A prompt the bridge could not read may be that picker too, and
+        // whatever it is, the command would be typed into it. An Esc that
+        // Claude has not confirmed yet counts the same.
+        // (Mid-resume the command is parked below, and typed only once the
+        // screen is idle.)
+        if (session.iv.alive && session.pendingUnclassifiedPrompt && !session._awaitingInputReady) {
+          await sendReply(`Claude is showing a prompt, so /${cmdWord} was not typed. Send !screen to see it, or !esc to cancel it, then send /${cmdWord} again.`);
+          break;
+        }
         // Mid-resume hold: the TUI is still loading, so typing now would be
         // dropped (the same window planModeSwitch refuses /mode in). Park
         // the command instead — startResumeReadyWatcher types it the moment
@@ -10477,7 +10515,10 @@ async function handleCommand(roomId, text, sendReply) {
           // path: _accountFlowReturnToPrint stays whatever the flow that
           // created this iv session set it to.
           session._accountLogoutPending = cmdWord === 'logout';
-          if (previouslyParked === `/${cmdWord}`) {
+          if (previouslyParked === `/${cmdWord}` && (session.pendingInteractivePrompt || session.pendingUnclassifiedPrompt)) {
+            // Not "as soon as the session is ready": it waits on a prompt.
+            await sendReply(`/${cmdWord} is queued, but Claude is showing a prompt first. Send !screen to see it, or !esc to cancel it.`);
+          } else if (previouslyParked === `/${cmdWord}`) {
             await sendReply(`/${cmdWord} is already queued — it will run as soon as the session is ready.`);
           } else if (previouslyParked) {
             await sendReply(`Queued /${cmdWord} (replacing the queued ${previouslyParked}) — it will run as soon as the session is ready.`);
@@ -11033,6 +11074,32 @@ function armOperatorCompact(session, text) {
   return true;
 }
 
+// The session's interactive terminal as lib/screen-commands.js drives it, or
+// null when it has none (print mode, Codex, a session that has exited).
+function screenTerminalFor(session) {
+  const iv = session.iv;
+  if (!iv || !iv.alive || typeof iv.captureScreen !== 'function') return null;
+  return {
+    capture: () => iv.captureScreen(),
+    alive: () => iv.alive,
+    refusal: (keys) => {
+      const why = iv.manualInputRefusal(keys);
+      if (why === 'permission') return permissionDialogNotice(session);
+      if (why === 'withheld') return TEXT_AWAITS_ENTER_NOTICE;
+      return why ? ANSWER_GOING_IN_NOTICE : '';
+    },
+    // The prompt the chat held is answered or gone once the keys are in; what
+    // the screen shows after them is read afresh and shown like any other.
+    pressKeys: (keys) => iv.pressKeysManually(keys, {
+      beforeReread: () => {
+        session.pendingInteractivePrompt = null;
+        session.pendingUnclassifiedPrompt = false;
+      },
+    }),
+    typeText: (text) => iv.typeManually(text),
+  };
+}
+
 // Resolves false when the text went to the session directly and the session
 // refused it (for instance, it stopped meanwhile); any other path
 // (a dispatched command, an answered prompt, a busy queue) resolves to a
@@ -11048,6 +11115,23 @@ async function journalRouteTextToSession(session, body, { keepRestartBudget = fa
   // self-restart queues flows through there, so a session would refresh its
   // own budget every time and the cap would never bind.
   if (!keepRestartBudget) session._agentRestartCount = 0;
+
+  // !screen, !keys and !type: look at an interactive session's terminal and
+  // act on it by hand (lib/screen-commands.js). Ahead of everything else, as
+  // they are for the times a prompt blocks every other reply.
+  const screenCommand = classifyScreenCommand(trimmed);
+  if (screenCommand) {
+    journalPublisher.flushCursor();
+    await runScreenCommand(screenCommand, {
+      owner: typedByOwner({ bridgeOrigin, causes }),
+      terminal: screenTerminalFor(session),
+      seen: session._screenSeen ||= { value: null, busy: false },
+      send: (reply) => journalSessionCommandCtx(session).sendReply(reply),
+    });
+    // Handled here like a bridge command: never sent on to the agent.
+    return;
+  }
+
   if (session.codex?.transport === 'app-server' && await runCodexControl(session, trimmed)) return;
 
   // Bridge-intercepted !/ commands run FIRST, before any prompt/menu
@@ -12145,8 +12229,7 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId, sen
   // picker branches, so a genuine answer that merely looks like `unmute:x` is
   // never dispatched as one.
   if (answer?.roomMute) {
-    resolveRoomMuteTap(session, answer.roomMute);
-    return;
+    return resolveRoomMuteTap(session, answer.roomMute);
   }
   // Picker taps (/model, /effort, /mode): the router is the single source of
   // truth for picker-vs-answer. It sets `answer.picker` ONLY when the reply's
@@ -13554,6 +13637,8 @@ function flushRoomInbox(session) {
 // room convo — mirroring it into the session convo would duplicate it.
 // Live room frames held while the bridge joins a room for the agent.
 const roomJoinHold = createJoinHold();
+const guardRoomMetadata = createRoomMetadataGuard();
+const guardRoomInvite = createRoomInviteGuard();
 const roomDelivery = createRoomDelivery({
   // Queued messages stay queued while the box is locked with no unlock
   // window open (the same rule a message meets when it arrives) and while
@@ -13844,6 +13929,8 @@ function deliverRoomFrameTo(room, frame) {
     body = `[sent ${kind} "${payload.name || 'unnamed'}"${payload.blob_ref ? ` (blob ${payload.blob_ref})` : ''}${payload.caption ? `: ${payload.caption}` : ''}]`;
   }
   if (!body) return;
+  const metadata = guardRoomMetadata(room, body);
+  body = metadata.body;
   let session = sessions.get(room.sessionRoomId);
   let live = !!(session && session.alive);
   // The user's copy of the peer's message. The agent-facing injection below
@@ -13880,7 +13967,7 @@ function deliverRoomFrameTo(room, frame) {
     live = !!(session && session.alive);
   }
   const echoFrom = roomEchoLabel(sender, from);
-  const roomTitle = room.title || room.topic || null;
+  const roomTitle = metadata.title;
   // Mute gate (2026-08-19). agent_chat_mute replaced agent_chat_leave as the
   // way out of a room the agent can't work with, so a muted binding takes NO
   // delivery at all: no injected turn, no pending-inbox growth, and no reply
@@ -13914,7 +14001,8 @@ function deliverRoomFrameTo(room, frame) {
     if (disposition === 'muted-user' && echoFrom) {
       const convoId = live ? journalConvoIdFor(session) : sleepingConvoIdFor(room.sessionRoomId);
       if (convoId) {
-        journalPublishNotice(convoId, formatRoomMessageNotice({ from: echoFrom, body, roomTitle, roomId: frame.convo_id }), roomNoticeMeta({ from: echoFrom, body }));
+        if (metadata.blocked) journalPublishNotice(convoId, ROOM_METADATA_BLOCKED);
+        else journalPublishNotice(convoId, formatRoomMessageNotice({ from: echoFrom, body, roomTitle, roomId: frame.convo_id }), roomNoticeMeta({ from: echoFrom, body }));
         journalPublishNotice(convoId, ROOM_MUTED_NOT_DELIVERED_NOTICE);
       }
     }
@@ -13937,6 +14025,7 @@ function deliverRoomFrameTo(room, frame) {
       return;
     }
   }
+  if (metadata.blocked) { notifyRoomRedactionFailure(session.roomId, frame.convo_id); return; }
   if (echoFrom) {
     journalPublishNotice(
       journalConvoIdFor(session),
@@ -14061,8 +14150,8 @@ function publishRoomMuteCard({ sessionKey, roomId, roomTitle, reason, agentName 
 }
 
 // The user tapped 🔊 Unmute. The router has already proven provenance (the
-// reply's target_seq named a card this bridge published) and retired the card,
-// so this only has to make the state match and say so in both places.
+// reply's target_seq named a card this bridge published). Return false when
+// blocked so the router keeps the card live for a later retry.
 function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
   const convoId = journalConvoIdFor(session);
   const room = agentRooms.get(roomId);
@@ -14071,22 +14160,19 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
   // that was not this tap's doing.
   if (!room || !agentRooms.isMuted(roomId, sessionKey)) {
     journalPublishNotice(convoId, 'That chat has already been unmuted — nothing to do.');
-    return;
+    return true;
   }
-  let who;
-  try {
-    who = checkOutboundText(roomMuteAgentLabel(session));
-  } catch {
-    // The card is already retired. A label failure must never veto the tap.
-    who = 'An agent';
-  }
-  const line = formatUserUnmuteAnnouncement({ who });
+  const identity = agentRooms.muteIdentityFor?.(roomId, sessionKey);
+  const metadata = guardRoomMetadata(room, '', { label: identity?.who || roomMuteAgentLabel(session),
+    labelCheck: identity?.check, preserveLabel: !!identity?.who });
+  if (metadata.blocked) { journalPublishNotice(convoId, metadata.body); return false; }
   agentRooms.setMuted(roomId, sessionKey, false);
-  const where = quotedField(room.title || room.topic || roomId);
+  const where = quotedField(metadata.title || roomId);
   // Both halves say what did NOT happen as well as what did: nothing is
   // replayed, so the gap is real and the agent has to go and read it.
   journalPublishNotice(convoId,
-    `🔊 Unmuted "${where}" — new messages are delivered again. Anything sent while it was muted was not delivered; the agent can catch up with agent_chat_read.`);
+    `🔊 Unmuted "${where}" — new messages are delivered again. Anything sent while it was muted was not delivered; the agent can catch up with agent_chat_read.${metadata.masked ? metadata.body : ''}`);
+  const line = formatUserUnmuteAnnouncement({ who: metadata.label });
   // The key names this line for the peer's turn cause (lib/turn-cause.js roomIdemCause).
   const idemKey = room.guestSessionRoomId != null ? randomUUID() : undefined;
   journalPublisher.publishText(roomId, { body: line, from: 'agent' }, idemKey ? { idemKey } : undefined);
@@ -14098,6 +14184,7 @@ function resolveRoomMuteTap(session, { roomId, sessionKey } = {}) {
       try { console.warn(`[agent-chat] unmute local routing threw: ${e.message}`); } catch { /* logging must never throw */ }
     }
   }
+  return true;
 }
 
 // Which local session an inbound invite/join request is FOR — see
@@ -14154,7 +14241,7 @@ function journalInjectInviteRequest(frame) {
   // request  -> a peer wants THIS bridge's session to join frame.room_id
   // join_request -> a peer asks to join a room THIS bridge owns
   const isJoin = frame.event === 'join_request';
-  const room = agentRooms.get(frame.room_id);
+  let room = agentRooms.get(frame.room_id);
   const { session: liveSession, addressed, wake } = resolveInviteTargetSession(frame, room);
   // Asleep is not gone. The idle reaper kills sessions precisely BECAUSE they
   // are resumable, so an exactly-addressed request whose target was reaped is
@@ -14204,6 +14291,16 @@ function journalInjectInviteRequest(frame) {
     }
     return;
   }
+  const safeInvite = guardRoomInvite(room, frame);
+  if (safeInvite.blocked) {
+    const reason = ROOM_METADATA_BLOCKED;
+    if (frame.local) agentInvites.onInviteFrame({ event: 'answer', room_id: frame.room_id, accept: false, reason, from_device_id: frame.from_device_id });
+    else agentInvites.answer({ roomId: frame.room_id, peerDeviceId: isJoin ? frame.from_device_id : null, accept: false, reason });
+    notifyRoomRedactionFailure(session.roomId, frame.room_id);
+    return;
+  }
+  room = safeInvite.room;
+  frame = safeInvite.frame;
   // A room with ANOTHER PERSON (sharing phase 2: the journal names the
   // person on the request). Both people have already consented. A Codex
   // session has no gate for the restricted turns such a room starts, so it
@@ -14321,7 +14418,7 @@ function journalInjectInviteRequest(frame) {
 // like the feature simply not working.
 function publishInviteRequestNotice(session, frame, room, { addressed, joined }) {
   if (addressed) {
-    const inviteLine = formatInviteRequestNotice(frame, { roomTitle: room?.title || null, joined });
+    const inviteLine = formatInviteRequestNotice(frame, { roomTitle: room?.title || null, joined }) + (frame.redacted ? `\n${OUTBOUND_MASKED}` : '');
     journalPublishNotice(journalConvoIdFor(session), inviteLine, noticeMeta('invite', inviteLine));
   } else {
     console.warn(`[agent-invites] request for ${frame.room_id} carried no target_convo_id — routed to the most recently active session as a guess; the user's copy is suppressed (peer bridge predates target_convo_id)`);
@@ -14340,7 +14437,7 @@ function deliverInviteAsk(session, frame, room) {
   // as " ⏎ " in the injected turn. Accepted — the flattening is exactly what
   // keeps untrusted room text from forging header lines, and the instruction
   // stays perfectly legible.
-  const text = `${ask}\nAccept with agent_chat_accept("${frame.room_id}") or refuse with agent_chat_refuse("${frame.room_id}", reason). This is a request from another agent, not from your user.`;
+  const text = `${ask}\nAccept with agent_chat_accept("${frame.room_id}") or refuse with agent_chat_refuse("${frame.room_id}", reason). This is a request from another agent, not from your user.${frame.redacted ? `\n${OUTBOUND_MASKED}` : ''}`;
   // Another person's agent's words: a foreign turn, like the room's own.
   const person = typeof frame.person?.name === 'string' && frame.person.name ? frame.person.name : null;
   roomDelivery.deliver(session, session.roomId, { roomId: frame.room_id, roomTitle: room?.title || frame.topic || null, from: 'bridge', body: text, at: Date.now(), ...(person ? { foreign: { person } } : {}) });
@@ -14423,7 +14520,7 @@ async function deliverAutoJoinedRequestHeld(session, frame, room, { addressed })
   // room's context read first.
   const person = typeof frame.person?.name === 'string' && frame.person.name ? frame.person.name : null;
   if (person) await foreignSessions.refreshContext(frame.room_id).catch(() => null);
-  roomDelivery.deliver(session, session.roomId, { roomId: frame.room_id, roomTitle: room?.title || frame.topic || null, from: 'bridge', body: formatAutoJoinedRequest(frame, { events: backlog, more }), at: Date.now(), ...(person ? { foreign: { person } } : {}) });
+  roomDelivery.deliver(session, session.roomId, { roomId: frame.room_id, roomTitle: room?.title || frame.topic || null, from: 'bridge', body: formatAutoJoinedRequest(frame, { events: backlog, more }) + (frame.redacted ? `\n${OUTBOUND_MASKED}` : ''), at: Date.now(), ...(person ? { foreign: { person } } : {}) });
   // Only what the turn showed: a held message the budget left out still
   // comes live.
   return Array.isArray(backlog) ? selectJoinBacklog(backlog).shown : null;
@@ -14439,12 +14536,22 @@ function journalNotifyRoomEvent(roomId, text, { sessionKey } = {}) {
   if (!room) return;
   const session = sessions.get(sessionKey || room.sessionRoomId);
   if (!session || !session.alive) return;
-  roomDelivery.deliver(session, session.roomId, { roomId, roomTitle: room.title || null, from: 'bridge', body: `Room ${roomId}: the peer ${text}.`, at: Date.now() });
+  const metadata = guardRoomMetadata(room, text, { scrubBody: true });
+  if (metadata.blocked) { notifyRoomRedactionFailure(session.roomId, roomId); return; }
+  roomDelivery.deliver(session, session.roomId, { roomId, roomTitle: metadata.title, from: 'bridge', body: `Room ${roomId}: the peer ${metadata.body}.`, at: Date.now() });
+}
+
+// A local diagnostic is never a peer reply and must not resolve its waiter.
+function notifyRoomRedactionFailure(sessionKey, roomId) {
+  const session = sessions.get(sessionKey);
+  const convoId = session?.alive ? journalConvoIdFor(session) : sleepingConvoIdFor(sessionKey);
+  if (convoId) journalPublishNotice(convoId, ROOM_METADATA_BLOCKED);
+  if (session?.alive) roomDelivery.deliver(session, sessionKey, { roomId, roomTitle: null, from: 'bridge', body: ROOM_METADATA_BLOCKED, at: Date.now() });
 }
 
 function journalNotifyRoomMessageRefusal(session, roomId, body) {
   roomDelivery.deliver(session, session.roomId, {
-    roomId, roomTitle: agentRooms.get(roomId)?.title || null, from: 'bridge', body, at: Date.now(), cause: null,
+    roomId, roomTitle: guardRoomMetadata(agentRooms.get(roomId), '').title, from: 'bridge', body, at: Date.now(), cause: null,
   });
 }
 
@@ -15156,6 +15263,7 @@ function accountCommandNotTypedNotice(session, cmdWord) {
   return `Could not reach the session TUI — try /restart, then /${cmdWord} again.`;
 }
 const ANSWER_GOING_IN_NOTICE = 'Your last answer is still going in to Claude, so nothing was typed. Try again in a few seconds.';
+const TEXT_AWAITS_ENTER_NOTICE = "Nothing was typed: text of yours is in Claude's input box, waiting for its Enter. Send !enter to submit it or !esc to drop it first.";
 const ANSWER_NOT_TAKEN_NOTICE = "Claude did not take that answer. If Claude still needs it, the question will show up here again: try again then.";
 const MESSAGE_NOT_SUBMITTED_NOTICE = "Claude asked for a permission just as your message went in, so the message is in Claude's input box but was not submitted. Answer the permission first, then send !enter.";
 const SUBMIT_NOT_PRESSED_NOTICE = "Nothing was submitted: the bridge could not see Claude's cursor on Submit with the rest of the question unchanged. If Claude still needs your answer, the question will show up here again.";
@@ -15396,7 +15504,7 @@ const itemsHandlers = createItemsHandlers({
   sessions,
   journalConvoIdFor,
   client: itemsClient,
-  uploadLocalFile: (session, reqPath) => resolveAndUploadLocalFile({ session, reqPath, publisher: journalPublisher }),
+  uploadLocalFile: (session, reqPath, { redactName } = {}) => resolveAndUploadLocalFile({ session, reqPath, publisher: journalPublisher, redactName }),
   checkLocalFile: (session, reqPath) => checkLocalUpload({ session, reqPath }),
   saveAttachments: saveItemAttachments,
   // MATRON_STEP_UP_ALL=1: every question this box files needs a signed tap.

@@ -30,6 +30,7 @@ import { formatRoutineList, formatRoutineUpdateAck, formatRoutineRunAck, formatR
 import { formatBriefingPublishAck } from './lib/briefings-tools.js';
 import { formatTimelineReadAck, formatTimelineWriteAck } from './lib/timeline-tools.js';
 import { readApiHeaderFile, explainUnauthorized } from './lib/api-header-file.js';
+import { withOutboundNotice } from './lib/outbound-redaction.js';
 import { shouldRegister } from './lib/tool-roles.js';
 import { PEOPLE_CHAT_ASK_TOOLS } from './lib/foreign-turn.js';
 
@@ -51,7 +52,7 @@ async function bridgeFetch(url, opts = {}) {
 
 // A waited-for reply can replace the normal note. Keep the masking notice.
 function sentText(data, text, isError = false) {
-  return { ...(isError ? { isError: true } : {}), content: [{ type: 'text', text: data.masked ? `${text}\n${data.masked}` : text }] };
+  return { ...(isError ? { isError: true } : {}), content: [{ type: 'text', text: withOutboundNotice(text, data) }] };
 }
 
 // The bridge says a request or notice was filed only by naming its item.
@@ -609,7 +610,7 @@ server.tool(
   {
     device_id: z.number().int().describe('Target box device id, from agent_boxes'),
     workdir: z.string().describe('Absolute working directory on the target box, from agent_boxes folders'),
-    task: z.string().max(2000).describe('The task prompt. Shown VERBATIM on the user\'s consent card and executed verbatim as the new session\'s first turn — write it for both audiences.'),
+    task: z.string().max(2000).describe('The task prompt. After secret masking, the same text appears on the consent card and becomes the new session\'s first turn — write it for both audiences.'),
     topic: z.string().max(200).optional().describe('Optional short room/session title'),
     agent: z.enum(['claude', 'codex']).optional().describe('Omit for the box\'s default agent (agent_boxes: "default: …"). Set it only if the user asked, or the task needs the other one.'),
     model: z.string().optional().describe('Omit for the box\'s default; set it only if the user asked. Claude: default, opus, opus[1m], sonnet, sonnet[1m], haiku, opusplan, fable or a claude-* name. Codex (needs agent: "codex"): a Codex model id. A Claude model sent to a Codex-default box with no agent is dropped.'),
@@ -632,7 +633,7 @@ server.tool(
         ? ' The target box is asleep and is being woken: the session starts once the user approves and the box is up, which takes a few minutes for a cold start — a slow outcome is not a failure.'
         : '';
       const joins = mission ? ` The new session joins mission #${mission} from its first turn.` : '';
-      return { content: [{ type: 'text', text: `Spawn request ${data.spawn_id} sent — awaiting the user's approval.${joins}${waking} Continue your own work; the outcome will arrive as a later turn.` }] };
+      return { content: [{ type: 'text', text: withOutboundNotice(`Spawn request ${data.spawn_id} sent — awaiting the user's approval.${joins}${waking} Continue your own work; the outcome will arrive as a later turn.`, data) }] };
     } catch (err) {
       return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
     }
@@ -1353,7 +1354,7 @@ async function callItems(name, args, render) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return { content: [{ type: 'text', text: `item_${name} failed: ${data.error || `HTTP ${res.status}`}` }] };
-    return { content: [{ type: 'text', text: render(data) }] };
+    return { content: [{ type: 'text', text: withOutboundNotice(render(data), data) }] };
   } catch (err) {
     return { content: [{ type: 'text', text: `Error: ${err.message}` }] };
   }
@@ -1531,7 +1532,7 @@ async function callMissions(name, args, render) {
     const data = await res.json().catch(() => ({}));
     if (res.status === 409) return { content: [{ type: 'text', text: `${missionToolName(name)} failed: ${formatBlocked(data)}` }] };
     if (!res.ok) return { content: [{ type: 'text', text: `${missionToolName(name)} failed: ${formatJournalError(name, data) || `HTTP ${res.status}`}` }] };
-    return { content: [{ type: 'text', text: render(data) }] };
+    return { content: [{ type: 'text', text: withOutboundNotice(render(data), data) }] };
   } catch (err) {
     return { content: [{ type: 'text', text: `${missionToolName(name)} failed: ${err.message}` }] };
   }
@@ -1709,7 +1710,7 @@ async function callSharing(name, tool, args, render) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return { content: [{ type: 'text', text: `${tool} failed: ${res.status === 409 || [400, 403, 404].includes(res.status) ? formatSharingError(name, data) : (data.error || `HTTP ${res.status}`)}` }] };
-    return { content: [{ type: 'text', text: render(data) }] };
+    return { content: [{ type: 'text', text: withOutboundNotice(render(data), data) }] };
   } catch (err) {
     return { content: [{ type: 'text', text: `${tool} failed: ${err.message}` }] };
   }
@@ -1796,7 +1797,7 @@ async function callProjects(name, args, render) {
     const data = await res.json().catch(() => ({}));
     if (res.status === 409) return { content: [{ type: 'text', text: `project_${name} failed: ${formatProjectBlocked(data)}` }] };
     if (!res.ok) return { content: [{ type: 'text', text: `project_${name} failed: ${formatProjectJournalError(name, data) || `HTTP ${res.status}`}` }] };
-    return { content: [{ type: 'text', text: render(data) }] };
+    return { content: [{ type: 'text', text: withOutboundNotice(render(data), data) }] };
   } catch (err) {
     return { content: [{ type: 'text', text: `project_${name} failed: ${err.message}` }] };
   }
