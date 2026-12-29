@@ -90,7 +90,7 @@ it('does not send raw command chunks through live, resync or final flush', async
 });
 
 describe('real log completion handler', () => {
-  async function finalize(content, { cap = 20000, truncated = false, exitCode = 0, ...record } = {}) {
+  async function finalize(content, { cap = 20000, truncated = false, exitCode = 0, openLog = openOwnLiveLog, ...record } = {}) {
     const logPath = content === null ? '/nonexistent/matron-cmd.log' : logFile(content);
     let resolve;
     const done = new Promise(r => { resolve = r; });
@@ -98,7 +98,7 @@ describe('real log completion handler', () => {
     const finalizeToolOutput = vi.fn((...args) => resolve(args));
     const entry = { logPath, messageRef: 'tool', convoId: 'convo', command: `echo ${fixture}`, pump: { stop() {}, flushFinal: async () => {} } };
     const registry = new Map([['entry', entry]]);
-    const context = vm.createContext({ toolStreamPumps: registry, openOwnLiveLog, Buffer, claudePublish: guard(),
+    const context = vm.createContext({ toolStreamPumps: registry, openOwnLiveLog: openLog, Buffer, claudePublish: guard(),
       TOOL_LOG_UPLOAD_MAX_BYTES: cap, TOOL_SNIPPET_READ_BYTES: 64 * 1024, decodeByteExact, toolOutputSnippet,
       journalPublisher: { uploadMedia, finalizeToolOutput }, console,
     });
@@ -152,6 +152,16 @@ describe('real log completion handler', () => {
     const result = await finalize(null, { resultText: `TOKEN=${fixture}`, savedOutputPath: '/nonexistent/out.txt' });
     expect(result.payload.snippet).toContain('withheld');
     expect(JSON.stringify(result)).not.toContain(fixture);
+  });
+  it.each(['stat', 'read'])('withholds a preview when the saved full output opens but %s fails', async failing => {
+    const close = vi.fn(async () => {});
+    const handle = { stat: async () => ({ size: 10 }), read: async () => ({ bytesRead: 10 }), close };
+    handle[failing] = async () => { throw Error('EIO'); };
+    const openLog = async file => (file === '/saved/out.txt' ? handle : null);
+    const result = await finalize(null, { resultText: `TOKEN=${fixture}`, savedOutputPath: '/saved/out.txt', openLog });
+    expect(result.payload.snippet).toContain('withheld');
+    expect(JSON.stringify(result)).not.toContain(fixture);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });
 

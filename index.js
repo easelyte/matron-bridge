@@ -9026,7 +9026,14 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
           } else {
             logBuf = Buffer.alloc(0);
           }
-        } catch { /* unreadable: finalize without it */ } finally {
+        } catch {
+          // Opened but unreadable: Claude's result stands in, marked incomplete
+          // so it is withheld and does not look like a command with no output.
+          if (resultText) {
+            logBuf = Buffer.from(resultText, 'utf8');
+            logSize = Infinity;
+          }
+        } finally {
           await handle.close().catch(() => {});
         }
       } else if (resultText) {
