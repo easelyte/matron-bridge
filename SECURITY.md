@@ -9,3 +9,14 @@ Security fixes target the latest `master` branch.
 Please use GitHub private vulnerability reporting for this repository. Avoid opening public issues for suspected vulnerabilities until they have been triaged.
 
 We aim to acknowledge reports within 3 business days and will coordinate disclosure timing through the private advisory.
+
+
+### People-chat agent tokens
+
+The bridge enables dedicated people-chat agents only when explicitly configured.
+Its mode-0600 session token file can still be read by another session with a
+shell running as the same operating-system user. Outside the startup tool
+check, the bridge accepts the token only during an active turn. The journal
+independently scopes the bound device to its own chat. Posts require an open
+call and are capped at five per call. Those limits still apply if a local
+process gets the token.

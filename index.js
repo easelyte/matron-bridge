@@ -1804,6 +1804,7 @@ const bridgePlugins = await loadBridgePlugins({
 });
 
 const peopleChatEnabled = process.env.MATRON_PEOPLE_CHAT_AGENT === '1';
+let peopleChatCapability = false;
 const peopleChats = createPeopleChatBridge({
   apiPort: API_PORT,
   idleMs: SESSION_IDLE_TIMEOUT_MS,
@@ -1811,13 +1812,16 @@ const peopleChats = createPeopleChatBridge({
   fetchMessages: (...args) => journalPublisher.fetchPeopleChatMessages(...args),
   op: (frame) => journalPublisher.requestPeopleChat(frame),
   redact: createPublishRedactor({ throwOnOversize: true }),
+  onCapabilityChange: enabled => {
+    peopleChatCapability = enabled;
+    journalPublisher.refreshFeatures();
+  },
 });
-let peopleChatCapability = false;
 
 function onPeopleChatFrame(frame) {
   const binding = peopleChats.binding(frame.link_id);
   if (binding) deliverRoomFrameTo(binding, frame);
-  else if (frame.event === 'ended') deliverPeopleChatFrame(frame);
+  else deliverPeopleChatFrame(frame);
 }
 
 function deliverPeopleChatFrame(frame) {
@@ -1844,7 +1848,10 @@ const journalPublisher = createJournalPublisher({
   token: _journalToken,
   log: console,
   cursorFile: JOURNAL_CURSOR_FILE,
-  onEvent: journalHandleInboundEvent,
+  onEvent: peopleChatEnabled ? (frame) => {
+    if (frame.type === 'text' && frame.sender?.startsWith('user:')) peopleChats.retryOnActivity();
+    journalHandleInboundEvent(frame);
+  } : journalHandleInboundEvent,
   onStreamResync: (convoId, messageRef, have) => {
     toolStreamPumps.get(toolStreamKey(convoId, messageRef))?.pump.resync(have);
   },
@@ -1881,8 +1888,8 @@ const journalPublisher = createJournalPublisher({
   onRpcRequest: (request) => request.params?.people_chat != null
     ? void startPeopleChatForRpc(request) : journalRpcHandler(request),
   ...(peopleChatEnabled ? {
-    beforeConnect: async () => { peopleChatCapability = await peopleChats.capability(); },
-    onPeopleChatHello: peopleChats.hello,
+    onHelloSent: () => peopleChats.capability(),
+    onPeopleChatHello: entries => { if (peopleChatCapability) peopleChats.hello(entries); },
     onPeopleChatFrame,
   } : {}),
   // Agent-chat invite lifecycle (kind:'invite' ephemerals and room-op error

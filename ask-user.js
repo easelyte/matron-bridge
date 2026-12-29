@@ -2028,6 +2028,7 @@ if (registerPeopleChatTool) {
     ['agent_chat_read', ['Read recent messages in this chat.', {
       room_id: z.string().describe('This chat’s room ID from the turn'),
       limit: z.number().int().min(1).max(50).optional(),
+      before_seq: z.number().int().positive().optional().describe('Read messages before this sequence. Use the cursor from the previous page.'),
     }]],
     ['foreign_notice', ['Tell your person something about this chat with a read-only card.', {
       text: z.string().min(1).max(2000),

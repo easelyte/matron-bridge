@@ -18,13 +18,18 @@ function fakeClaude(dir) {
   fs.writeFileSync(cli, `#!${process.execPath}
 const { execFileSync } = require('node:child_process');
 const { createInterface } = require('node:readline');
+const fs = require('node:fs');
+const path = require('node:path');
+const dir = ${JSON.stringify(dir)};
+const mark = name => path.join(dir, name);
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const assert = require('node:assert/strict');
 const args = process.argv.slice(2);
 if (args.includes('--version')) {
   console.log('2.1.355 (Claude Code)');
   process.exit(0);
 }
-const arg = flag => args[args.indexOf(flag) + 1];
+const arg = flag => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
 const id = arg('--session-id') ?? arg('--resume');
 const mcp = JSON.parse(arg('--mcp-config')).mcpServers['ask-user'];
 const hook = JSON.parse(arg('--settings')).hooks.PreToolUse[0].hooks[0].command;
@@ -45,6 +50,34 @@ async function consume(line) {
       mcp_servers: [{ name: 'ask-user', status: 'connected' }] });
   } else {
     assert.match(text, /^\\[Matron:.*sam.*priya/s);
+    // Check just the latest owner's ask. Earlier text can include any of
+    // these words from a completed call.
+    const ask = text.split('Your person asked you:')[1].split('Since you last looked:')[0];
+    if (ask.includes('deliberately fail')) throw Error('intentional test failure');
+    if (ask.includes('history review')) {
+      assert.ok(text.includes('history row 120'));
+      assert.ok(!text.includes('history row 1»'));
+      assert.ok(text.includes('earlier messages'));
+      fs.writeFileSync(mark('history-seen'), '');
+      while (!fs.existsSync(mark('follow-up-queued'))) await delay(20);
+      emit({ type: 'result', subtype: 'success' });
+      return;
+    }
+    if (ask.includes('unmentioned follow-up')) {
+      fs.writeFileSync(mark('follow-up-seen'), '');
+      emit({ type: 'result', subtype: 'success' });
+      return;
+    }
+    if (ask.includes('restart this turn')) {
+      if (!fs.existsSync(mark('first-attempt'))) {
+        fs.writeFileSync(mark('first-attempt'), '');
+        await new Promise(resolve => setTimeout(resolve, 20_000));
+        throw Error('bridge did not interrupt first attempt');
+      }
+      fs.writeFileSync(mark('resumed-attempt'), '');
+      emit({ type: 'result', subtype: 'success' });
+      return;
+    }
     assert.ok(text.includes('peer context'));
     const room_id = text.match(/Use "([^"]+)" as room_id/)[1];
     assert.equal(check('Bash', {}), 'deny');
@@ -107,30 +140,42 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
     api.listen(0, '127.0.0.1');
     await once(api, 'listening');
     t.after(() => { api.closeAllConnections(); return new Promise(resolve => api.close(resolve)); });
-    const bridge = createPeopleChatBridge({
-      stateDir: home, apiPort: api.address().port, cli, idleMs: 2000,
-      baseEnv: { PATH: process.env.PATH, MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_PEOPLE_CHAT_TOKEN_FILE: token },
-      fetchMessages: (...args) => publisher.fetchPeopleChatMessages(...args),
-      op: frame => publisher.requestPeopleChat(frame), redact: createPublishRedactor(),
-    });
-    t.after(() => bridge.stop());
+    let bridge;
+    let publisher;
     let capable;
     let connected;
-    const publisher = createJournalPublisher({
-      url: w.a.base.replace('http:', 'ws:') + '/ws', token: w.box.token,
-      beforeConnect: async () => { capable = await bridge.capability(); },
-      helloExtras: () => ({ features: capable ? ['people_chat'] : [] }),
-      onReconnect: () => { connected = true; },
-      onPeopleChatHello: bridge.hello,
-      onPeopleChatFrame: frame => { void bridge.frame(frame); },
-      onRpcRequest: async request => {
-        const ok = await bridge.start(request.params.people_chat);
-        publisher.respondRpc({ requestId: request.request_id, toDeviceId: request.from_device_id, ok, result: {}, error: { code: 'unavailable' } });
-      },
-    });
-    t.after(() => publisher.close());
-    await expect.poll(() => connected).toBe(true);
-    expect(capable).toBe(true);
+    const hellos = [];
+    const called = [];
+    async function boot() {
+      capable = false;
+      connected = false;
+      bridge = createPeopleChatBridge({
+        stateDir: home, apiPort: api.address().port, cli, idleMs: 2000,
+        baseEnv: { PATH: process.env.PATH, MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_PEOPLE_CHAT_TOKEN_FILE: token },
+        fetchMessages: (...args) => publisher.fetchPeopleChatMessages(...args),
+        op: frame => publisher.requestPeopleChat(frame), redact: createPublishRedactor(),
+        onCapabilityChange: enabled => { capable = enabled; publisher.refreshFeatures(); },
+      });
+      const currentBridge = bridge;
+      t.after(() => currentBridge.stop());
+      publisher = createJournalPublisher({
+        url: w.a.base.replace('http:', 'ws:') + '/ws', token: w.box.token,
+        onHelloSent: bridge.capability,
+        helloExtras: () => { hellos.push(capable); return { features: capable ? ['people_chat'] : [] }; },
+        onReconnect: () => { connected = capable; },
+        onPeopleChatHello: entries => { if (capable) bridge.hello(entries); },
+        onPeopleChatFrame: frame => { called.push(frame); void bridge.frame(frame); },
+        onRpcRequest: async request => {
+          const ok = await bridge.start(request.params.people_chat);
+          publisher.respondRpc({ requestId: request.request_id, toDeviceId: request.from_device_id, ok, result: {}, error: { code: 'unavailable' } });
+        },
+      });
+      const currentPublisher = publisher;
+      t.after(() => currentPublisher.close());
+      await expect.poll(() => connected, { timeout: 5000 }).toBe(true);
+    }
+    await boot();
+    expect(hellos.slice(0, 2)).toEqual([false, true]);
     const invite = await w.phones.sam('/people-chats', post({ contact: 'priya@b.test', body: 'Hello' }));
     expect(invite.status).toBe(201);
     const chat = invite.json.people_chat;
@@ -144,19 +189,6 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
     t.after(() => priya.close());
     const ref = w.a.db.prepare('SELECT agent_ref FROM chat_agents WHERE remote=0').get().agent_ref;
     const mention = body => sam.send({ op: 'send', convo_id: chat.convo_id, payload: { body, mentions: [{ kind: 'agent', ref, start: 0, len: 6 }] } });
-    mention('@Agent first try');
-    await sam.waitFor(frame => frame.payload?.notice === 'chat.timeout');
-    expect(bridge.binding(chat.id)).toBeUndefined();
-
-    // Add only the missing wire field in this test. Both journals still run
-    // the real fetch, post, card, turn and federation handlers.
-    const issue = w.a.broker.issue.bind(w.a.broker);
-    w.a.broker.issue = (hub, user, device, method, params, options) => {
-      if (params.people_chat?.link_id === chat.id) {
-        params = { ...params, people_chat: { ...params.people_chat, convo_id: chat.convo_id } };
-      }
-      return issue(hub, user, device, method, params, options);
-    };
     priya.send({ op: 'send', convo_id: guest.convo_id, payload: { body: 'peer context' } });
     await expect.poll(async () => { await w.settle(); return sam.frames.some(f => f.payload?.body === 'peer context'); }).toBe(true);
     mention('@Agent please reply');
@@ -171,6 +203,33 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
     expect(entries.every(frame => frame.sender === 'journal')).toBe(true);
     expect(JSON.stringify([...sam.frames, ...priya.frames])).not.toContain('unposted assistant sentinel');
     expect(JSON.stringify((await w.aliceBox('/roster')).json)).not.toContain(chat.convo_id);
+    if (ending === 'End') {
+      const cursor = () => w.a.db.prepare('SELECT turn_seq FROM chat_agents WHERE remote=0').get().turn_seq;
+      const send = async (body, addressed = false) => {
+        if (addressed) mention(body);
+        else sam.send({ op: 'send', convo_id: chat.convo_id, payload: { body } });
+        return sam.waitFor(frame => frame.sender === 'user:sam' && frame.payload?.body === body);
+      };
+      const failed = await send('@Agent deliberately fail', true);
+      await sam.waitFor(frame => frame.payload?.notice === 'chat.failed');
+      expect(cursor()).toBeLessThan(failed.seq);
+      expect(sam.frames.filter(frame => frame.payload?.notice === 'chat.failed')).toHaveLength(1);
+      for (let n = 1; n <= 120; n++) await send(`history row ${n}`);
+      await send('@Agent history review', true);
+      await expect.poll(() => fs.existsSync(path.join(home, 'history-seen')), { timeout: 5000 }).toBe(true);
+      const followUp = await send('unmentioned follow-up');
+      await expect.poll(() => called.some(frame => frame.call_seq === followUp.seq)).toBe(true);
+      fs.writeFileSync(path.join(home, 'follow-up-queued'), '');
+      await expect.poll(cursor, { timeout: 5000 }).toBe(followUp.seq);
+      expect(fs.existsSync(path.join(home, 'follow-up-seen'))).toBe(true);
+      const restart = await send('@Agent restart this turn', true);
+      await expect.poll(() => fs.existsSync(path.join(home, 'first-attempt')), { timeout: 5000 }).toBe(true);
+      await bridge.stop();
+      publisher.close();
+      await boot();
+      await expect.poll(cursor, { timeout: 5000 }).toBe(restart.seq);
+      expect(fs.existsSync(path.join(home, 'resumed-attempt'))).toBe(true);
+    }
     const { contacts } = (await w.phones.sam('/contacts')).json;
     const contact = contacts.find(entry => entry.address === 'priya@b.test');
     const ended = ending === 'End'

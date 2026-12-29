@@ -235,6 +235,16 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(settings.enabledPlugins[source]).toBe(false);
   });
 
+  it('reports a CLI upgrade without rejecting its inventory or profile', async () => {
+    const onRejected = vi.fn();
+    const cli = fakeCli(init({ claude_code_version: '2.1.356' }));
+    const child = launchPeopleChat(record, { ...options, expectedVersion: cliVersion, onRejected, cli });
+    expect(await child.ready).toBe(false);
+    await child.closed;
+    expect(onRejected).toHaveBeenCalledExactlyOnceWith('version');
+    expect(fs.existsSync(path.join(record.folder, 'inventory-rejected'))).toBe(false);
+  });
+
   it('checks a fresh init per message and stops only on a mismatch', async () => {
     const onEvent = vi.fn();
     const cli = fakeCli([[init(), init(), init({ permissionMode: 'plan' })]], { exitAfter: 3 });

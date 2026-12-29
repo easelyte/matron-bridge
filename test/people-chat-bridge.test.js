@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -179,25 +182,90 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     await f.bridge.frame({ ...chat, event: 'ended' });
     expect((await check('ToolSearch', {})).status).toBe(403);
     await work;
-    expect(f.op).not.toHaveBeenCalled();
+    expect(f.op).toHaveBeenCalledWith(expect.objectContaining({ seen_seq: 4, outcome: 'failed' }));
   });
 
-  it('includes the mention past the first 50 rows and caps the displayed history', async () => {
-    const events = Array.from({ length: 60 }, (_, i) => row(i + 1, 'z'.repeat(1000)));
-    const f = setup({
-      fetchMessages: vi.fn(async (_id, after, limit) => [...events, mention(100)].filter(event => event.seq > after).slice(0, limit)),
-    });
-    await start(f);
+  it('keeps the newest history and pages further back with a bound cursor', async () => {
+    const rows = [...Array.from({ length: 120 }, (_, i) => row(i + 1, `line ${i + 1} ${'z'.repeat(500)}`)), mention(121)];
+    const f = setup({ fetchMessages: vi.fn(async (_id, after, limit) => rows.filter(event => event.seq > after).slice(0, limit)) });
+    const record = await start(f);
     const child = f.launches.at(-1);
-    const work = f.bridge.frame(called(100));
+    const work = f.bridge.frame(called(121));
     await vi.waitFor(() => expect(child.send).toHaveBeenCalled());
     const prompt = child.send.mock.calls[0][0];
     expect(prompt).toContain('Could you reply?');
+    expect(prompt).toContain('line 120 ');
+    expect(prompt).not.toContain('line 1 ');
+    expect(prompt).toMatch(/earlier messages/i);
     expect(prompt.length).toBeLessThan(25_000);
-    expect(f.fetchMessages.mock.calls).toEqual([[chat.convo_id, 0, 50], [chat.convo_id, 99, 1]]);
+    const recent = await request(f.bridge, record, '/agent-chat-read', { limit: 3 });
+    expect(recent.body.text).toContain('line 120 ');
+    const older = await request(f.bridge, record, '/agent-chat-read', { limit: 3, before_seq: 119 });
+    expect(older.body.text).toContain('line 118 ');
+    expect(older.body.text).not.toContain('line 119 ');
+    expect(older.body.text).toContain('before_seq');
     finish(child);
     await work;
+    expect(f.bridge.tokenFor(record.sessionId)).toBeNull();
     await f.bridge.stop();
+  });
+
+  it('accepts an unmentioned owner follow-up and refuses a peer-authored closing row', async () => {
+    const rows = [mention(4), row(8, 'Shorter please', 'user:sam'), row(12, 'Peer ask')];
+    const f = setup({ fetchMessages: async (_id, after, limit) => rows.filter(e => e.seq > after).slice(0, limit) });
+    await start(f);
+    const child = f.launches.at(-1);
+    const work = f.bridge.frame(called(8, 4));
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalledWith(expect.stringContaining('Shorter please')));
+    finish(child);
+    await work;
+    await f.bridge.frame(called(12, 8));
+    expect(child.send).toHaveBeenCalledTimes(1);
+    expect(f.op.mock.calls.map(([frame]) => [frame.seen_seq, frame.outcome])).toEqual([[8, 'ok'], [12, 'failed']]);
+  });
+
+  it('rechecks the installed version before a launch and caches only conclusive probes', async () => {
+    let installed = '2.1.355';
+    const f = setup({ version: async () => installed });
+    await f.bridge.capability();
+    installed = '2.1.356';
+    await f.bridge.start(chat);
+    expect(f.launch.mock.calls.map(([, options]) => options.expectedVersion)).toEqual(['2.1.355', '2.1.356', '2.1.356']);
+    await f.bridge.stop();
+    const failing = vi.fn(() => ({ ready: Promise.resolve(false), closed: Promise.resolve(), stop() {} }));
+    const first = setup({ launch: failing });
+    expect(await first.bridge.capability()).toBe(false);
+    expect(await first.bridge.capability()).toBe(false);
+    expect(failing).toHaveBeenCalledTimes(1);
+    const recovered = setup({ stateDir: first.stateDir });
+    expect(await recovered.bridge.capability()).toBe(true);
+    expect(recovered.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('backs off transient probes and remembers only a real inventory rejection', async () => {
+    let now = 100;
+    const rejected = vi.fn((_record, options) => {
+      if (now >= 3100) options.onRejected('inventory');
+      return { ready: Promise.resolve(false), closed: Promise.resolve(), stop() {} };
+    });
+    const f = setup({ launch: rejected, now: () => now });
+    expect(await f.bridge.capability()).toBe(false);
+    now = 1099;
+    f.bridge.retryOnActivity();
+    expect(rejected).toHaveBeenCalledTimes(1);
+    now = 1100;
+    f.bridge.retryOnActivity();
+    expect(await f.bridge.capability()).toBe(false);
+    expect(rejected).toHaveBeenCalledTimes(2);
+    now = 2100;
+    expect(await f.bridge.capability()).toBe(false);
+    expect(rejected).toHaveBeenCalledTimes(2);
+    now = 3100;
+    expect(await f.bridge.capability()).toBe(false);
+    expect(rejected).toHaveBeenCalledTimes(3);
+    const restarted = setup({ stateDir: f.stateDir });
+    expect(await restarted.bridge.capability()).toBe(false);
+    expect(restarted.launch).not.toHaveBeenCalled();
   });
 
   it('idle-stops, starts fresh after profile loss and sweeps old ended profiles on startup', async () => {
@@ -227,12 +295,14 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     expect(deliver).not.toHaveBeenCalled();
     expect(peopleChatRoomFrame({ peopleChat: chat }, called(), deliver)).toBe(true);
     expect(deliver).toHaveBeenCalledWith(called());
+    expect(peopleChatRoomFrame({ peopleChat: chat }, { ...called(), agent_ref: 'a_other' }, deliver)).toBe(true);
+    expect(deliver).toHaveBeenCalledTimes(1);
     await f.bridge.frame({ ...chat, event: 'ended' });
     expect(await f.bridge.start(chat)).toBe(false);
     expect(f.bridge.ordinaryRefusal({ data: { room_id: 'ordinary-room' } })).toBeNull();
   });
 
-  it('leaves a failed turn for the journal timeout and retries a lost completion without replaying text', async () => {
+  it('reports failure and remembers it across restart, and retries a lost completion without replaying text', async () => {
     const f = setup();
     await start(f);
     const first = f.launches.at(-1);
@@ -240,7 +310,13 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     await vi.waitFor(() => expect(first.send).toHaveBeenCalled());
     first.emit({ type: 'result', subtype: 'error', is_error: true });
     await failed;
-    expect(f.op).not.toHaveBeenCalled();
+    expect(f.op.mock.calls.map(([frame]) => [frame.seen_seq, frame.outcome])).toEqual([[4, 'failed']]);
+    const restarted = setup({ stateDir: f.stateDir });
+    await restarted.bridge.capability();
+    await restarted.bridge.frame(called(4));
+    expect(restarted.launch).not.toHaveBeenCalled();
+    expect(restarted.op).not.toHaveBeenCalled();
+    f.op.mockClear();
     f.op.mockResolvedValueOnce({ error: 'unavailable' });
     const work = f.bridge.frame(called(8));
     await vi.waitFor(() => {
@@ -254,6 +330,70 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     expect(child.send).toHaveBeenCalledTimes(1);
     expect(f.op.mock.calls.map(([frame]) => frame.seen_seq)).toEqual([8, 8]);
     await f.bridge.stop();
+  });
+
+  it('retains the per-sequence post count and waits for recovery before replaying a turn', async () => {
+    const f = setup();
+    const record = await start(f);
+    const work = f.bridge.frame(called());
+    await vi.waitFor(() => expect(f.launches.at(-1).send).toHaveBeenCalled());
+    for (let n = 0; n < 5; n++) expect((await request(f.bridge, record, '/agent-chat-send', { message: 'reply' })).status).toBe(200);
+    await f.bridge.stop();
+    await work;
+    let release;
+    const recover = vi.fn(() => new Promise(resolve => { release = resolve; }));
+    const restarted = setup({ stateDir: f.stateDir, recover });
+    await restarted.bridge.capability();
+    const resumed = restarted.bridge.frame(called());
+    await vi.waitFor(() => expect(recover).toHaveBeenCalled());
+    expect(restarted.launch).not.toHaveBeenCalled();
+    release(true);
+    await vi.waitFor(() => expect(restarted.launches.at(-1)?.send).toHaveBeenCalled());
+    const denied = await request(restarted.bridge, record, '/agent-chat-send', { message: 'sixth' });
+    expect(denied.status).toBe(403);
+    finish(restarted.launches.at(-1));
+    await resumed;
+    await restarted.bridge.stop();
+  });
+
+  it('stops a recorded orphan holding the Linux profile lock before it relaunches', async () => {
+    const f = setup();
+    const record = await start(f);
+    const turn = f.bridge.frame(called());
+    await vi.waitFor(() => expect(f.launches.at(-1).send).toHaveBeenCalled());
+    await f.bridge.stop();
+    await turn;
+    const lock = path.join(f.stateDir, 'people-chat-locks', createHash('sha256').update(chat.link_id).digest('hex'));
+    const orphan = spawn('flock', ['--nonblock', '--no-fork', lock, process.execPath, '-e',
+      "console.log('locked'); setInterval(() => {}, 1000);"], { cwd: path.join(record.folder, 'work') });
+    const closed = once(orphan, 'exit');
+    try {
+      await once(orphan.stdout, 'data');
+      const registry = path.join(f.stateDir, 'people-chat-bindings.json');
+      const saved = JSON.parse(fs.readFileSync(registry, 'utf8'));
+      const stat = fs.readFileSync(`/proc/${orphan.pid}/stat`, 'utf8');
+      saved[0].process = { pid: orphan.pid, start: stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] };
+      fs.writeFileSync(registry, JSON.stringify(saved));
+      const restarted = setup({ stateDir: f.stateDir });
+      await restarted.bridge.capability();
+      const resumed = restarted.bridge.frame(called());
+      expect(await closed).toEqual([null, 'SIGKILL']);
+      await vi.waitFor(() => expect(restarted.launches.at(-1)?.send).toHaveBeenCalled());
+      finish(restarted.launches.at(-1));
+      await resumed;
+      await restarted.bridge.stop();
+    } finally { orphan.kill('SIGKILL'); }
+  });
+
+  it('strips peer-name delimiters, line breaks and controls before making a banner', async () => {
+    const f = setup();
+    await f.bridge.capability();
+    await f.bridge.start({ ...chat, peer_label: 'pri]ya"» [​' });
+    const work = f.bridge.frame(called());
+    const child = f.launches.at(-1);
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalledWith(expect.stringMatching(/with priya\. priya reads/)));
+    finish(child);
+    await work;
   });
 
 });
