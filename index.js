@@ -7269,7 +7269,12 @@ function handleClaudeEvent(session, event) {
               const truncated = blockText.includes('[matron-tee: output truncated');
               const ecMatch = blockText.match(/exit code[: ]+(\d+)/i);
               const exitCode = ecMatch ? parseInt(ecMatch[1], 10) : (block.is_error ? 1 : 0);
-              opts = { exitCode, denied, truncated };
+              // Used only when the command left no tee log. The structured
+              // result describes the whole event, so it is this block's only
+              // when the event carries a single block.
+              const savedOutputPath = (userContent.length === 1
+                && (event.tool_use_result ?? event.toolUseResult)?.persistedOutputPath) || null;
+              opts = { exitCode, denied, truncated, resultText: blockText, savedOutputPath };
             }
             // Unconditional on every tool_result (fast-follow brief Item 4):
             // must NOT sit behind the liveOutputStore lookup below.
@@ -8981,7 +8986,7 @@ const TOOL_SNIPPET_READ_BYTES = 64 * 1024; // decode only the tail we snippet fr
 // gone immediately, then fires the upload/finalize off async — every stream
 // ends in exactly one finalize; the sync retirement is what makes a second
 // call for the same key a no-op.
-function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, truncated = false } = {}) {
+function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, truncated = false, resultText = null, savedOutputPath = null } = {}) {
   toolStreamPumps.delete(key);
   entry.pump.stop();
   const toolUseId = entry.messageRef;
@@ -9006,7 +9011,10 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
       let logSize = 0;
       // Only the user's own file at that name counts as the log
       // (lib/live-log-dir.js openOwnLiveLog); anything else reads as no log.
-      const handle = await openOwnLiveLog(entry.logPath);
+      // With no tee log (auto mode runs the command unwrapped), the full
+      // output Claude saved for a long result is read the same way.
+      const handle = await openOwnLiveLog(entry.logPath)
+        ?? (savedOutputPath ? await openOwnLiveLog(savedOutputPath) : null);
       if (handle) {
         try {
           const st = await handle.stat();
@@ -9022,7 +9030,13 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
         } catch { /* unreadable: finalize without it */ } finally {
           await handle.close().catch(() => {});
         }
-      } /* else denied / tee disabled at spawn: no log file — finalize anyway */
+      } else if (resultText) {
+        // No file: Claude's own result is the record. When Claude saved the
+        // full output elsewhere, resultText is only a preview, so its size is
+        // unknown and the completeness check below withholds it.
+        logBuf = Buffer.from(resultText, 'utf8');
+        logSize = savedOutputPath ? Infinity : logBuf.length;
+      } /* else no output at all — finalize anyway */
       // A tail slice can begin inside a secret whose key/header was discarded.
       // Withhold incomplete logs; otherwise redact the complete record BEFORE
       // producing either a download or a snippet. Never upload raw log bytes.

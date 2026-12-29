@@ -28,6 +28,10 @@ export function rewriteCommand({ command, nodeBin, teeBin, logPath }) {
 export function hookOutput(input, { env = process.env, nodeBin = process.execPath, hooksDir } = {}) {
   if (env.MATRON_BASH_TEE_ENABLED !== '1') return null;
   if (!input || input.tool_name !== 'Bash') return null;
+  // Auto mode reviews the command before this hook runs, and refuses to run one
+  // that changed after the review. Leave it alone: the bridge then publishes the
+  // output from Claude's own tool result (index.js finalizeToolStreamEntry).
+  if (input.permission_mode === 'auto') return null;
   const command = input.tool_input?.command;
   const toolUseId = input.tool_use_id;
   if (typeof command !== 'string' || !command || typeof toolUseId !== 'string' || !toolUseId) return null;
