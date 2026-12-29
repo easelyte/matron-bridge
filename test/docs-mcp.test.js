@@ -59,6 +59,20 @@ describe('Docs MCP discovery and calls', () => {
     expect(calls.mock.calls).toEqual([['/docs/available', 'sample-token', {}]]);
   });
 
+  it('offers Docs when the bridge takes more than a second to answer', async () => {
+    await start({ available: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return { status: 204 };
+    } });
+    const discovered = (await client.listTools()).tools.filter((tool) => tool.name.startsWith('docs_'));
+    expect(discovered.map((tool) => tool.name).sort()).toEqual(names);
+  });
+
+  it('starts without Docs when the bridge never answers', async () => {
+    await start({ available: () => new Promise(() => {}) });
+    expect((await client.listTools()).tools.filter((tool) => tool.name.startsWith('docs_'))).toEqual([]);
+  }, 15_000);
+
   it.each(['claude', 'codex'])('offers Docs on a detached %s spawn when journal registration lags', async (agent) => {
     const roomId = 'session-room';
     const convoId = 'detached-chat';
