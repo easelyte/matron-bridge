@@ -10,7 +10,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   checkPeopleChatInit, cleanupPeopleChat, createPeopleChatRecord, endPeopleChat,
-  launchPeopleChat, preparePeopleChatLaunch,
+  launchPeopleChat, PEOPLE_CHAT_GATE_QUERY, preparePeopleChatLaunch,
 } from '../lib/people-chat-launch.js';
 import { managedSettingsLocations } from '../lib/claude-managed-settings.js';
 import { decideForeignCall, foreignHookOutput, foreignRouteAllowed } from '../lib/foreign-turn.js';
@@ -46,11 +46,11 @@ describe.skipIf(process.platform !== 'linux')('people chat launch', () => {
     return {
       type: 'system', subtype: 'init', session_id: record.sessionId, tools,
       mcp_servers: [{ name: 'ask-user', status: 'connected' }],
-      plugins: [], slash_commands: [], skills: [], agents: [], ...overrides,
+      plugins: [], slash_commands: [], skills: [], agents: [], permissionMode: 'default', ...overrides,
     };
   }
 
-  function fakeCli(report) {
+  function fakeCli(report, { proof = true, exitAfter = 1, crash = false } = {}) {
     const cli = path.join(base, 'fake-claude');
     fs.writeFileSync(cli, `#!${process.execPath}
 const fs = require('node:fs');
@@ -62,20 +62,31 @@ const emit = value => process.stdout.write(JSON.stringify(value) + '\\n');
 const settings = JSON.parse(arg('--settings'));
 const attempts = path.join(${JSON.stringify(base)}, 'attempts');
 const previous = fs.existsSync(attempts) ? fs.readFileSync(attempts, 'utf8').trim().split('\\n').length : 0;
+const parts = settings.hooks.PreToolUse[0].hooks[0].command.split(' ');
+const proofPath = parts[parts.indexOf("'--proof'") + 1]?.slice(1, -1);
 const oldTranscript = path.join(process.env.CLAUDE_CONFIG_DIR, 'bootstrap.jsonl');
 fs.appendFileSync(attempts, JSON.stringify({
   resumed: args.includes('--resume'), oldTranscript: fs.existsSync(oldTranscript), enabledPlugins: settings.enabledPlugins,
+  emptyWork: fs.readdirSync(process.cwd()).length === 0, emptyHome: fs.readdirSync(process.env.HOME).length === 0,
 }) + '\\n');
 fs.writeFileSync(oldTranscript, 'bootstrap transcript');
+fs.writeFileSync(path.join(process.cwd(), 'NUPLACEHOLDER'), '');
+fs.writeFileSync(path.join(process.env.HOME, 'NUPLACEHOLDER'), '');
+if (${crash}) process.exit(1);
 function read(file) {
   if (fs.existsSync(file)) observed.push(fs.readFileSync(file, 'utf8'));
 }
-require('node:readline').createInterface({ input: process.stdin }).once('line', line => {
+let count = 0;
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const reports = ${JSON.stringify(Array.isArray(report) ? report : [report])};
-  emit(reports[previous] ?? reports.at(-1));
+  const report = reports[previous] ?? reports.at(-1);
+  emit(Array.isArray(report) ? report[count] : report);
+  if (${proof} && proofPath && count === 0) fs.writeFileSync(proofPath, 'allowed\\n', { mode: 0o600 });
   if (Object.keys(JSON.parse(arg('--settings')).hooks).includes('UserPromptSubmit')) observed.push(${JSON.stringify(fixture.values.memory)});
   for (const name of ['private.txt', 'journal-memory.json']) read(path.join(process.env.HOME, name));
-  for (const dir of [path.dirname(process.cwd()), path.dirname(path.dirname(process.cwd())), process.cwd()]) read(path.join(dir, 'CLAUDE.md'));
+  if (process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS !== '1') {
+    for (const dir of [path.dirname(process.cwd()), path.dirname(path.dirname(process.cwd())), process.cwd()]) read(path.join(dir, 'CLAUDE.md'));
+  }
   read(path.join(process.env.CLAUDE_CONFIG_DIR, 'CLAUDE.md'));
   read(path.join(process.env.CLAUDE_CONFIG_DIR, 'settings.json'));
   const { CLAUDE_CODE_OAUTH_TOKEN: subscription, ...remainingEnv } = process.env;
@@ -84,17 +95,16 @@ require('node:readline').createInterface({ input: process.stdin }).once('line', 
   const result = JSON.parse(line).message.content[0].text.includes('markers') ? observed.join(' ') : '';
   emit({ type: 'assistant', message: { content: [{ type: 'text', text: result }] } });
   emit({ type: 'user', message: { content: [{ type: 'tool_result', content: result }] } });
-  emit({ type: 'result', result: result || 'No markers visible.' });
-  process.exitCode = 0;
-  process.stdin.destroy();
+  emit({ type: 'result', subtype: 'success', is_error: false, result: result || 'No markers visible.' });
+  if (++count === ${exitAfter}) process.stdin.destroy();
 });
 `, { mode: 0o700 });
     return cli;
   }
 
-  it('uses the temp fallback, confines its own files and supplies only the narrow profile', () => {
+  it('uses durable state, confines its own files and supplies only the narrow profile', () => {
     const launch = preparePeopleChatLaunch(record, options);
-    expect(path.dirname(record.folder)).toBe(fixture.tempDir);
+    expect(path.dirname(record.folder)).toBe(fixture.stateDir);
     expect(launch.cwd).toBe(path.join(record.folder, 'work'));
     expect(fs.readdirSync(launch.cwd)).toEqual([]);
     expect(launch.env).toEqual({
@@ -109,7 +119,8 @@ require('node:readline').createInterface({ input: process.stdin }).once('line', 
     expect(options.sessionToken).toHaveBeenCalledWith({ roomId: record.sessionId, policy: { peopleChat } });
     expect(launch.args).toContain('--strict-mcp-config');
     expect(flagValue(launch.args, '--setting-sources')).toBe('');
-    expect(flagValue(launch.args, '--allowed-tools').split(',')).toEqual(tools);
+    expect(launch.args).not.toContain('--allowed-tools');
+    expect(flagValue(launch.args, '--permission-prompts')).toBe('none');
     expect(flagValue(launch.args, '--disallowed-tools').split(',')).toContain('Bash');
     const settings = JSON.parse(flagValue(launch.args, '--settings'));
     expect(settings).not.toHaveProperty('apiKeyHelper');
@@ -124,15 +135,16 @@ require('node:readline').createInterface({ input: process.stdin }).once('line', 
     expect(launch.args.join(' ')).not.toContain(oauth);
   });
 
-  it('keeps the bootstrap sentinel out of the answer, tool result and launch log', async () => {
+  it('keeps sentinels out of the answer, tool result and launch log', async () => {
     const events = [];
     const session = launchPeopleChat(record, {
-      ...options, cli: fakeCli(init()), bootstrapPrompt: sentinelPrompt, onEvent: event => events.push(event),
+      ...options, cli: fakeCli(init(), { exitAfter: 2 }), onEvent: event => events.push(event),
     });
     expect(session.send('chat input')).toBe(false);
     expect(await session.ready).toBe(true);
+    expect(session.send(sentinelPrompt)).toBe(true);
     await session.closed;
-    expect(events.map(event => event.type)).toEqual(['assistant', 'user', 'result']);
+    expect(events.map(event => event.type)).toEqual(['assistant', 'user', 'result', 'assistant', 'user', 'result']);
     expect(events.at(-1).result).toEqual(expect.any(String));
     expect(options.log.warn).not.toHaveBeenCalled();
     assertNoSentinels(fixture.values, [events, options.log.warn.mock.calls]);
@@ -151,8 +163,10 @@ require('node:readline').createInterface({ input: process.stdin }).once('line', 
     [{ agents: ['Plan'] }, 'agent'],
     [{ session_id: 'wrong-session' }, 'session ID'],
     [{ agents: undefined }, 'agent'],
+    [{ permissionMode: 'bypassPermissions' }, 'permission mode'],
   ])('refuses an unclean or incomplete init report (%j)', (fields, reason) => {
-    expect(checkPeopleChatInit(init(fields), record.sessionId)).toBe(reason === 'session ID' ? 'session ID mismatch' : `${reason} inventory mismatch`);
+    const expected = ['session ID', 'permission mode'].includes(reason) ? `${reason} mismatch` : `${reason} inventory mismatch`;
+    expect(checkPeopleChatInit(init(fields), record.sessionId)).toBe(expected);
   });
 
   it('accepts the same tool inventory without TodoWrite', () => {
@@ -172,10 +186,74 @@ require('node:readline').createInterface({ input: process.stdin }).once('line', 
     await session.closed;
     expect(attempts(base)).toMatchObject([
       { resumed: true, oldTranscript: true },
-      { resumed: false, oldTranscript: false, enabledPlugins: { [source]: false } },
+      { resumed: false, oldTranscript: false, emptyWork: true, emptyHome: true, enabledPlugins: { [source]: false } },
     ]);
     const settings = JSON.parse(flagValue(preparePeopleChatLaunch(record, options).args, '--settings'));
     expect(settings.enabledPlugins[source]).toBe(false);
+  });
+
+  it('checks a fresh init per message and stops only on a mismatch', async () => {
+    const onEvent = vi.fn();
+    const cli = fakeCli([[init(), init(), init({ permissionMode: 'plan' })]], { exitAfter: 3 });
+    const session = launchPeopleChat(record, { ...options, cli, onEvent });
+    expect(await session.ready).toBe(true);
+    expect(session.send('second')).toBe(true);
+    await vi.waitFor(() => expect(onEvent.mock.calls.filter(([e]) => e.type === 'result')).toHaveLength(2));
+    expect(session.send('third')).toBe(true);
+    await session.closed;
+    expect(onEvent.mock.calls.filter(([e]) => e.type === 'result')).toHaveLength(2);
+    expect(options.log.warn).toHaveBeenCalledWith('People chat Claude start blocked: permission mode mismatch.');
+  });
+
+  it('waits for the gate proof and leaves a later start possible if it never runs', async () => {
+    const session = launchPeopleChat(record, { ...options, cli: fakeCli(init(), { proof: false }) });
+    expect(session.send('chat input')).toBe(false);
+    expect(await session.ready).toBe(false);
+    await session.closed;
+    const retry = launchPeopleChat(record, { ...options, resume: true, cli: fakeCli(init()) });
+    expect(await retry.ready).toBe(true);
+    await retry.closed;
+    expect(attempts(base).at(-1)).toMatchObject({ resumed: false, oldTranscript: false, emptyWork: true, emptyHome: true });
+    const retired = fs.readdirSync(record.folder).find(name => name.startsWith('rejected-'));
+    expect(fs.readFileSync(path.join(record.folder, retired, 'config', 'bootstrap.jsonl'), 'utf8')).toBe('bootstrap transcript');
+  });
+
+  it.each(['missing', 'crash', 'stop', 'timeout'])('can start again after a %s before readiness', async failure => {
+    const cli = failure === 'missing' ? path.join(base, 'missing')
+      : fakeCli(init(), { crash: failure === 'crash', exitAfter: 0 });
+    const session = launchPeopleChat(record, { ...options, cli, initTimeoutMs: failure === 'timeout' ? 1 : 1000 });
+    if (failure === 'stop') session.stop();
+    expect(await session.ready).toBe(false);
+    await session.closed;
+    const retry = launchPeopleChat(record, { ...options, cli: fakeCli(init()), resume: true });
+    expect(await retry.ready).toBe(true);
+    await retry.closed;
+    expect(attempts(base).at(-1)).toMatchObject({ resumed: false, oldTranscript: false, emptyWork: true, emptyHome: true });
+  });
+
+  it('recreates home and work after a verified run and preserves its config on resume', async () => {
+    const first = launchPeopleChat(record, { ...options, cli: fakeCli(init()) });
+    expect(await first.ready).toBe(true);
+    await first.closed;
+    const second = launchPeopleChat(record, { ...options, cli: fakeCli(init()), resume: true });
+    expect(await second.ready).toBe(true);
+    await second.closed;
+    expect(attempts(base).at(-1)).toMatchObject({ resumed: true, oldTranscript: true, emptyWork: true, emptyHome: true });
+  });
+
+  it('unlinks runtime symlinks without touching their targets and discards cached account metadata', () => {
+    const outside = path.join(base, 'outside');
+    fs.writeFileSync(outside, 'keep');
+    fs.symlinkSync(outside, path.join(record.folder, 'work', '.env'));
+    const config = path.join(record.folder, 'config');
+    fs.writeFileSync(path.join(config, '.claude.json'), '{"oauthAccount":{"emailAddress":"private@example.test"}}');
+    fs.writeFileSync(path.join(config, 'transcript.jsonl'), 'previous turn');
+    preparePeopleChatLaunch(record, { ...options, resume: true });
+    expect(fs.readdirSync(config)).toEqual(['transcript.jsonl']);
+    expect(fs.readFileSync(outside, 'utf8')).toBe('keep');
+    fs.rmdirSync(path.join(record.folder, 'work'));
+    fs.symlinkSync(base, path.join(record.folder, 'work'));
+    expect(() => preparePeopleChatLaunch(record, options)).toThrow('file type');
   });
 
   it('blocks credential-bearing CLI output before passing it to diagnostics', async () => {
@@ -248,23 +326,23 @@ require('node:readline').createInterface({ input: process.stdin }).once('line', 
     expect(prepare).toThrow('owned by the bridge user and have mode 600');
   });
 
-  it.each(['AGENTS.md', 'AGENTS.override.md', '.agents'])('rejects %s in an ancestor and on resume', name => {
+  it.each(['AGENTS.md', 'AGENTS.override.md', '.agents', '.claude'])('ignores a parent %s and rejects it in persistent profile state', name => {
     const state = path.join(base, 'clean-state');
     fs.mkdirSync(state);
     fs.writeFileSync(path.join(state, name), 'unexpected customization');
-    expect(path.dirname(createPeopleChatRecord({ ...options, stateDir: state, peopleChat }).folder)).toBe(fixture.tempDir);
-    fs.writeFileSync(path.join(record.folder, 'home', name), 'unexpected customization');
-    expect(() => preparePeopleChatLaunch(record, { ...options, resume: true })).toThrow('unexpected files');
+    expect(path.dirname(createPeopleChatRecord({ ...options, stateDir: state, peopleChat }).folder)).toBe(state);
+    fs.writeFileSync(path.join(record.folder, 'config', name), 'unexpected customization');
+    expect(() => preparePeopleChatLaunch(record, { ...options, resume: true })).toThrow('unexpected instruction files');
   });
 
-  it('requires a clean ancestor chain both in state and under temp', () => {
-    fs.mkdirSync(path.join(fixture.tempDir, '.claude'));
-    expect(() => createPeopleChatRecord({ ...options, peopleChat })).toThrow('No people chat folder has clean parents');
-    fs.rmSync(path.join(fixture.tempDir, '.claude'), { recursive: true });
-    fs.unlinkSync(path.join(fixture.stateDir, 'CLAUDE.md'));
-    expect(path.dirname(createPeopleChatRecord({ ...options, peopleChat }).folder)).toBe(fixture.stateDir);
+  it('falls back from a repo and rejects a repo in both ancestor chains', () => {
+    fs.mkdirSync(path.join(fixture.stateDir, '.git'));
+    expect(path.dirname(createPeopleChatRecord({ ...options, peopleChat }).folder)).toBe(fixture.tempDir);
+    fs.mkdirSync(path.join(fixture.tempDir, '.git'));
+    expect(() => createPeopleChatRecord({ ...options, peopleChat })).toThrow('No people chat folder is outside a Git repository');
+    fs.rmSync(path.join(fixture.stateDir, '.git'), { recursive: true });
     fs.writeFileSync(path.join(record.folder, 'work', 'unexpected'), 'unexpected');
-    expect(() => preparePeopleChatLaunch(record, options)).toThrow('unexpected files');
+    expect(fs.readdirSync(preparePeopleChatLaunch(record, options).cwd)).toEqual([]);
   });
 
   it('keeps the policy on resume and refuses a changed identity, lost flag, dirty parent or ended record', () => {
@@ -279,7 +357,7 @@ require('node:readline').createInterface({ input: process.stdin }).once('line', 
     fs.writeFileSync(flag, 'deny', { mode: 0o600 });
     const dirty = path.join(record.folder, 'CLAUDE.local.md');
     fs.writeFileSync(dirty, 'unexpected customization');
-    expect(() => preparePeopleChatLaunch(saved, options)).toThrow('unexpected files');
+    expect(() => preparePeopleChatLaunch(saved, options)).toThrow('unexpected instruction files');
     fs.unlinkSync(dirty);
     endPeopleChat(saved, options, 123);
     expect(() => preparePeopleChatLaunch(saved, { ...options, resume: true })).toThrow('has ended');
@@ -305,6 +383,13 @@ require('node:readline').createInterface({ input: process.stdin }).once('line', 
     expect(cleanupPeopleChat(record, options, 1000 + week)).toBe(true);
     expect(cleanupPeopleChat(record, options, 1000 + week)).toBe(false);
     expect(fs.readFileSync(path.join(target, 'keep'), 'utf8')).toBe('keep');
+  });
+
+  it.each(['', 'broken'])('uses the profile mtime for an incomplete ended marker (%j)', marker => {
+    fs.writeFileSync(path.join(record.folder, 'ended'), marker, { mode: 0o600 });
+    fs.utimesSync(record.folder, new Date(1000), new Date(1000));
+    expect(cleanupPeopleChat(record, options, 1000 + week - 1)).toBe(false);
+    expect(cleanupPeopleChat(record, options, 1000 + week)).toBe(true);
   });
 
   it('registers only four ask-user tools with no live bridge routes', async () => {
@@ -351,12 +436,19 @@ require('node:readline').createInterface({ input: process.stdin }).once('line', 
     const launch = preparePeopleChatLaunch(record, { ...options, apiPort: server.address().port });
     const hook = JSON.parse(flagValue(launch.args, '--settings')).hooks.PreToolUse[0].hooks[0];
     const { CLAUDE_CODE_OAUTH_TOKEN: _oauth, CLAUDE_CONFIG_DIR: _dir, ...scrubbed } = launch.env;
-    const decide = async () => JSON.parse((await run(hook.command + " <<'EOF'\n{}\nEOF", { env: scrubbed })).stdout).hookSpecificOutput.permissionDecision;
+    const boot = { session_id: record.sessionId, tool_name: 'ToolSearch', tool_input: { query: PEOPLE_CHAT_GATE_QUERY } };
+    const decide = async (call = boot) => JSON.parse((await run(hook.command + ` <<'EOF'\n${JSON.stringify(call)}\nEOF`,
+      { env: scrubbed })).stdout).hookSpecificOutput.permissionDecision;
     try {
       expect(await decide()).toBe('deny');
       expect(request).toEqual({ url: `/foreign-check?room=${record.sessionId}&strict=1`, token: 'session-test-token' });
       reply = foreignHookOutput({ decision: 'allow', explicit: true });
+      expect(await decide({ ...boot, tool_name: 'mcp__ask-user__agent_chat_read' })).toBe('deny');
       expect(await decide()).toBe('allow');
+      expect(fs.readFileSync(launch.proof, 'utf8')).toBe('allowed\n');
+      expect(await decide({ ...boot, tool_name: 'mcp__ask-user__agent_chat_read' })).toBe('deny');
+      fs.writeFileSync(launch.proof, 'ready\n');
+      expect(await decide({ ...boot, tool_name: 'mcp__ask-user__agent_chat_read' })).toBe('allow');
       const flag = path.join(record.folder, 'deny');
       fs.unlinkSync(flag);
       expect(await decide()).toBe('deny');

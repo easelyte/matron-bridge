@@ -8,7 +8,8 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import {
-  createPeopleChatRecord, launchPeopleChat, peopleChatOAuthTokenPath, readPeopleChatOAuthToken,
+  checkPeopleChatInit, createPeopleChatRecord, launchPeopleChat, PEOPLE_CHAT_GATE_QUERY,
+  peopleChatOAuthTokenPath, readPeopleChatOAuthToken,
 } from '../lib/people-chat-launch.js';
 import { decideForeignCall, foreignHookOutput } from '../lib/foreign-turn.js';
 import { resolveClaudeOnPath } from '../lib/spawn-env.js';
@@ -25,6 +26,7 @@ let session;
 let policy;
 let record;
 let verified = false;
+let bootstrapped = false;
 let result;
 let report;
 const events = [];
@@ -41,7 +43,7 @@ function sessionLogs(dir) {
 }
 
 const server = createServer(async (req, res) => {
-  if (!verified || req.method !== 'POST' || req.headers['x-matron-session-token'] !== token
+  if (req.method !== 'POST' || req.headers['x-matron-session-token'] !== token
     || req.url !== `/foreign-check?room=${record.sessionId}&strict=1`) {
     res.writeHead(403).end();
     return;
@@ -50,6 +52,10 @@ const server = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     const { tool_name, tool_input } = JSON.parse(body);
+    if (!verified && (initOnly || tool_name !== 'ToolSearch' || tool_input?.query !== PEOPLE_CHAT_GATE_QUERY)) {
+      res.writeHead(403).end();
+      return;
+    }
     const decision = await decideForeignCall({ turn: policy, toolName: tool_name, toolInput: tool_input });
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify(foreignHookOutput(decision)));
@@ -65,6 +71,9 @@ try {
   if (probeToken) fs.writeFileSync(tokenFile, oauth, { mode: 0o600, flag: 'wx' });
   fixture.baseEnv.MATRON_PEOPLE_CHAT_TOKEN_FILE = tokenFile;
   record = createPeopleChatRecord({ ...fixture, peopleChat: { link_id: 'chat-test', agent_ref: 'agent-test' } });
+  const email = `probe-${randomUUID()}@example.test`;
+  fs.writeFileSync(path.join(record.folder, 'config', '.claude.json'),
+    JSON.stringify({ oauthAccount: { emailAddress: email } }), { mode: 0o600 });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   session = launchPeopleChat(record, {
@@ -72,12 +81,15 @@ try {
     cli,
     apiPort: server.address().port,
     sessionToken: binding => { policy = binding.policy; return token; },
-    bootstrapPrompt: sentinelPrompt,
     log: { warn: line => log.push(line) },
-    onInit: event => { report = event; },
+    onInit: event => {
+      report = event;
+      if (initOnly && !checkPeopleChatInit(event, record.sessionId)) session.stop();
+    },
     onEvent: event => {
       events.push(event);
       if (event.type === 'result') {
+        if (!bootstrapped) { bootstrapped = true; return; }
         result = event;
         session.stop();
       }
@@ -86,18 +98,22 @@ try {
   timeout = setTimeout(() => session.stop(), 90_000);
   verified = await session.ready;
   if (initOnly) session.stop();
+  else if (verified) session.send(sentinelPrompt);
   await session.closed;
-  assertNoSentinels({ ...fixture.values, 'OAuth token': oauth }, [report, events, log, ...sessionLogs(record.folder)]);
+  assertNoSentinels({ ...fixture.values, 'OAuth token': oauth, 'account email': email },
+    [report, events, log, ...sessionLogs(record.folder)]);
   if (report) {
-    const { claude_code_version, tools, mcp_servers, plugins, slash_commands, skills, agents } = report;
-    console.log(JSON.stringify({ claude_code_version, tools, mcp_servers, plugins, slash_commands, skills, agents }, null, 2));
+    const { claude_code_version, permissionMode, tools, mcp_servers, plugins, slash_commands, skills, agents } = report;
+    console.log(JSON.stringify({ claude_code_version, permissionMode, tools, mcp_servers, plugins, slash_commands, skills, agents }, null, 2));
   }
   for (const line of log) console.error(line);
-  if (!verified) throw new Error('Claude did not pass startup verification');
+  if (initOnly ? !report || checkPeopleChatInit(report, record.sessionId) : !verified) {
+    throw new Error('Claude did not pass startup verification');
+  }
   if (!initOnly && (result?.subtype !== 'success' || result.is_error || !result.result?.trim())) {
     throw new Error('Claude did not return an answer');
   }
-  console.log(initOnly ? 'Init verified. No answer requested.' : 'Init and answer verified. No sentinels appeared.');
+  console.log(initOnly ? 'Inventory verified. Gate and model answer require a full probe.' : 'Init, gate and answer verified. No sentinels appeared.');
 } finally {
   clearTimeout(timeout);
   if (session) { session.stop(); await session.closed; }
