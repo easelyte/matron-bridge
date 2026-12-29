@@ -278,7 +278,6 @@ import {
 import { processShowFile } from './lib/show-file-handler.js';
 import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
 import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatRoomFrame, peopleChatRouteError } from './lib/people-chat-bridge.js';
-import { createPublishRedactor } from './lib/redact.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
 import { createSessionStateLatch } from './lib/journal-session-state.js';
 import { createBackgroundScanner, backgroundScanEligible, BACKGROUND_SETTLE_MS } from './lib/background-scan.js';
@@ -1812,7 +1811,6 @@ const peopleChats = createPeopleChatBridge({
   checkAllowed: () => !shuttingDown && !outsideWorkRefused(),
   fetchMessages: (...args) => journalPublisher.fetchPeopleChatMessages(...args),
   op: (frame) => journalPublisher.requestPeopleChat(frame),
-  redact: createPublishRedactor({ throwOnOversize: true }),
   onCapabilityChange: enabled => {
     peopleChatCapability = enabled;
     journalPublisher.refreshFeatures();

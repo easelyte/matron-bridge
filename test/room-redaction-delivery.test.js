@@ -31,7 +31,7 @@ function setup({ broken = false } = {}) {
     roomDelivery: { deliver: vi.fn(), pendingCount: () => 0 }, roomReplyWaiters: { resolve: vi.fn() },
     maybeFlushRoomDelivery: vi.fn(), roomEchoLabel: () => null, roomFrameDisposition,
     journalResumeRoom: vi.fn(() => { env.sessions.set(session.roomId, session); return session; }),
-    ROOM_WAKE_NOTICE: 'Waking', debug: vi.fn(), orphanRoomBinding: vi.fn(), replyWaiterKey: () => 'waiter',
+    peopleChatRoomFrame: () => false, deliverPeopleChatFrame: vi.fn(), ROOM_WAKE_NOTICE: 'Waking', debug: vi.fn(), orphanRoomBinding: vi.fn(), replyWaiterKey: () => 'waiter',
     guardRoomMetadata: createRoomMetadataGuard({ redact }), guardRoomInvite: createRoomInviteGuard({ redact }),
     personOfSender: () => null, journalPublisher: { identity: () => ({ name: 'local' }), fetchMessages: vi.fn(async () => ({ events: [] })), publishText: vi.fn() },
     accountLock: { isLocked: () => false }, agentRooms: { get: () => room, record: vi.fn(), setState: vi.fn(), setMuted: vi.fn(), isMuted: () => false },

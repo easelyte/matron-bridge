@@ -193,7 +193,7 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     expect(f.bridge.ordinaryRefusal({ pathname: '/agent-chat-invite', data: { target_convo_id: chat.convo_id } }).body.error)
       .toBe('Only people start people chats.');
     expect((await request(f.bridge, record, '/agent-chat-read')).body.text).toContain("priya's agent said:");
-    expect((await request(f.bridge, record, '/foreign-notice', { text: 'private-value' })).body.message).toBe('Sent to sam as a card.');
+    expect((await request(f.bridge, record, '/foreign-notice', { text: 'private-value' })).body.message).toBe('Sent to sam as a card.\nSecret text was masked before sending.');
     expect((await request(f.bridge, record, '/foreign-action-request', { what: 'private-value', why: 'private-value' })).status).toBe(200);
     for (let n = 0; n < 5; n++) expect((await request(f.bridge, record, '/agent-chat-send', { message: 'private-value' })).status).toBe(200);
     expect((await request(f.bridge, record, '/agent-chat-send', { message: 'sixth' })).status).toBe(403);
@@ -217,6 +217,24 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     expect((await request(f.bridge, record, '/agent-chat-send', { message: 'secret' })).status).toBe(503);
     expect(op).not.toHaveBeenCalled();
     expect((await request(f.bridge, record, '/agent-chat-send', { message: 'long' })).body.error).toBe('That message is too long.');
+    finish(child);
+    await work;
+  });
+
+  it('checks posts and cards with the rules for text that leaves for someone else, and tells the agent', async () => {
+    const f = setup({ redact: undefined });
+    const record = await start(f);
+    const child = f.launches.at(-1);
+    const work = f.bridge.frame(called());
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalled());
+    const post = await request(f.bridge, record, '/agent-chat-send', { message: 'curl -u sam:fixture-only-value https://example.com' });
+    const card = await request(f.bridge, record, '/foreign-notice', { text: 'Header is Cookie: sid=fixture-only-value' });
+    const plain = await request(f.bridge, record, '/agent-chat-send', { message: 'Nothing private here.' });
+    expect(post.status).toBe(200);
+    expect(post.body.message).toBe('Sent.\nSecret text was masked before sending.');
+    expect(card.body.message).toContain('Secret text was masked before sending.');
+    expect(plain.body.message).toBe('Sent.');
+    expect(JSON.stringify(f.op.mock.calls)).not.toContain('fixture-only-value');
     finish(child);
     await work;
   });
