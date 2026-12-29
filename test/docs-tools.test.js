@@ -88,6 +88,42 @@ describe('Docs authority', () => {
     expect(f).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['cannot be reached', () => { throw new Error('socket closed'); }],
+    ['has a server error', () => json({ error: 'busy' }, 503)],
+  ])('asks once more when the journal %s for a moment', async (_, fail) => {
+    const f = vi.fn(() => json({ docs: [] })).mockImplementationOnce(fail);
+    const { handle } = setup(f);
+    expect(await handle('available', {})).toEqual({ status: 204 });
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+
+  it('hides the tools when the journal still cannot be reached after rechecking', async () => {
+    const f = vi.fn(() => { throw new Error('socket closed'); });
+    const { handle } = setup(f);
+    expect(await handle('available', {})).toMatchObject({ status: 404 });
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits up to four seconds for a busy journal', async () => {
+    vi.useFakeTimers();
+    try {
+      const answerAfter = (ms) => vi.fn((_, { signal }) => new Promise((resolve, reject) => {
+        setTimeout(() => resolve(json({ docs: [] })), ms);
+        signal.addEventListener('abort', () => reject(signal.reason));
+      }));
+      for (const [ms, status] of [[3500, 204], [4500, 404]]) {
+        const f = answerAfter(ms);
+        const result = setup(f).handle('available', {});
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(await result).toMatchObject({ status });
+        expect(f).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps discovery valid when the first owner turn starts during the check', async () => {
     const f = vi.fn(() => {
       session.currentTurn = {};

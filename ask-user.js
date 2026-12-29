@@ -1949,7 +1949,9 @@ async function docsAvailable() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: '{}',
-      signal: AbortSignal.timeout(1000),
+      // Longer than the bridge gives the journal (lib/docs-tools.js), and well
+      // within the time an agent allows an MCP server to start.
+      signal: AbortSignal.timeout(5000),
     });
     if (res.status === 204) return {};
     if (res.status === 200) return { canAskShare: (await res.json())?.can_ask_share === true };

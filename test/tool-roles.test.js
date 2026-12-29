@@ -66,6 +66,9 @@ describe('Claude spawn tool role', () => {
 async function listTools(role) {
   vi.resetModules();
   vi.stubEnv('BRIDGE_TOOL_ROLE', role);
+  // Inside a bridge session this names the live bridge, whose answer would
+  // decide whether the Docs tools are listed.
+  vi.stubEnv('MATRON_BRIDGE_API_HEADER_FILE', '');
   const [transport, serverTransport] = InMemoryTransport.createLinkedPair();
   vi.doMock('@modelcontextprotocol/sdk/server/stdio.js', () => ({
     StdioServerTransport: class {
