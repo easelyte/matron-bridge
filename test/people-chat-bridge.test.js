@@ -566,6 +566,52 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     await f.bridge.stop();
   });
 
+  it.each([false, true])('replays a notice-only turn after restart (legacy acknowledgement: %s)', async legacy => {
+    const f = setup();
+    const record = await start(f);
+    const child = f.launches.at(-1);
+    const work = f.bridge.frame(called());
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalled());
+    expect((await request(f.bridge, record, '/foreign-notice', { text: 'notice' })).status).toBe(200);
+    await f.bridge.stop();
+    await work;
+    if (legacy) {
+      const file = path.join(f.stateDir, 'people-chat-bindings.json');
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      saved[0].calls[0].cardConfirmed = true;
+      fs.writeFileSync(file, JSON.stringify(saved));
+    }
+    const restarted = setup({ stateDir: f.stateDir });
+    try {
+      await restarted.bridge.capability();
+      const replay = restarted.bridge.frame(called());
+      await vi.waitFor(() => expect(restarted.launches.at(-1)?.send).toHaveBeenCalled());
+      expect(restarted.op).not.toHaveBeenCalled();
+      expect((await request(restarted.bridge, record, '/agent-chat-send', { message: 'reply' })).status).toBe(200);
+      finish(restarted.launches.at(-1));
+      await replay;
+      expect(restarted.op.mock.calls.map(([frame]) => frame.op)).toEqual(['people_chat_post', 'people_chat_turn']);
+    } finally { await restarted.bridge.stop(); }
+  });
+
+  it('settles an action request after restart because it posted an acknowledgement', async () => {
+    const f = setup();
+    const record = await start(f);
+    const child = f.launches.at(-1);
+    const work = f.bridge.frame(called());
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalled());
+    expect((await request(f.bridge, record, '/foreign-action-request', { what: 'request', why: 'reason' })).status).toBe(200);
+    await f.bridge.stop();
+    await work;
+    const restarted = setup({ stateDir: f.stateDir });
+    try {
+      await restarted.bridge.capability();
+      await restarted.bridge.frame(called());
+      expect(restarted.launch).not.toHaveBeenCalled();
+      expect(restarted.op).toHaveBeenCalledWith(expect.objectContaining({ op: 'people_chat_turn', outcome: 'ok' }));
+    } finally { await restarted.bridge.stop(); }
+  });
+
   it('stops sending when the tool request closes and leaves the turn free for another send', async () => {
     const f = setup();
     const record = await start(f);
