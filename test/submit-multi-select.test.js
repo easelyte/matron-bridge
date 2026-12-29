@@ -446,7 +446,10 @@ describe('pressing Submit', () => {
     expect(cancelInteractivePrompt(session)).toBe(true);
     clearInterval(blink);
     expect([session.pendingUnclassifiedPrompt, t.iv.detector.cancelling]).toEqual([true, true]);
-    t.draw(NEXT);
+    // The Esc has Claude draw its screen again, and the menu is still on it.
+    vi.advanceTimersByTime(1000);
+    clearInterval(blink);
+    vi.advanceTimersByTime(300);
     expect(session.pendingUnclassifiedPrompt).toBe(true);
     t.draw('\x1b[2J\x1b[H❯ \r\n? for shortcuts');
     expect([session.pendingUnclassifiedPrompt, t.iv.detector.cancelling]).toEqual([false, false]);

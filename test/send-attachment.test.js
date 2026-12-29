@@ -306,10 +306,10 @@ describe('createSendAttachmentHandler', () => {
       writeFileSync(absPath, 'report');
       const res = await handler({ roomId: '!room1', path: name, chat_room_id: 'room-1' });
       expect(res.status).toBe(200);
-      expect(res.body.masked).toMatch(/secret.*masked/);
+      expect(res.body.redacted).toBe(true);
       expect(JSON.stringify(res.body)).not.toContain(value);
       expect(sender.start.mock.calls[0][0]).toMatchObject({ absPath, name: res.body.name });
-      expect(res.body.name).toContain('[masked]');
+      expect(res.body.name).toContain('[REDACTED');
     });
 
     it('refuses oversized checked names and captions before starting a transfer', async () => {
@@ -328,7 +328,7 @@ describe('createSendAttachmentHandler', () => {
       const { handler, sender } = makeRoomFixture({ sessionRoomId: '!room1', role: 'guest', state: 'joined' });
       const caption = ['password', 'sample'].join('=');
       const res = await handler({ roomId: '!room1', path: 'report.pdf', chat_room_id: 'room-1', caption });
-      expect(res.body.masked).toMatch(/secret.*masked/);
+      expect(res.body.redacted).toBe(true);
       expect(sender.start.mock.calls[0][0].caption).toContain('[REDACTED');
     });
 
