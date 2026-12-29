@@ -12,6 +12,8 @@ import { createPublishRedactor } from '../lib/redact.js';
 const journal = process.env.MATRON_JOURNAL_CHECKOUT;
 const enabled = process.platform === 'linux' && journal && fs.existsSync(path.join(journal, 'test/federation-world.js'));
 const integration = enabled ? it : it.skip;
+const protocol = journal && path.join(journal, 'docs/protocol.md');
+const canDetach = enabled && fs.existsSync(protocol) && fs.readFileSync(protocol, 'utf8').includes("event: 'detached'");
 
 function fakeClaude(dir) {
   const cli = path.join(dir, 'claude');
@@ -60,6 +62,10 @@ async function consume(line) {
       assert.ok(text.includes('earlier messages'));
       fs.writeFileSync(mark('history-seen'), '');
       while (!fs.existsSync(mark('follow-up-queued'))) await delay(20);
+      emit({ type: 'result', subtype: 'success' });
+      return;
+    }
+    if (ask.includes('after detachment')) {
       emit({ type: 'result', subtype: 'success' });
       return;
     }
@@ -160,10 +166,14 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
       t.after(() => currentBridge.stop());
       publisher = createJournalPublisher({
         url: w.a.base.replace('http:', 'ws:') + '/ws', token: w.box.token,
-        onHelloSent: bridge.capability,
-        helloExtras: () => { hellos.push(capable); return { features: capable ? ['people_chat'] : [] }; },
+        onHelloSent: () => { if (!capable) return bridge.capability(); },
+        helloExtras: () => {
+          capable = bridge.cachedCapability();
+          hellos.push(capable);
+          return { features: capable ? ['people_chat'] : [] };
+        },
         onReconnect: () => { connected = capable; },
-        onPeopleChatHello: entries => { if (capable) bridge.hello(entries); },
+        onPeopleChatHello: bridge.hello,
         onPeopleChatFrame: frame => { called.push(frame); void bridge.frame(frame); },
         onRpcRequest: async request => {
           const ok = await bridge.start(request.params.people_chat);
@@ -226,9 +236,24 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
       await expect.poll(() => fs.existsSync(path.join(home, 'first-attempt')), { timeout: 5000 }).toBe(true);
       await bridge.stop();
       publisher.close();
+      const beforeRestart = hellos.length;
       await boot();
+      expect(hellos.slice(beforeRestart)).toEqual([true]);
       await expect.poll(cursor, { timeout: 5000 }).toBe(restart.seq);
       expect(fs.existsSync(path.join(home, 'resumed-attempt'))).toBe(true);
+      if (canDetach) {
+        const previous = bridge.binding(chat.id);
+        const protect = w.a.db.prepare('UPDATE devices SET protected=? WHERE id=?');
+        protect.run(1, w.box.deviceId);
+        await send('@Agent on an ineligible box', true);
+        await expect.poll(() => called.some(frame => frame.event === 'detached')).toBe(true);
+        await expect.poll(() => bridge.binding(chat.id)).toBeUndefined();
+        expect(fs.existsSync(path.join(previous.folder, 'ended'))).toBe(true);
+        protect.run(0, w.box.deviceId);
+        const reattached = await send('@Agent after detachment', true);
+        await expect.poll(cursor, { timeout: 5000 }).toBe(reattached.seq);
+        expect(bridge.binding(chat.id).sessionId).not.toBe(previous.sessionId);
+      }
     }
     const { contacts } = (await w.phones.sam('/contacts')).json;
     const contact = contacts.find(entry => entry.address === 'priya@b.test');

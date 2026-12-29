@@ -125,6 +125,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(fs.statSync(config).mode & 0o777).toBe(0o700);
     expect(options.sessionToken).toHaveBeenCalledWith({ roomId: record.sessionId, policy: { peopleChat } });
     expect(launch.args).toContain('--strict-mcp-config');
+    expect(flagValue(launch.args, '--model')).toBe('opus');
     expect(flagValue(launch.args, '--setting-sources')).toBe('');
     expect(launch.args).not.toContain('--allowed-tools');
     expect(flagValue(launch.args, '--permission-prompts')).toBe('none');
@@ -140,6 +141,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(mcpServers['ask-user'].env.BRIDGE_ROOM_ID).toBe(record.sessionId);
     expect(launch.args.join(' ')).not.toContain('session-test-token');
     expect(launch.args.join(' ')).not.toContain(oauth);
+  });
+
+  it('logs a reported non-Opus family without blocking the checked profile', async () => {
+    const cli = fakeCli(init({ model: 'claude-sonnet-4-6' }));
+    const launched = launchPeopleChat(record, { ...options, cli });
+    expect(await launched.ready).toBe(true);
+    await launched.closed;
+    expect(options.log.warn).toHaveBeenCalledWith(expect.stringMatching(/reported.*Sonnet.*Opus/i));
   });
 
   it('keeps sentinels out of the answer, tool result and launch log', async () => {

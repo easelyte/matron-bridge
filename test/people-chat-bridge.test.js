@@ -74,6 +74,78 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     expect(await setup({ stateDir: f.stateDir, eligible: () => false }).bridge.capability()).toBe(false);
   });
 
+  it('offers a verified installation immediately without running Claude and withholds an unknown one', async () => {
+    const f = setup({ installation: () => 'verified-executable' });
+    expect(f.bridge.cachedCapability()).toBe(false);
+    await start(f);
+    await f.bridge.stop();
+    const restarted = setup({ stateDir: f.stateDir, installation: () => 'verified-executable' });
+    expect(restarted.bridge.cachedCapability()).toBe(true);
+    expect(restarted.version).not.toHaveBeenCalled();
+    expect(restarted.launch).not.toHaveBeenCalled();
+    const changed = setup({ stateDir: f.stateDir, installation: () => 'new-executable' });
+    expect(changed.bridge.cachedCapability()).toBe(false);
+  });
+
+  it('keeps the existing profile when an opted-in bridge temporarily lacks its token or CLI verification', async () => {
+    const f = setup({ installation: () => 'verified-executable' });
+    const first = await start(f);
+    await f.bridge.stop();
+    let tokenPresent = false;
+    let verify;
+    const pending = setup({
+      stateDir: f.stateDir, eligible: () => tokenPresent, installation: () => 'changed-executable',
+      version: () => new Promise(resolve => { verify = resolve; }),
+    });
+    expect(pending.bridge.cachedCapability()).toBe(false);
+    expect(await pending.bridge.start(chat)).toBe(false);
+    expect(pending.bridge.binding(chat.link_id)).toEqual(first);
+    tokenPresent = true;
+    const checking = pending.bridge.capability();
+    expect(pending.bridge.cachedCapability()).toBe(false);
+    expect(pending.bridge.binding(chat.link_id)).toEqual(first);
+    verify('2.1.355');
+    expect(await checking).toBe(true);
+    expect(pending.bridge.binding(chat.link_id)).toEqual(first);
+    expect(fs.existsSync(path.join(first.folder, 'ended'))).toBe(false);
+  });
+
+  it.each(['live', 'hello'])('retires a %s detached binding and accepts a fresh start for the same agent', async wire => {
+    const f = setup();
+    const first = await start(f);
+    const child = f.launches.at(-1);
+    const work = f.bridge.frame(called());
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalled());
+    expect(f.bridge.tokenFor(first.sessionId)).toBeTruthy();
+    if (wire === 'live') {
+      const current = f.bridge.binding(chat.link_id);
+      let handling;
+      peopleChatRoomFrame(current, { ...chat, event: 'detached' }, frame => { handling = f.bridge.frame(frame); });
+      await handling;
+    } else {
+      f.bridge.hello([{ ...chat, state: 'detached' }]);
+    }
+    await vi.waitFor(() => expect(child.stop).toHaveBeenCalled());
+    await work;
+    expect(f.bridge.tokenFor(first.sessionId)).toBeNull();
+    expect(f.bridge.binding(chat.link_id)).toBeUndefined();
+    expect(fs.existsSync(path.join(first.folder, 'ended'))).toBe(true);
+    expect(f.op).not.toHaveBeenCalled();
+    await f.bridge.stop();
+    const restarted = setup({ stateDir: f.stateDir });
+    const second = await start(restarted);
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(second.folder).not.toBe(first.folder);
+    await restarted.bridge.frame({ ...chat, event: 'ended' });
+    await restarted.bridge.frame({ ...chat, event: 'detached' });
+    expect(await restarted.bridge.start(chat)).toBe(false);
+    expect(fs.existsSync(path.join(second.folder, 'ended'))).toBe(true);
+    await restarted.bridge.stop();
+    const expired = setup({ stateDir: f.stateDir, now: () => Date.now() + 8 * 86400_000 });
+    expired.bridge.startupSweep();
+    expect(fs.existsSync(first.folder)).toBe(false);
+  });
+
   it('refuses the live start contract when no history ID is provided', async () => {
     const f = setup();
     await f.bridge.capability();

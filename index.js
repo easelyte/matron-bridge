@@ -1818,6 +1818,11 @@ const peopleChats = createPeopleChatBridge({
   },
 });
 
+function peopleChatHelloFeatures() {
+  peopleChatCapability = peopleChats.cachedCapability();
+  return peopleChatCapability ? ['people_chat'] : [];
+}
+
 function onPeopleChatFrame(frame) {
   const binding = peopleChats.binding(frame.link_id);
   if (binding) deliverRoomFrameTo(binding, frame);
@@ -1868,7 +1873,7 @@ const journalPublisher = createJournalPublisher({
   // approval_kinds: said only by a box whose keys file pins at least one
   // browser passkey. The journal then hands this box a passkey's signed tap
   // to check (lib/approval-gate.js); to every other box it never does.
-  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE, ...(peopleChatCapability ? ['people_chat'] : [])], ...approvalKindsReport(approvalGate) }),
+  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE, ...peopleChatHelloFeatures()], ...approvalKindsReport(approvalGate) }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
   // The display mode in them can pick the silent notice kinds (noticeSilent).
@@ -1888,8 +1893,8 @@ const journalPublisher = createJournalPublisher({
   onRpcRequest: (request) => request.params?.people_chat != null
     ? void startPeopleChatForRpc(request) : journalRpcHandler(request),
   ...(peopleChatEnabled ? {
-    onHelloSent: () => peopleChats.capability(),
-    onPeopleChatHello: entries => { if (peopleChatCapability) peopleChats.hello(entries); },
+    onHelloSent: () => { if (!peopleChatCapability) return peopleChats.capability(); },
+    onPeopleChatHello: peopleChats.hello,
     onPeopleChatFrame,
   } : {}),
   // Agent-chat invite lifecycle (kind:'invite' ephemerals and room-op error
