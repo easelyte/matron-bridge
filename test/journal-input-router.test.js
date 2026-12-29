@@ -2456,7 +2456,7 @@ describe('index.js agent-chat room wiring (source inspection)', () => {
     // agentSpawnHandlers; onOpError tries the spawn side FIRST (its `true`
     // return means it consumed the ref) before falling through to invites.
     expect(args).toMatch(/onSpawnFrame: \(frame\) => agentSpawnHandlers\?\.onSpawnFrame\(frame\)/);
-    expect(args).toMatch(/onOpError: \(e\) => \{ warnRejectedConvoUpsert\(e\); if \(sessionControlHandlers\?\.onOpError\?\.\(e\)\) return; if \(agentSpawnHandlers\?\.onOpError\?\.\(e\)\) return; agentInvites\?\.onOpError\(e\); \}/);
+    expect(args).toMatch(/onOpError: \(e\) => \{\s+warnRejectedConvoUpsert\(e\);\s+if \(agentChatHandlers\.onOpError\(e\)\) return;\s+if \(sessionControlHandlers\?\.onOpError\?\.\(e\)\) return;\s+if \(agentSpawnHandlers\?\.onOpError\?\.\(e\)\) return;\s+agentInvites\?\.onOpError\(e\);/);
   });
 });
 

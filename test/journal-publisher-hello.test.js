@@ -15,7 +15,9 @@ class ControlledWebSocket extends EventEmitter {
   }
 
   send(data, callback) {
-    this.sent.push(JSON.parse(data));
+    const frame = JSON.parse(data);
+    this.sent.push(frame);
+    if (frame.op === 'publish' && frame.idem_key === 'rejected-key') return;
     callback?.();
   }
 
@@ -48,18 +50,48 @@ describe('journal publisher hello extras', () => {
     return ControlledWebSocket.instances[i].sent.find((frame) => frame.op === 'hello');
   };
 
-  it('advertises Docs alongside the required hello fields', async () => {
+  it('advertises Docs and message limits alongside the required hello fields', async () => {
     ControlledWebSocket.instances.length = 0;
     const publisher = make({});
-    expect(await hello()).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs'] });
+    expect(await hello()).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs', 'message_limits'] });
     publisher.close();
+  });
+
+  it('drops a refused publish before reconnect can resend it and logs unmatched refusals', async () => {
+    ControlledWebSocket.instances.length = 0;
+    const errors = [];
+    const warnings = [];
+    const publisher = make({ onOpError: (error) => errors.push(error), log: { warn: (line) => warnings.push(line) } });
+    try {
+      await hello();
+      const ws = ControlledWebSocket.instances[0];
+      ws.emit('message', JSON.stringify({ op: 'hello_ok' }));
+      publisher.publishText('room-test', { body: 'x'.repeat(16001) }, { idemKey: 'rejected-key' });
+      expect(publisher.queueStats().queued).toBe(1);
+      const detail = 'That message is too long: over 16,000 characters.';
+      ws.emit('message', JSON.stringify({ kind: 'control', op: 'error', ref: 'publish', code: 'bad_request',
+        detail, convo_id: 'room-test', idem_key: 'rejected-key' }));
+      expect(errors).toEqual([{ ref: 'publish', code: 'bad_request', detail, roomId: null,
+        convoId: 'room-test', idemKey: 'rejected-key' }]);
+      expect(publisher.queueStats().queued).toBe(0);
+      ws.emit('message', JSON.stringify({ kind: 'control', op: 'error', ref: 'publish', code: 'bad_request',
+        detail, convo_id: 'room-test', idem_key: 'notice-key' }));
+      expect(warnings.filter((line) => line.includes(detail))).toHaveLength(2);
+      ws.close();
+      await hello(1);
+      const next = ControlledWebSocket.instances[1];
+      next.emit('message', JSON.stringify({ op: 'hello_ok' }));
+      expect(next.sent.map((frame) => frame.op)).toEqual(['hello']);
+    } finally {
+      publisher.close();
+    }
   });
 
   it('adds what helloExtras returns, read afresh on every connect, and never lets it replace the token', async () => {
     ControlledWebSocket.instances.length = 0;
     let locked = { on: true, until: null };
     const publisher = make({ helloExtras: () => ({ locked, token: 'other', op: 'nope' }) });
-    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, locked: { on: true, until: null }, features: ['docs'] });
+    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, locked: { on: true, until: null }, features: ['docs', 'message_limits'] });
     locked = { on: false, until: 123 };
     ControlledWebSocket.instances[0].close();
     expect((await hello(1)).locked).toEqual({ on: false, until: 123 });
@@ -69,11 +101,11 @@ describe('journal publisher hello extras', () => {
   it('sends the default hello when helloExtras throws or returns nothing', async () => {
     ControlledWebSocket.instances.length = 0;
     const a = make({ helloExtras: () => { throw new Error('boom'); } });
-    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs'] });
+    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs', 'message_limits'] });
     a.close();
     ControlledWebSocket.instances.length = 0;
     const b = make({ helloExtras: () => null });
-    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs'] });
+    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs', 'message_limits'] });
     b.close();
   });
 
@@ -81,14 +113,14 @@ describe('journal publisher hello extras', () => {
     ControlledWebSocket.instances.length = 0;
     const publisher = make({ helloExtras: () => ({ features: ['integration_text'] }) });
     try {
-      expect((await hello()).features).toEqual(['integration_text', 'docs']);
+      expect((await hello()).features).toEqual(['integration_text', 'docs', 'message_limits']);
       const ws = ControlledWebSocket.instances[0];
       expect(publisher.docsSupported()).toBe(false);
       ws.emit('message', JSON.stringify({ op: 'hello_ok', features: { docs: true } }));
       expect(publisher.docsSupported()).toBe(true);
       ws.close();
       expect(publisher.docsSupported()).toBe(false);
-      expect((await hello(1)).features).toEqual(['integration_text', 'docs']);
+      expect((await hello(1)).features).toEqual(['integration_text', 'docs', 'message_limits']);
       ControlledWebSocket.instances[1].emit('message', JSON.stringify({ op: 'hello_ok' }));
       expect(publisher.docsSupported()).toBe(false);
     } finally {

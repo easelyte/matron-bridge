@@ -60,6 +60,7 @@ function makeFixture(overrides = {}) {
   // this bridge owns — held OUTSIDE the rooms registry (C1).
   const pendingJoin = new Map();
   const log = { warn: vi.fn() };
+  const notifyMessageRefusal = vi.fn();
   const deliverLocalInvite = 'deliverLocalInvite' in overrides ? overrides.deliverLocalInvite
     : vi.fn((frame) => calls.push({ call: 'deliverLocalInvite', frame }));
   const localAnswer = vi.fn((roomId, args) => calls.push({ call: 'localAnswer', roomId, args }));
@@ -83,11 +84,105 @@ function makeFixture(overrides = {}) {
     serverLabel: '2',
     deliverLocalInvite, localAnswer, routeLocalRoomMessage,
     publishSessionNotice, publishMuteCard, retireMuteCard, dropPendingRoomMessages,
+    notifyMessageRefusal,
     ...('personRoomState' in overrides ? { personRoomState: overrides.personRoomState } : {}),
     log,
   });
-  return { handlers, calls, publisher, rooms, invites, sessions, pendingJoin, log, deliverLocalInvite, localAnswer, routeLocalRoomMessage, publishSessionNotice, publishMuteCard, retireMuteCard, dropPendingRoomMessages };
+  return { handlers, calls, publisher, rooms, invites, sessions, pendingJoin, log, deliverLocalInvite, localAnswer, routeLocalRoomMessage, publishSessionNotice, publishMuteCard, retireMuteCard, dropPendingRoomMessages, notifyMessageRefusal };
 }
+
+describe('federated room message limits', () => {
+  const convoId = 'room-test';
+  const person = 'priya@peer.test';
+  const detail = 'That message is too long: over 16,000 characters.';
+  const error = detail + ' Split it and send it again.';
+  const message = 'x'.repeat(16001);
+  const start = { roomId: '!sess', person, justification: 'Compare drafts', message };
+  const send = { roomId: '!sess', room_id: convoId, message };
+  const refusal = (idemKey) => ({ ref: 'publish', code: 'bad_request', detail, convoId, idemKey });
+  const rejected = { status: 400, body: { error, room_id: convoId } };
+
+  function joined() {
+    const f = makeFixture();
+    f.rooms.record(convoId, { role: 'owner', state: 'joined', sessionRoomId: '!sess', person });
+    return f;
+  }
+
+  it.each(['chatSend', 'chatStart'])('returns the matched refusal from %s without injecting a turn', async (method) => {
+    const f = joined();
+    const result = f.handlers[method](method === 'chatSend' ? send : start);
+    await vi.waitFor(() => expect(f.calls.some((c) => c.call === 'publishText')).toBe(true));
+    const { idemKey } = f.calls.find((c) => c.call === 'publishText');
+    expect(idemKey).toEqual(expect.any(String));
+    expect(f.handlers.onOpError({ ...refusal(idemKey), convoId: 'other-room' })).toBe(false);
+    expect(f.handlers.onOpError({ ...refusal(idemKey), detail: 'unrelated error' })).toBe(false);
+    expect(f.handlers.onOpError(refusal(idemKey))).toBe(true);
+    expect(await result).toEqual(rejected);
+    expect(f.handlers.onOpError(refusal(idemKey))).toBe(false);
+    expect(f.notifyMessageRefusal).not.toHaveBeenCalled();
+    expect(f.invites.invite).not.toHaveBeenCalled();
+  });
+
+  it('reports a late refusal once to the sending session and ignores untracked notices', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = joined();
+      const result = f.handlers.chatSend(send);
+      const { idemKey } = f.calls.find((c) => c.call === 'publishText');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await result).body.note).toMatch(/submitted.*confirmation/i);
+      f.handlers.onOpError(refusal('notice-key'));
+      f.handlers.onOpError(refusal(idemKey));
+      f.handlers.onOpError(refusal(idemKey));
+      expect(f.notifyMessageRefusal).toHaveBeenCalledExactlyOnceWith(f.sessions.get('!sess'), convoId, error);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports a late refusal to the chat when its session object was replaced meanwhile', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = joined();
+      const result = f.handlers.chatSend(send);
+      const { idemKey } = f.calls.find((c) => c.call === 'publishText');
+      await vi.advanceTimersByTimeAsync(1000);
+      await result;
+      const replaced = { ...f.sessions.get('!sess') };
+      f.sessions.delete('!sess');
+      expect(f.handlers.onOpError(refusal(idemKey))).toBe(false);
+      f.sessions.set('!sess', replaced);
+      expect(f.handlers.onOpError(refusal(idemKey))).toBe(true);
+      expect(f.notifyMessageRefusal).toHaveBeenCalledExactlyOnceWith(replaced, convoId, error);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses an oversized fresh opening before creating the room or invite', async () => {
+    const f = makeFixture();
+    const result = await f.handlers.chatStart({ ...start, message: 'line\r\n'.repeat(300) + 'line' });
+    expect(result).toEqual({ status: 400, body: { error: 'That message is too long: over 300 lines. Split it and send it again.' } });
+    expect(f.calls).toEqual([]);
+    expect(f.invites.invite).not.toHaveBeenCalled();
+  });
+
+  it('preserves ordinary long posts and sends normalized within-limit text without a timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = joined();
+      f.rooms.record('ordinary', { role: 'guest', state: 'joined', sessionRoomId: '!sess', person: 'priya' });
+      const timers = vi.getTimerCount();
+      const ordinary = f.handlers.chatSend({ ...send, room_id: 'ordinary' });
+      const normalized = f.handlers.chatSend({ ...send, message: 'a' + '\u200b'.repeat(16000) });
+      expect(vi.getTimerCount()).toBe(timers);
+      expect((await ordinary).body.note).toMatch(/^sent/);
+      expect((await normalized).body.note).toMatch(/^sent/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('createAgentChatHandlers', () => {
   describe('caller-session gate (all handlers)', () => {
