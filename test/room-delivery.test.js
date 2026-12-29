@@ -277,6 +277,30 @@ describe('createRoomDelivery', () => {
     expect(injectTurn.mock.calls[0][1].startsWith('[room "new name" id=room-1] 2 messages')).toBe(true);
   });
 
+  it('keeps a queued refusal when the inbox overflows, and stays bounded', () => {
+    const { delivery, injectTurn } = makeDelivery();
+    const session = { alive: true, busy: true };
+    const refusal = (body) => delivery.deliver(session, 'k1', msg({ body, from: 'bridge', refusal: true }));
+    refusal('Split it and send it again.');
+    for (let i = 1; i <= 50; i++) delivery.deliver(session, 'k1', msg({ body: `m${i}` }));
+    session.busy = false;
+    delivery.flush(session, 'k1');
+    const text = injectTurn.mock.calls[0][1];
+    expect(text).toContain(': Split it and send it again.');
+    expect(text).toContain('… 1 earlier message(s) omitted');
+    expect(text).not.toContain(': m1\n');
+    expect(text).toContain(': m2\n');
+
+    // Only refusals left: the oldest goes.
+    session.busy = true;
+    for (let i = 1; i <= 51; i++) refusal(`r${i}`);
+    expect(delivery.pendingCount('k1')).toBe(50);
+    session.busy = false;
+    delivery.flush(session, 'k1');
+    expect(injectTurn.mock.calls[1][1]).not.toContain(': r1\n');
+    expect(injectTurn.mock.calls[1][1]).toContain(': r2\n');
+  });
+
   it('caps pending per session key: oldest dropped, flush renders an omitted line', () => {
     const { delivery, injectTurn } = makeDelivery();
     const session = { alive: true, busy: true };
