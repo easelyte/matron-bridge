@@ -1836,12 +1836,15 @@ const journalPublisher = createJournalPublisher({
   onBoxDefaultsFrame: (frame, opts) => {
     if (boxDefaults.apply(frame, opts) && !opts?.fromHello) publishBoxStatus('box defaults');
   },
-  // Spawn correlation tries first (its waiters are request_id-keyed, same
-  // style as agent-invites' own onOpError) — a `true` return means it owned
-  // and consumed the ref, so the invite manager never sees it. Op-error refs
-  // are never shared between the two managers, so this ordering is not a
-  // race, just "ask the spawn side first."
-  onOpError: (e) => { warnRejectedConvoUpsert(e); if (sessionControlHandlers?.onOpError?.(e)) return; if (agentSpawnHandlers?.onOpError?.(e)) return; agentInvites?.onOpError(e); },
+  // Each bridge handler can consume the op errors it correlates. Invites
+  // get the errors the publish, session-control and spawn handlers leave.
+  onOpError: (e) => {
+    warnRejectedConvoUpsert(e);
+    if (agentChatHandlers.onOpError(e)) return;
+    if (sessionControlHandlers?.onOpError?.(e)) return;
+    if (agentSpawnHandlers?.onOpError?.(e)) return;
+    agentInvites?.onOpError(e);
+  },
   ...(JOURNAL_STREAM_INTERVAL_MS ? { streamIntervalMs: JOURNAL_STREAM_INTERVAL_MS } : {}),
 });
 // Voice-note vocabulary: the built-in words (or WHISPER_PROMPT) plus this
@@ -14004,6 +14007,12 @@ function journalNotifyRoomEvent(roomId, text, { sessionKey } = {}) {
   roomDelivery.deliver(session, session.roomId, { roomId, roomTitle: room.title || null, from: 'bridge', body: `Room ${roomId}: the peer ${text}.`, at: Date.now() });
 }
 
+function journalNotifyRoomMessageRefusal(session, roomId, body) {
+  roomDelivery.deliver(session, session.roomId, {
+    roomId, roomTitle: agentRooms.get(roomId)?.title || null, from: 'bridge', body, at: Date.now(), cause: null,
+  });
+}
+
 // A local room's message hop: the journal's echo of an own-device agent
 // frame is dropped by the input router, so a message published into a
 // same-bridge room is handed to the OTHER bound session here, through the
@@ -14918,6 +14927,7 @@ const agentChatHandlers = createAgentChatHandlers({
     from_device_id: journalPublisher.identity()?.deviceId ?? -1,
   }),
   routeLocalRoomMessage,
+  notifyMessageRefusal: journalNotifyRoomMessageRefusal,
   // Mute seams (2026-08-19). agent_chat_mute is loud on purpose: a member
   // going quiet looks like a bug from the other side, so the other LOCAL
   // member's own chat is told in plain text…

@@ -21,7 +21,7 @@ describe('session control wiring (source inspection)', () => {
   it('registers the RPC method and the publisher hooks', () => {
     expect(index).toContain("controlSession: (params, meta) => journalControlSession(params, meta),");
     expect(index).toContain("onSessionControlFrame: (frame) => sessionControlHandlers?.onSessionControlFrame(frame),");
-    expect(index).toMatch(/onOpError: \(e\) => \{ warnRejectedConvoUpsert\(e\); if \(sessionControlHandlers\?\.onOpError\?\.\(e\)\) return; if \(agentSpawnHandlers/);
+    expect(index).toMatch(/if \(sessionControlHandlers\?\.onOpError\?\.\(e\)\) return;\s+if \(agentSpawnHandlers/);
   });
   it('resolves or resumes the target, then parks, schedules or applies', () => {
     const fn = body('async function journalControlSession(rawParams, { fromDeviceId } = {}) {', '\nasync function applyControlSteps(');
