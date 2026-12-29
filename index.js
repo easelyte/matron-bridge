@@ -152,6 +152,7 @@ import os from 'os';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { createLiveOutputStore, sweepOrphanedLogs } from './lib/live-output.js';
 import { createToolStreamPump, toolOutputSnippet, decodeByteExact } from './lib/tool-stream-pump.js';
+import { bashResultRecord } from './lib/bash-result-record.js';
 import { computeEditDiff } from './lib/edit-diff.js';
 import { resolveShareTarget } from './lib/share-target.js';
 import { createInteractiveSession } from './lib/interactive-session.js';
@@ -7269,12 +7270,10 @@ function handleClaudeEvent(session, event) {
               const truncated = blockText.includes('[matron-tee: output truncated');
               const ecMatch = blockText.match(/exit code[: ]+(\d+)/i);
               const exitCode = ecMatch ? parseInt(ecMatch[1], 10) : (block.is_error ? 1 : 0);
-              // Used only when the command left no tee log. The structured
-              // result describes the whole event, so it is this block's only
-              // when the event carries a single block.
-              const savedOutputPath = (userContent.length === 1
-                && (event.tool_use_result ?? event.toolUseResult)?.persistedOutputPath) || null;
-              opts = { exitCode, denied, truncated, resultText: blockText, savedOutputPath };
+              // The record fields are used only when the command left no tee log.
+              const record = bashResultRecord(blockText, event.tool_use_result ?? event.toolUseResult,
+                { soleBlock: userContent.length === 1 });
+              opts = { exitCode, denied, truncated, ...record };
             }
             // Unconditional on every tool_result (fast-follow brief Item 4):
             // must NOT sit behind the liveOutputStore lookup below.
@@ -8986,7 +8985,7 @@ const TOOL_SNIPPET_READ_BYTES = 64 * 1024; // decode only the tail we snippet fr
 // gone immediately, then fires the upload/finalize off async — every stream
 // ends in exactly one finalize; the sync retirement is what makes a second
 // call for the same key a no-op.
-function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, truncated = false, resultText = null, savedOutputPath = null } = {}) {
+function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, truncated = false, resultText = '', savedOutputPath = null, resultComplete = false } = {}) {
   toolStreamPumps.delete(key);
   entry.pump.stop();
   const toolUseId = entry.messageRef;
@@ -9031,11 +9030,11 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
           await handle.close().catch(() => {});
         }
       } else if (resultText) {
-        // No file: Claude's own result is the record. When Claude saved the
-        // full output elsewhere, resultText is only a preview, so its size is
-        // unknown and the completeness check below withholds it.
+        // No file: Claude's own result is the record. When it is a preview or
+        // has its middle cut out, the true size is unknown, so the completeness
+        // check below withholds it (lib/bash-result-record.js).
         logBuf = Buffer.from(resultText, 'utf8');
-        logSize = savedOutputPath ? Infinity : logBuf.length;
+        logSize = resultComplete ? logBuf.length : Infinity;
       } /* else no output at all — finalize anyway */
       // A tail slice can begin inside a secret whose key/header was discarded.
       // Withhold incomplete logs; otherwise redact the complete record BEFORE
