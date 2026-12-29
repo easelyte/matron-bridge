@@ -9,6 +9,11 @@ const doc = {
 };
 const write = { title: doc.title, markdown: 'Sample text' };
 const edit = { doc_id: doc.id, markdown: 'Revised', base_version: 1 };
+const ask = { doc_id: doc.id, contact: 'bob@example.com', reason: 'Please review the release notes.' };
+const asked = {
+  status: 202,
+  body: { ask_id: 'ask_sample', message: "Asked your user. They decide on a card; you won't get the answer here." },
+};
 const unconfirmed = {
   status: 502,
   body: { error: DOCS_UNCONFIRMED },
@@ -51,6 +56,7 @@ describe('Docs authority', () => {
     expect((await handle('read', { doc_id: doc.id })).status).toBe(404);
     expect((await handle('create', write)).status).toBe(404);
     expect((await handle('edit', edit)).status).toBe(404);
+    expect((await handle('ask-share', ask)).status).toBe(404);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -59,9 +65,11 @@ describe('Docs authority', () => {
     expect((await handle('available', {})).status).toBe(204);
     for (const who of [null, { kind: 'operator' }, { kind: 'viewer' }, { kind: 'session', roomId: 'missing' }]) {
       expect((await handle('read', {}, who)).status).toBe(404);
+      expect((await handle('ask-share', ask, who)).status).toBe(404);
     }
     for (const field of ['roomId', 'convo_id', 'mission_id', 'mutation_key']) {
       expect((await handle('create', { ...write, [field]: 'injected' })).status).toBe(400);
+      expect((await handle('ask-share', { ...ask, [field]: 'injected' })).status).toBe(400);
     }
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
@@ -89,9 +97,17 @@ describe('Docs authority', () => {
     expect(await handle('available', {})).toEqual({ status: 204 });
   });
 
+  it.each([true, false, 'true', undefined])('discloses only exact sharing support (%s) during discovery', async (canAskShare) => {
+    const { handle } = setup(vi.fn(() => json({ docs: [doc], can_ask_share: canAskShare })));
+    expect(await handle('available', {})).toEqual(canAskShare === true
+      ? { status: 200, body: { can_ask_share: true } }
+      : { status: 204 });
+  });
+
   it.each([
     'mcp__ask-user__docs_create', 'mcp__ask-user__docs_read', 'mcp__ask-user__docs_edit',
     'mcp__ask_user__docs_create', 'mcp__ask_user__docs_read', 'mcp__ask_user__docs_edit',
+    'mcp__ask-user__docs_ask_share', 'mcp__ask_user__docs_ask_share',
   ])('keeps %s out of permission cards and foreign turns even with an allowance', async (toolName) => {
     const allowances = new Map([[actionHash(toolName, write), { itemId: 'item-sample' }]]);
     expect(await decideForeignCall({ turn: { person: 'alice' }, toolName, toolInput: write, allowances }))
@@ -110,6 +126,81 @@ describe('Docs authority', () => {
 });
 
 describe('Docs journal calls', () => {
+  it.each([['create', write, 201], ['read', {}, 200], ['read', { doc_id: doc.id }, 200], ['edit', edit, 200]])(
+    'returns only the exact shared flag in %s summaries (%o)', async (op, input, status) => {
+      for (const shared of [true, false, 'true', 'bob', 1, { name: 'bob' }, undefined]) {
+        const remote = { ...doc, shared, recipient: 'bob' };
+        const reply = op !== 'read' ? { doc: remote } : input.doc_id
+          ? { ...remote, markdown: 'Sample text' } : { docs: [remote], can_ask_share: true };
+        const { handle } = setup(vi.fn(() => json(reply, status)));
+        const result = await handle(op, input);
+        expect(result.status).toBe(status);
+        expect(result.body.doc ?? result.body.docs[0]).toEqual(shared === true ? { ...doc, shared: true } : doc);
+        expect(result.body).not.toHaveProperty('can_ask_share');
+      }
+    },
+  );
+
+  it.each(['disconnect', 'unreadable reply', 502, 504])('retries a share ask once after %s with the same mutation key', async (loss) => {
+    const f = vi.fn().mockImplementationOnce(() => {
+      if (loss === 'disconnect') throw new Error('connection lost');
+      return new Response('{', { status: typeof loss === 'number' ? loss : 202 });
+    }).mockImplementation(() => json({ ask_id: 'ask_sample', contact: 'bob', answer: 'approved' }, 202));
+    const { handle } = setup(f);
+    expect(await handle('ask-share', ask)).toEqual(asked);
+    expect(await handle('ask-share', { doc_id: doc.id, contact: 'bob' })).toEqual(asked);
+    const [[url, first], [retryUrl, retry], [, next]] = f.mock.calls;
+    expect(url).toBe('https://example.com/conversations/chat-a/docs/doc_sample/share-ask');
+    expect(retryUrl).toBe(url);
+    expect(first).toMatchObject({ method: 'POST', headers: { Authorization: 'Bearer test-token' } });
+    expect(retry.body).toBe(first.body);
+    expect(JSON.parse(first.body)).toEqual({ contact: ask.contact, reason: ask.reason, mutation_key: expect.any(String) });
+    expect(JSON.parse(next.body)).toEqual({ contact: 'bob', mutation_key: expect.any(String) });
+    expect(JSON.parse(next.body).mutation_key).not.toBe(JSON.parse(first.body).mutation_key);
+    expect(f).toHaveBeenCalledTimes(3);
+  });
+
+  it('validates a share ask before contacting the journal', async () => {
+    const f = vi.fn(() => json({ ask_id: 'ask_sample' }, 202));
+    const { handle } = setup(f);
+    for (const fields of [
+      { doc_id: '..' }, { contact: '' }, { contact: 'alice bob' }, { contact: 'bob@' },
+      { reason: 'Two\nlines' }, { reason: 'Two\u2028lines' }, { reason: '\u0000' }, { reason: '\ud800' },
+      { reason: '😀'.repeat(201) }, { reason: null },
+    ]) {
+      expect((await handle('ask-share', { ...ask, ...fields })).status).toBe(400);
+    }
+    expect(f).not.toHaveBeenCalled();
+    expect(await handle('ask-share', { ...ask, reason: '😀'.repeat(200) })).toEqual(asked);
+  });
+
+  it.each([
+    [404, 'not_found', 'The document or contact could not be found.'],
+    [404, undefined, 'Document sharing is unavailable.'],
+    [501, undefined, 'Document sharing is unavailable.'],
+    [409, 'already_shared', 'The document is already shared.'],
+    [409, 'already_asked', 'Your user already has a card for this request.'],
+    [409, 'stopped_asking', 'Your user declined this request within the last day.'],
+    [429, undefined, 'Too many document sharing requests have been made.'],
+  ])('reports a share ask refusal (%i %s) without retry or journal details', async (status, error, message) => {
+    const f = vi.fn(() => json({ error, reason: 'bob' }, status));
+    const { handle } = setup(f);
+    expect(await handle('ask-share', ask)).toEqual({ status, body: { error: message } });
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('withholds an unconfirmed share ask and stops retrying after a turn change (%s)', async (foreignTurn) => {
+    const f = vi.fn(() => {
+      if (foreignTurn) session.foreignTurn = { person: 'alice' };
+      throw new Error('connection lost');
+    });
+    const { handle, session } = setup(f);
+    expect(await handle('ask-share', ask)).toEqual({
+      status: 502, body: { error: 'Your user may already have the sharing card.' },
+    });
+    expect(f).toHaveBeenCalledTimes(foreignTurn ? 1 : 2);
+  });
+
   it('retries a lost reply once with the same payload and uses a fresh key for a new call', async () => {
     const f = vi.fn()
       .mockRejectedValueOnce(new Error('connection lost'))

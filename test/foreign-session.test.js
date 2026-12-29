@@ -89,12 +89,12 @@ describe('Allow once', () => {
     expect((await r.fs.requestAction(session(), { tool_name: 'Bash', tool_input: {} })).status).toBe(409);
   });
 
-  it('refuses to file an approval request for Docs in a foreign turn', async () => {
+  it.each(['docs_edit', 'docs_ask_share'])('refuses to file an approval request for %s in a foreign turn', async (tool) => {
     const r = rig();
     const s = session();
     r.fs.begin(s, { roomId: 'room-1', person: 'alice', role: 'owner', mission: null });
     expect(await r.fs.requestAction(s, {
-      tool_name: 'mcp__ask-user__docs_edit', tool_input: { markdown: 'Sample text' }, why: 'Revise the draft.',
+      tool_name: `mcp__ask-user__${tool}`, tool_input: { doc_id: 'doc_sample' }, why: 'Review the draft.',
     })).toMatchObject({ status: 403 });
     expect(r.created).toEqual([]);
   });
