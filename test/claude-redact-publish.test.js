@@ -90,8 +90,8 @@ it('does not send raw command chunks through live, resync or final flush', async
 });
 
 describe('real log completion handler', () => {
-  async function finalize(content, { cap = 20000, truncated = false, exitCode = 0 } = {}) {
-    const logPath = logFile(content);
+  async function finalize(content, { cap = 20000, truncated = false, exitCode = 0, ...record } = {}) {
+    const logPath = content === null ? '/nonexistent/matron-cmd.log' : logFile(content);
     let resolve;
     const done = new Promise(r => { resolve = r; });
     const uploadMedia = vi.fn(async () => ({ media_id: 'blob' }));
@@ -103,7 +103,7 @@ describe('real log completion handler', () => {
       journalPublisher: { uploadMedia, finalizeToolOutput }, console,
     });
     vm.runInContext(sourceOf('finalizeToolStreamEntry'), context);
-    context.finalizeToolStreamEntry('entry', entry, { truncated, exitCode });
+    context.finalizeToolStreamEntry('entry', entry, { truncated, exitCode, ...record });
     const result = await done;
     expect(registry.size).toBe(0);
     return { upload: uploadMedia.mock.calls[0]?.[0].bytes.toString('utf8'), payload: result[2] };
@@ -118,6 +118,38 @@ describe('real log completion handler', () => {
   it.each([{ cap: 10 }, { truncated: true }, { exitCode: null }])('withholds a log without complete context: %j', async options => {
     const result = await finalize('token="\n' + fixture.repeat(10) + '\n"', options);
     expect(result.upload).toContain('withheld');
+    expect(result.payload.snippet).toContain('withheld');
+    expect(JSON.stringify(result)).not.toContain(fixture);
+  });
+  it('publishes the redacted tool result when the command left no log', async () => {
+    const result = await finalize(null, { resultText: `start\nTOKEN=${fixture}\nfinished`, resultComplete: true });
+    expect(result.payload.snippet).toContain('finished');
+    expect(result.upload).toContain('[REDACTED');
+    expect(JSON.stringify(result)).not.toContain(fixture);
+  });
+  it('prefers the log over the tool result', async () => {
+    const result = await finalize('from the log\n', { resultText: 'from the result', resultComplete: true });
+    expect(result.payload.snippet).toContain('from the log');
+    expect(JSON.stringify(result)).not.toContain('from the result');
+  });
+  it('reads the full output Claude saved for a long result', async () => {
+    const savedOutputPath = logFile(`start\nTOKEN=${fixture}\nlast line\n`);
+    const result = await finalize(null, { resultText: 'preview only', savedOutputPath });
+    expect(result.payload.snippet).toContain('last line');
+    expect(JSON.stringify(result)).not.toContain('preview only');
+    expect(JSON.stringify(result)).not.toContain(fixture);
+  });
+  it('withholds a result Claude cut the middle out of', async () => {
+    const result = await finalize(null, { exitCode: 1, resultText: 'start\n\n... [9 characters truncated] ...\n\nfinished', resultComplete: false });
+    expect(result.payload.snippet).toContain('withheld');
+    expect(JSON.stringify(result)).not.toContain('finished');
+  });
+  it('publishes no file for a command without output', async () => {
+    const result = await finalize(null, { resultText: '', resultComplete: true });
+    expect(result.payload).toMatchObject({ snippet: '', blob_ref: null });
+  });
+  it('withholds a preview when the saved full output cannot be read', async () => {
+    const result = await finalize(null, { resultText: `TOKEN=${fixture}`, savedOutputPath: '/nonexistent/out.txt' });
     expect(result.payload.snippet).toContain('withheld');
     expect(JSON.stringify(result)).not.toContain(fixture);
   });

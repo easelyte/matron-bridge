@@ -47,6 +47,7 @@ describe('matron-bash-tee.mjs', () => {
       [{ ...base, tool_name: 'Read' }, { MATRON_BASH_TEE_ENABLED: '1' }],
       [{ ...base, tool_use_id: '../evil' }, { MATRON_BASH_TEE_ENABLED: '1' }],
       [{ ...base, tool_input: {} }, { MATRON_BASH_TEE_ENABLED: '1' }],
+      [{ ...base, permission_mode: 'auto' }, { MATRON_BASH_TEE_ENABLED: '1' }],
       ['not json', { MATRON_BASH_TEE_ENABLED: '1' }],
     ]) {
       const { code, stdout } = await runHook('matron-bash-tee.mjs', input, env);

@@ -1,0 +1,60 @@
+import { describe, expect, it, vi } from 'vitest';
+import { bashResultRecord } from '../lib/bash-result-record.js';
+import { publicationHarness } from './helpers/claude-publication-harness.js';
+
+// Shapes recorded from Claude Code 2.1.358.
+const PREVIEW = '<persisted-output>\nOutput too large (106.3KB). Full output saved to: /p/out.txt\n\nPreview (first 2KB):\n1\n2\n</persisted-output>';
+const CUT = 'Exit code 3\n1\n2\n\n... [20012 characters truncated] ...\n\n19999\n20000';
+
+// Sends one user event through the real handler and returns what it hands to
+// the completion seam.
+function finish(event) {
+  const stopAndFinalizeToolStream = vi.fn();
+  const { event: send } = publicationHarness({ context: {
+    JOURNAL_ENABLED: true,
+    journalConvoIdFor: () => 'convo',
+    toolStreamKey: () => 'key',
+    toolStreamPumps: new Map([['key', {}]]),
+    bashResultRecord,
+    parseInt, // the harness stubs every bare call it does not know
+    stopAndFinalizeToolStream,
+  } });
+  send({ type: 'user', ...event });
+  expect(stopAndFinalizeToolStream).toHaveBeenCalledTimes(1);
+  return stopAndFinalizeToolStream.mock.calls[0][2];
+}
+const result = (content, extra = {}) => ({ message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_a', content, ...extra }] } });
+
+describe('a Bash result reaching the completion seam', () => {
+  it('passes short output on as complete', () => {
+    expect(finish({ ...result('hello'), tool_use_result: { stdout: 'hello' } }))
+      .toMatchObject({ exitCode: 0, resultText: 'hello', savedOutputPath: null, resultComplete: true });
+  });
+
+  it.each(['tool_use_result', 'toolUseResult'])('finds the saved full output in %s', key => {
+    expect(finish({ ...result(PREVIEW), [key]: { stdout: '1\n2', persistedOutputPath: '/p/out.txt' } }))
+      .toMatchObject({ savedOutputPath: '/p/out.txt', resultComplete: false });
+  });
+
+  it('marks a long failure, whose middle Claude cut out, as incomplete', () => {
+    expect(finish({ ...result(CUT, { is_error: true }), tool_use_result: `Error: ${CUT}` }))
+      .toMatchObject({ exitCode: 3, savedOutputPath: null, resultComplete: false, truncated: false });
+  });
+
+  it('passes a refusal on with its text', () => {
+    expect(finish(result('Permission to use Bash was denied.', { is_error: true })))
+      .toMatchObject({ denied: true, exitCode: 1, resultText: 'Permission to use Bash was denied.', resultComplete: true });
+  });
+
+  it('does not credit one saved file to an event with several blocks', () => {
+    const event = result(PREVIEW);
+    event.message.content.push({ type: 'text', text: 'x' });
+    expect(finish({ ...event, tool_use_result: { persistedOutputPath: '/p/out.txt' } }))
+      .toMatchObject({ savedOutputPath: null, resultComplete: false });
+  });
+});
+
+it('treats the no-output placeholder as no output', () => {
+  expect(bashResultRecord('(Bash completed with no output)', { stdout: '' }))
+    .toEqual({ resultText: '', savedOutputPath: null, resultComplete: true });
+});

@@ -73,6 +73,14 @@ describe('matron-bash-tee.sh', () => {
     expect(stdout.trim()).toBe('');
   });
 
+  it('leaves the command alone in auto mode, which refuses one changed after its review', async () => {
+    const input = { session_id: 's1', tool_use_id: 'toolu_abc', tool_name: 'Bash', tool_input: { command: 'ls -la' } };
+    const auto = await runHook({ ...input, permission_mode: 'auto' }, { MATRON_BASH_TEE_ENABLED: '1' });
+    expect(auto.stdout.trim()).toBe('');
+    const bypass = await runHook({ ...input, permission_mode: 'bypassPermissions' }, { MATRON_BASH_TEE_ENABLED: '1' });
+    expect(bypass.stdout).toContain('matron-tee');
+  });
+
   it('passes through for non-Bash tools', async () => {
     const { stdout } = await runHook({
       session_id: 's1',
