@@ -17,7 +17,8 @@ uses the authenticated session's conversation and checks current eligibility.
 Docs are unavailable in Coordinator, system, inbound, integration, child,
 agent-room, person-room, and federated-room conversations, and in turns
 started by another person or while the account is locked. Private-box visibility
-applies to chat and mission documents until the owner shares a document.
+applies to chat and mission documents. Sharing a document with a person doesn't
+change which agents can see it.
 
 | Tool | Arguments | Behavior |
 |---|---|---|

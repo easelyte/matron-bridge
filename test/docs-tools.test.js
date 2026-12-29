@@ -178,7 +178,7 @@ describe('Docs journal calls', () => {
     [404, 'not_found', 'The document or contact could not be found.'],
     [404, undefined, 'Document sharing is unavailable.'],
     [501, undefined, 'Document sharing is unavailable.'],
-    [409, 'already_shared', 'The document is already shared with that contact.'],
+    [409, 'already_shared', 'The document is already shared.'],
     [409, 'already_asked', 'Your user already has a card for this request.'],
     [409, 'stopped_asking', 'Your user declined this request within the last day.'],
     [429, undefined, 'Too many document sharing requests have been made.'],
