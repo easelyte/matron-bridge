@@ -335,27 +335,130 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
   it('backs off transient probes and remembers only a real inventory rejection', async () => {
     let now = 100;
     const rejected = vi.fn((_record, options) => {
-      if (now >= 3100) options.onRejected('inventory');
+      if (now >= 180100) options.onRejected('inventory');
       return { ready: Promise.resolve(false), closed: Promise.resolve(), stop() {} };
     });
     const f = setup({ launch: rejected, now: () => now });
     expect(await f.bridge.capability()).toBe(false);
-    now = 1099;
+    now = 60099;
     f.bridge.retryOnActivity();
     expect(rejected).toHaveBeenCalledTimes(1);
-    now = 1100;
+    now = 60100;
     f.bridge.retryOnActivity();
     expect(await f.bridge.capability()).toBe(false);
     expect(rejected).toHaveBeenCalledTimes(2);
-    now = 2100;
+    now = 120100;
     expect(await f.bridge.capability()).toBe(false);
     expect(rejected).toHaveBeenCalledTimes(2);
-    now = 3100;
+    now = 180100;
     expect(await f.bridge.capability()).toBe(false);
     expect(rejected).toHaveBeenCalledTimes(3);
     const restarted = setup({ stateDir: f.stateDir });
     expect(await restarted.bridge.capability()).toBe(false);
     expect(restarted.launch).not.toHaveBeenCalled();
+  });
+
+  it('retries failed startup checks on a schedule only while a chat is bound', async () => {
+    const seed = setup();
+    await start(seed);
+    await seed.bridge.stop();
+    fs.rmSync(path.join(seed.stateDir, 'people-chat-versions.json'));
+    vi.useFakeTimers();
+    const failing = vi.fn(() => ({ ready: Promise.resolve(false), closed: Promise.resolve(), stop() {} }));
+    const bound = setup({ stateDir: seed.stateDir, launch: failing, now: () => Date.now() });
+    const empty = setup({ launch: failing, now: () => Date.now() });
+    try {
+      expect(await bound.bridge.capability()).toBe(false);
+      expect(await empty.bridge.capability()).toBe(false);
+      expect(vi.getTimerCount()).toBe(1);
+      const waits = [1, 2, 5, 10, 15, 15];
+      for (const [i, minutes] of waits.entries()) {
+        await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
+        expect(failing).toHaveBeenCalledTimes(i + 2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(failing).toHaveBeenCalledTimes(i + 3);
+      }
+      await bound.bridge.frame({ ...chat, event: 'detached' });
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect(failing).toHaveBeenCalledTimes(8);
+    } finally {
+      await bound.bridge.stop();
+      await empty.bridge.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts a slow failed startup check toward the retry interval', async () => {
+    const seed = setup();
+    await start(seed);
+    await seed.bridge.stop();
+    fs.rmSync(path.join(seed.stateDir, 'people-chat-versions.json'));
+    vi.useFakeTimers();
+    const failing = vi.fn(() => ({
+      ready: new Promise(resolve => setTimeout(() => resolve(false), 55_000)),
+      closed: Promise.resolve(), stop() {},
+    }));
+    const bound = setup({ stateDir: seed.stateDir, launch: failing, now: () => Date.now() });
+    try {
+      const firstCheck = bound.bridge.capability();
+      await vi.advanceTimersByTimeAsync(55_000);
+      expect(await firstCheck).toBe(false);
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(failing).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failing).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(55_000);
+    } finally {
+      await bound.bridge.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries an unavailable post with its original idempotency key before reporting success', async () => {
+    const f = setup();
+    const record = await start(f);
+    const child = f.launches.at(-1);
+    const work = f.bridge.frame(called());
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalled());
+    f.op.mockResolvedValueOnce({ error: 'unavailable' });
+    expect((await request(f.bridge, record, '/agent-chat-send', { message: 'reply' })).status).toBe(200);
+    finish(child);
+    await work;
+    const [post, retry, report] = f.op.mock.calls.map(([frame]) => frame);
+    expect(retry).toEqual(post);
+    expect(post).toMatchObject({ op: 'people_chat_post', seen_seq: 4 });
+    expect(report).toMatchObject({ op: 'people_chat_turn', outcome: 'ok' });
+    await f.bridge.stop();
+  });
+
+  it.each([false, true])('recovers a redelivered ask after losing a post (journal saved: %s)', async posted => {
+    const f = setup();
+    const record = await start(f);
+    const child = f.launches.at(-1);
+    const work = f.bridge.frame(called());
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalled());
+    f.op.mockResolvedValue({ error: 'unavailable' });
+    const post = request(f.bridge, record, '/agent-chat-send', { message: 'reply' });
+    await vi.waitFor(() => expect(f.op).toHaveBeenCalled());
+    finish(child);
+    await work;
+    expect((await post).status).toBe(503);
+    expect(f.op.mock.calls.some(([frame]) => frame.outcome === 'ok')).toBe(false);
+    f.op.mockReset().mockResolvedValue({ seen_seq: 4 });
+    const replay = f.bridge.frame({ ...called(), posted });
+    if (posted) {
+      await replay;
+      expect(f.launches.at(-1)).toBe(child);
+    } else {
+      await vi.waitFor(() => {
+        expect(f.launches.at(-1)).not.toBe(child);
+        expect(f.launches.at(-1).send).toHaveBeenCalled();
+      });
+      finish(f.launches.at(-1));
+      await replay;
+    }
+    expect(f.op.mock.calls.at(-1)[0].outcome).toBe(posted ? 'failed' : 'ok');
+    await f.bridge.stop();
   });
 
   it('idle-stops, starts fresh after profile loss and sweeps old ended profiles on startup', async () => {
