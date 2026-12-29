@@ -140,6 +140,25 @@ describe('federated room message limits', () => {
     }
   });
 
+  it('reports a late refusal to the chat when its session object was replaced meanwhile', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = joined();
+      const result = f.handlers.chatSend(send);
+      const { idemKey } = f.calls.find((c) => c.call === 'publishText');
+      await vi.advanceTimersByTimeAsync(1000);
+      await result;
+      const replaced = { ...f.sessions.get('!sess') };
+      f.sessions.delete('!sess');
+      expect(f.handlers.onOpError(refusal(idemKey))).toBe(false);
+      f.sessions.set('!sess', replaced);
+      expect(f.handlers.onOpError(refusal(idemKey))).toBe(true);
+      expect(f.notifyMessageRefusal).toHaveBeenCalledExactlyOnceWith(replaced, convoId, error);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses an oversized fresh opening before creating the room or invite', async () => {
     const f = makeFixture();
     const result = await f.handlers.chatStart({ ...start, message: 'line\r\n'.repeat(300) + 'line' });
