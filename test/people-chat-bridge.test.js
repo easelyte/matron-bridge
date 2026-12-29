@@ -44,11 +44,11 @@ function setup(overrides = {}) {
   return { bridge, stateDir, launches, launch, version, fetchMessages: overrides.fetchMessages ?? fetchMessages, op: overrides.op ?? op, redact: overrides.redact ?? redact };
 }
 
-function request(bridge, record, pathname, args = {}) {
+function request(bridge, record, pathname, args = {}, signal) {
   const token = bridge.tokenFor(record.sessionId);
   return bridge.route({
     headers: { 'x-matron-session-token': token }, method: 'POST', pathname,
-    data: { roomId: record.sessionId, room_id: chat.link_id, ...args },
+    data: { roomId: record.sessionId, room_id: chat.link_id, ...args }, signal,
   });
 }
 
@@ -525,7 +525,113 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     await f.bridge.stop();
   });
 
-  it('retains the per-sequence post count and waits for recovery before replaying a turn', async () => {
+  it.each([false, true])('restores a posted older ask without replaying it (ack lost: %s)', async lost => {
+    const f = setup();
+    const record = await start(f);
+    const child = f.launches.at(-1);
+    const work = f.bridge.frame(called());
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalled());
+    if (!lost) expect((await request(f.bridge, record, '/agent-chat-send', { message: 'reply' })).status).toBe(200);
+    await f.bridge.frame(called(8));
+    await f.bridge.stop();
+    await work;
+    const restarted = setup({ stateDir: f.stateDir });
+    await restarted.bridge.capability();
+    restarted.bridge.hello([{ ...called(8), state: 'active', mode: 'quiet', turn_seq: 0,
+      call_until: Date.now() + 60_000, ...(lost ? { delivered_seqs: [4] } : {}) }]);
+    await vi.waitFor(() => expect(restarted.launches.at(-1)?.send).toHaveBeenCalled());
+    expect(restarted.op.mock.calls.map(([frame]) => [frame.seen_seq, frame.outcome])).toEqual([[4, 'ok']]);
+    finish(restarted.launches.at(-1));
+    await vi.waitFor(() => expect(restarted.op.mock.calls.map(([frame]) => frame.seen_seq)).toEqual([4, 8]));
+    expect(restarted.launches.at(-1).send).toHaveBeenCalledTimes(1);
+    await restarted.bridge.stop();
+  });
+
+  it.each([
+    ['/foreign-notice', { text: 'notice' }],
+    ['/foreign-action-request', { what: 'request', why: 'reason' }],
+  ])('retries %s with the same key and finishes a card-only turn', async (pathname, data) => {
+    const f = setup();
+    const record = await start(f);
+    const child = f.launches.at(-1);
+    const work = f.bridge.frame(called());
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalled());
+    f.op.mockResolvedValueOnce({ error: 'unavailable' });
+    expect((await request(f.bridge, record, pathname, data)).status).toBe(200);
+    finish(child);
+    await work;
+    const [first, retry, report] = f.op.mock.calls.map(([frame]) => frame);
+    expect(retry).toEqual(first);
+    expect(report.outcome).toBe('ok');
+    await f.bridge.stop();
+  });
+
+  it('stops sending when the tool request closes and leaves the turn free for another send', async () => {
+    const f = setup();
+    const record = await start(f);
+    const child = f.launches.at(-1);
+    const work = f.bridge.frame(called());
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalled());
+    const controller = new AbortController();
+    f.op.mockResolvedValueOnce({ error: 'unavailable' });
+    const sending = request(f.bridge, record, '/agent-chat-send', { message: 'abandoned' }, controller.signal);
+    await vi.waitFor(() => expect(f.op).toHaveBeenCalledTimes(1));
+    controller.abort();
+    expect((await sending).status).toBe(503);
+    expect(f.op).toHaveBeenCalledTimes(1);
+    expect((await request(f.bridge, record, '/agent-chat-send', { message: 'retry' })).status).toBe(200);
+    finish(child);
+    await work;
+    expect(f.op.mock.calls.at(-1)[0].outcome).toBe('ok');
+    await f.bridge.stop();
+  });
+
+  it('caps an unavailable write below the tool timeout even if the request remains open', async () => {
+    vi.useFakeTimers();
+    const f = setup({ now: () => Date.now() });
+    try {
+      const record = await start(f);
+      const child = f.launches.at(-1);
+      const work = f.bridge.frame(called());
+      await vi.waitFor(() => expect(child.send).toHaveBeenCalled());
+      f.op.mockImplementation(async frame => frame.op === 'people_chat_turn'
+        ? { seen_seq: frame.seen_seq } : { error: 'unavailable' });
+      let reply;
+      const sending = request(f.bridge, record, '/agent-chat-send', { message: 'reply' })
+        .then(result => { reply = result; });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(f.op).toHaveBeenCalled();
+      expect(reply).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(298_000);
+      expect(reply?.status).toBe(503);
+      await sending;
+      finish(child);
+      await work;
+    } finally {
+      await f.bridge.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('checks immediately on owner activity when the token file changes during backoff', async () => {
+    let now = 100;
+    const launch = vi.fn(() => ({ ready: Promise.resolve(false), closed: Promise.resolve(), stop() {} }));
+    const f = setup({ launch, now: () => now });
+    const token = path.join(f.stateDir, 'people-chat-oauth-token');
+    fs.writeFileSync(token, 'initial-test-token', { mode: 0o600 });
+    expect(await f.bridge.capability()).toBe(false);
+    now++;
+    f.bridge.retryOnActivity();
+    expect(await f.bridge.capability()).toBe(false);
+    expect(launch).toHaveBeenCalledTimes(1);
+    fs.writeFileSync(token, 'changed-test-token', { mode: 0o600 });
+    f.bridge.retryOnActivity();
+    expect(await f.bridge.capability()).toBe(false);
+    expect(launch).toHaveBeenCalledTimes(2);
+    await f.bridge.stop();
+  });
+
+  it('retains a legacy per-sequence post count and waits for recovery before replaying a turn', async () => {
     const f = setup();
     const record = await start(f);
     const work = f.bridge.frame(called());
@@ -533,6 +639,10 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     for (let n = 0; n < 5; n++) expect((await request(f.bridge, record, '/agent-chat-send', { message: 'reply' })).status).toBe(200);
     await f.bridge.stop();
     await work;
+    const file = path.join(f.stateDir, 'people-chat-bindings.json');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    delete saved[0].calls[0].postConfirmed;
+    fs.writeFileSync(file, JSON.stringify(saved));
     let release;
     const recover = vi.fn(() => new Promise(resolve => { release = resolve; }));
     const restarted = setup({ stateDir: f.stateDir, recover });

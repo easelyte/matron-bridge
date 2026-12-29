@@ -2003,12 +2003,13 @@ if (await docsAvailable()) {
   }, (args) => callDocs('edit', args));
 }
 
-async function callPeopleChatTool(name, input) {
+async function callPeopleChatTool(name, input, signal) {
   try {
     const response = await bridgeFetch(`${BRIDGE_API}/${name.replaceAll('_', '-')}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...input, roomId: ROOM_ID }),
+      signal,
     });
     const data = await response.json();
     if (response.ok && typeof (data.message ?? data.text) === 'string') {
@@ -2041,7 +2042,7 @@ if (registerPeopleChatTool) {
   ]);
   for (const name of PEOPLE_CHAT_ASK_TOOLS) {
     const [description, schema] = peopleChatTools.get(name);
-    registerPeopleChatTool(name, description, schema, input => callPeopleChatTool(name, input));
+    registerPeopleChatTool(name, description, schema, (input, { signal }) => callPeopleChatTool(name, input, signal));
   }
 }
 

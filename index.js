@@ -1810,7 +1810,7 @@ const peopleChats = createPeopleChatBridge({
   idleMs: SESSION_IDLE_TIMEOUT_MS,
   checkAllowed: () => !shuttingDown && !outsideWorkRefused(),
   fetchMessages: (...args) => journalPublisher.fetchPeopleChatMessages(...args),
-  op: (frame) => journalPublisher.requestPeopleChat(frame),
+  op: (frame, options) => journalPublisher.requestPeopleChat(frame, options),
   onCapabilityChange: enabled => {
     peopleChatCapability = enabled;
     journalPublisher.refreshFeatures();
@@ -16135,11 +16135,22 @@ const apiServer = createServer(async (req, res) => {
         res.end(JSON.stringify({ error: 'Invalid JSON body.' }));
         return;
       }
-      const result = await peopleChats.route({
-        headers: req.headers, method: req.method, pathname: url.pathname, data, roomQuery: url.searchParams.get('room'),
-      });
-      res.writeHead(result.status, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(result.body));
+      if (res.destroyed) return;
+      const controller = new AbortController();
+      const onClose = () => controller.abort();
+      res.once('close', onClose);
+      try {
+        const result = await peopleChats.route({
+          headers: req.headers, method: req.method, pathname: url.pathname, data, roomQuery: url.searchParams.get('room'),
+          signal: controller.signal,
+        });
+        if (!res.destroyed) {
+          res.writeHead(result.status, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(result.body));
+        }
+      } finally {
+        res.off('close', onClose);
+      }
       return;
     }
 
