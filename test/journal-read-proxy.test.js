@@ -189,3 +189,16 @@ describe('journal read proxy: integration text', () => {
     expect(r.body).toBe(journalBody);
   });
 });
+
+it('keeps dedicated chat histories and logs out of the ordinary read proxy', async () => {
+  const fetchImpl = vi.fn();
+  const proxy = createJournalReadProxy({ baseUrl: 'http://journal.test', token: 'agent', capabilityToken: 'cap', fetchImpl });
+  for (const [pathname, search] of [
+    ['/journal/convo/%70chat_example/messages', '?after_seq=0'],
+    ['/journal/convo/pca_example/messages', '?after_seq=0'],
+    ['/journal/search', '?q=sample&convo_id=pchat_example'],
+  ]) {
+    expect((await proxy.handle({ method: 'GET', pathname, search, callerToken: 'cap' })).status).toBe(404);
+  }
+  expect(fetchImpl).not.toHaveBeenCalled();
+});

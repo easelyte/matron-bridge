@@ -275,6 +275,8 @@ import {
 } from './lib/show-file.js';
 import { processShowFile } from './lib/show-file-handler.js';
 import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
+import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatRoomFrame, peopleChatRouteError } from './lib/people-chat-bridge.js';
+import { createPublishRedactor } from './lib/redact.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
 import { createSessionStateLatch } from './lib/journal-session-state.js';
 import { createBackgroundScanner, backgroundScanEligible, BACKGROUND_SETTLE_MS } from './lib/background-scan.js';
@@ -1420,6 +1422,7 @@ function noticeAccountLocked(convoId) {
 // (Esc for an interactive session, the interrupt control request or signal
 // otherwise), and say why in each conversation that was stopped.
 function stopTurnsForAccountLock() {
+  if (peopleChatEnabled) void peopleChats.suspend();
   for (const session of sessions.values()) {
     try {
       if (!session?.alive || !session.busy) continue;
@@ -1800,6 +1803,42 @@ const bridgePlugins = await loadBridgePlugins({
   forbiddenDirs: [DEFAULT_WORKDIR, ...Object.values(loadPersistedSessions()).map((r) => r?.workdir).filter(Boolean)],
 });
 
+const peopleChatEnabled = process.env.MATRON_PEOPLE_CHAT_AGENT === '1';
+const peopleChats = createPeopleChatBridge({
+  apiPort: API_PORT,
+  idleMs: SESSION_IDLE_TIMEOUT_MS,
+  checkAllowed: () => !shuttingDown && !outsideWorkRefused(),
+  fetchMessages: (...args) => journalPublisher.fetchPeopleChatMessages(...args),
+  op: (frame) => journalPublisher.requestPeopleChat(frame),
+  redact: createPublishRedactor({ throwOnOversize: true }),
+});
+let peopleChatCapability = false;
+
+function onPeopleChatFrame(frame) {
+  const binding = peopleChats.binding(frame.link_id);
+  if (binding) deliverRoomFrameTo(binding, frame);
+  else if (frame.event === 'ended') deliverPeopleChatFrame(frame);
+}
+
+function deliverPeopleChatFrame(frame) {
+  void peopleChats.frame(frame).catch(() => console.warn('Could not apply a people chat frame.'));
+}
+
+async function startPeopleChatForRpc(request) {
+  let ok = false;
+  try {
+    if (request.from_device_id === 0 && request.method === 'start') {
+      ok = await peopleChats.start(request.params.people_chat);
+    }
+  } catch {
+    console.warn('Could not bind the people chat agent.');
+  }
+  journalPublisher.respondRpc({
+    requestId: request.request_id, toDeviceId: request.from_device_id, ok,
+    ...(ok ? { result: {} } : { error: { code: 'unavailable', detail: 'Your agent could not start safely.' } }),
+  });
+}
+
 const journalPublisher = createJournalPublisher({
   url: JOURNAL_WS_URL,
   token: _journalToken,
@@ -1822,7 +1861,7 @@ const journalPublisher = createJournalPublisher({
   // approval_kinds: said only by a box whose keys file pins at least one
   // browser passkey. The journal then hands this box a passkey's signed tap
   // to check (lib/approval-gate.js); to every other box it never does.
-  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE], ...approvalKindsReport(approvalGate) }),
+  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE, ...(peopleChatCapability ? ['people_chat'] : [])], ...approvalKindsReport(approvalGate) }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
   // The display mode in them can pick the silent notice kinds (noticeSilent).
@@ -1839,7 +1878,13 @@ const journalPublisher = createJournalPublisher({
   // defined below): safe for the same reason onEvent's forward reference
   // is — the callback only ever fires once the socket is live, long after
   // module evaluation.
-  onRpcRequest: (request) => journalRpcHandler(request),
+  onRpcRequest: (request) => request.params?.people_chat != null
+    ? void startPeopleChatForRpc(request) : journalRpcHandler(request),
+  ...(peopleChatEnabled ? {
+    beforeConnect: async () => { peopleChatCapability = await peopleChats.capability(); },
+    onPeopleChatHello: peopleChats.hello,
+    onPeopleChatFrame,
+  } : {}),
   // Agent-chat invite lifecycle (kind:'invite' ephemerals and room-op error
   // frames) — thunked because agentInvites is constructed later (above).
   onInviteFrame: (frame) => agentInvites?.onInviteFrame(frame),
@@ -13756,6 +13801,7 @@ function reconcilePendingGuestOnFrame(room, frame) {
 // `[room …]` line and hands it to roomDelivery against room.sessionRoomId
 // (callers substitute the guest binding in for the fan-out above).
 function deliverRoomFrameTo(room, frame) {
+  if (peopleChatRoomFrame(room, frame, deliverPeopleChatFrame)) return;
   const sender = frame.sender || '';
   const payload = frame.payload || {};
   // A room file sent as a journal transfer: the event names it, but the
@@ -14404,6 +14450,7 @@ function routeLocalRoomMessage(roomId, fromSessionKey, body, idem = null) {
 // seq here, so the receiving turn cites it as `room:<id>#<idem>`.
 function routeLocalRoomFrame(roomId, fromSessionKey, { type, payload, idem = null }) {
   const room = agentRooms.get(roomId);
+  if (room?.peopleChat || peopleChats.handlesRoom(roomId)) return;
   if (!room || room.guestSessionRoomId == null) return;
   const name = journalPublisher.identity()?.name || 'agent';
   const frame = { convo_id: roomId, type, sender: `agent:${name}`, payload, ts: Date.now(), ...(idem ? { idem } : {}) };
@@ -14599,6 +14646,7 @@ const journalInputConsumer = createJournalInputConsumer({
 // CALLED once the socket is live, long after journalInputConsumer above has
 // been assigned).
 function journalHandleInboundEvent(frame) {
+  if (isPeopleChatConversation(frame.convo_id)) return;
   noteQuestionPromptEcho(frame);
   journalInputConsumer(frame);
   // Re-arm the deferred boot reconcile (F1) while one is pending: every inbound
@@ -15770,6 +15818,13 @@ const apiServer = createServer(async (req, res) => {
     return;
   }
 
+  const peopleChatToken = isPeopleChatToken(req.headers);
+  if (peopleChatToken && !isPeopleChatApiPath(req.method, url.pathname)) {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: peopleChatRouteError(url.pathname) }));
+    return;
+  }
+
   // Journal read proxy: only the allowlisted /journal/* read routes; any
   // other path returns null and falls through to the dispatch below. Guarded:
   // this listener has no outer catch, so a throw would be an unhandled
@@ -15955,6 +16010,21 @@ const apiServer = createServer(async (req, res) => {
   req.on('end', guardApiListener(res, async () => {
     if (bodyCap.tooLarge) return;
 
+    if (peopleChatToken) {
+      let data;
+      try { data = JSON.parse(body); } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Invalid JSON body.' }));
+        return;
+      }
+      const result = await peopleChats.route({
+        headers: req.headers, method: req.method, pathname: url.pathname, data, roomQuery: url.searchParams.get('room'),
+      });
+      res.writeHead(result.status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result.body));
+      return;
+    }
+
     if (url.pathname === '/show-file') {
       const { status, headers, body: resBody } = await processShowFile({
         body,
@@ -16005,6 +16075,12 @@ const apiServer = createServer(async (req, res) => {
         return;
       }
       if (refuseApiCall(apiNamedRoom(url, data))) return;
+      const chatRefusal = peopleChats.ordinaryRefusal({ data, pathname: url.pathname, roomQuery: url.searchParams.get('room') });
+      if (chatRefusal) {
+        res.writeHead(chatRefusal.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(chatRefusal.body));
+        return;
+      }
 
       // Foreign turns (lib/foreign-turn.js): the hook's question, answered
       // before the generic gate below (its body is the hook input, not a
@@ -16919,6 +16995,7 @@ const apiServer = createServer(async (req, res) => {
 
 apiServer.listen(API_PORT, '127.0.0.1', () => {
   console.log(`Local API listening on 127.0.0.1:${API_PORT}`);
+  peopleChats.startupSweep();
   publishOperatorToken();
 });
 
@@ -18547,6 +18624,7 @@ async function gracefulShutdown(signal, { exitCode = 0 } = {}) {
     for (const [, session] of sessions) {
       if (sessionStateLatch.latched(session)?.background) sessionStateLatch.setBackground(session, null);
     }
+    await peopleChats.stop();
     await refreshLimitsBeforeShutdown(signal);
     publishBoxStatus('shutdown');
     stopCpuSampler();

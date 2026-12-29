@@ -33,6 +33,6 @@ describe('integration wiring in index.js', () => {
 
   it('the hello declares integration_framing', () => {
     const hello = block('helloExtras: () =>', '\n');
-    expect(hello).toContain('features: [INTEGRATION_FEATURE]');
+    expect(hello).toMatch(/features: \[INTEGRATION_FEATURE(?:,|\])/);
   });
 });
