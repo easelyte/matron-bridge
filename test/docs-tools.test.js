@@ -91,11 +91,23 @@ describe('Docs authority', () => {
   it.each([
     ['cannot be reached', () => { throw new Error('socket closed'); }],
     ['has a server error', () => json({ error: 'busy' }, 503)],
+    ['drops its answer halfway', () => new Response('{"docs":[', { status: 200 })],
   ])('asks once more when the journal %s for a moment', async (_, fail) => {
     const f = vi.fn(() => json({ docs: [] })).mockImplementationOnce(fail);
     const { handle } = setup(f);
     expect(await handle('available', {})).toEqual({ status: 204 });
     expect(f).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks once more when the journal connection comes back during the pause', async () => {
+    let connected = true;
+    const f = vi.fn(() => json({ docs: [] })).mockImplementationOnce(() => {
+      connected = false;
+      setTimeout(() => { connected = true; }, 50);
+      throw new Error('socket closed');
+    });
+    const { handle } = setup(f, { docsSupported: () => connected });
+    expect(await handle('available', {})).toEqual({ status: 204 });
   });
 
   it('hides the tools when the journal still cannot be reached after rechecking', async () => {

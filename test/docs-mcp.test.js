@@ -68,6 +68,11 @@ describe('Docs MCP discovery and calls', () => {
     expect(discovered.map((tool) => tool.name).sort()).toEqual(names);
   });
 
+  it('starts without Docs when the bridge never answers', async () => {
+    await start({ available: () => new Promise(() => {}) });
+    expect((await client.listTools()).tools.filter((tool) => tool.name.startsWith('docs_'))).toEqual([]);
+  }, 15_000);
+
   it.each(['claude', 'codex'])('offers Docs on a detached %s spawn when journal registration lags', async (agent) => {
     const roomId = 'session-room';
     const convoId = 'detached-chat';
