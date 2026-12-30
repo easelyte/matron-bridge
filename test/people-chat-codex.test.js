@@ -496,6 +496,29 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     expect(await f.bridge.capability()).toBe(true);
   });
 
+  it('leaves no helper process of a check, a stop, a crash or a refused start', async () => {
+    behave({ helper: true });
+    const helpers = () => calls().filter(entry => entry.helper).map(entry => entry.helper);
+    const gone = () => vi.waitFor(() => expect(helpers().filter(running)).toEqual([]), 5000);
+    const f = setup();
+    try {
+      expect(await f.bridge.capability()).toBe(true);
+      await gone();
+      expect(await f.bridge.start(chat)).toBe(true);
+      expect(helpers().filter(running)).toHaveLength(1);
+      process.kill(calls().filter(entry => entry.start).at(-1).start, 'SIGKILL');
+      await gone();
+      expect(await f.bridge.start(chat)).toBe(true);
+      await f.bridge.suspend();
+      await gone();
+      behave({ helper: true, requirements: { additionalDeveloperInstructions: 'x' } });
+      expect(await f.bridge.start(chat)).toBe(false);
+      await gone();
+    } finally {
+      for (const helper of helpers().filter(running)) process.kill(helper, 'SIGKILL');
+    }
+  });
+
   it('does not start when Codex says it is signed out', async () => {
     behave({ signedOut: true });
     const f = setup();

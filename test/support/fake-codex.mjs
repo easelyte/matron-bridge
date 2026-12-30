@@ -2,6 +2,7 @@
 // its version, without one as 0.177 does
 // (scripts/probe-people-chat.mjs --codex checks the real one). `behaviour.json`
 // next to it changes one thing at a time; it is read again at every step.
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -26,6 +27,8 @@ const catalog = config.model_catalog_json && JSON.parse(fs.readFileSync(JSON.par
 const base = config.openai_base_url && JSON.parse(config.openai_base_url);
 const signIn = path.join(process.env.CODEX_HOME, 'auth.json');
 note({ start: process.pid, env: process.env, cwd: process.cwd(), argv, entries: Object.fromEntries(['HOME'].map(name => [name, fs.readdirSync(process.env[name])])) });
+// A process of its own that would outlive it.
+if (read().helper) note({ helper: spawn('sleep', ['300'], { stdio: 'ignore' }).pid });
 const out = message => process.stdout.write(JSON.stringify(message) + '\n');
 const waiting = new Map();
 let nextId = 1000;
