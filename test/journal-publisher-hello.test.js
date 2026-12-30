@@ -57,7 +57,7 @@ describe('journal publisher hello extras', () => {
   it('advertises Docs, Google sharing and message limits alongside the required hello fields', async () => {
     ControlledWebSocket.instances.length = 0;
     const publisher = make({});
-    expect(await hello()).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs', 'message_limits', 'google_docs_share_v1'] });
+    expect(await hello()).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs', 'message_limits', 'google_docs_share_v1', 'docs_edit_v1'] });
     publisher.close();
   });
 
@@ -100,7 +100,7 @@ describe('journal publisher hello extras', () => {
     ControlledWebSocket.instances.length = 0;
     let locked = { on: true, until: null };
     const publisher = make({ helloExtras: () => ({ locked, token: 'other', op: 'nope' }) });
-    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, locked: { on: true, until: null }, features: ['docs', 'message_limits', 'google_docs_share_v1'] });
+    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, locked: { on: true, until: null }, features: ['docs', 'message_limits', 'google_docs_share_v1', 'docs_edit_v1'] });
     locked = { on: false, until: 123 };
     ControlledWebSocket.instances[0].close();
     expect((await hello(1)).locked).toEqual({ on: false, until: 123 });
@@ -110,11 +110,11 @@ describe('journal publisher hello extras', () => {
   it('sends the default hello when helloExtras throws or returns nothing', async () => {
     ControlledWebSocket.instances.length = 0;
     const a = make({ helloExtras: () => { throw new Error('boom'); } });
-    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs', 'message_limits', 'google_docs_share_v1'] });
+    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs', 'message_limits', 'google_docs_share_v1', 'docs_edit_v1'] });
     a.close();
     ControlledWebSocket.instances.length = 0;
     const b = make({ helloExtras: () => null });
-    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs', 'message_limits', 'google_docs_share_v1'] });
+    expect(await hello(0)).toEqual({ op: 'hello', token: 'test-token', cursor: null, features: ['docs', 'message_limits', 'google_docs_share_v1', 'docs_edit_v1'] });
     b.close();
   });
 
@@ -122,7 +122,7 @@ describe('journal publisher hello extras', () => {
     ControlledWebSocket.instances.length = 0;
     const publisher = make({ helloExtras: () => ({ features: ['integration_text'] }) });
     try {
-      expect((await hello()).features).toEqual(['integration_text', 'docs', 'message_limits', 'google_docs_share_v1']);
+      expect((await hello()).features).toEqual(['integration_text', 'docs', 'message_limits', 'google_docs_share_v1', 'docs_edit_v1']);
       const ws = ControlledWebSocket.instances[0];
       expect(publisher.docsSupported()).toBe(false);
       expect(publisher.googleDocsSupported()).toBe(false);
@@ -136,7 +136,7 @@ describe('journal publisher hello extras', () => {
       ws.close();
       expect(publisher.docsSupported()).toBe(false);
       expect(publisher.googleDocsSupported()).toBe(false);
-      expect((await hello(1)).features).toEqual(['integration_text', 'docs', 'message_limits', 'google_docs_share_v1']);
+      expect((await hello(1)).features).toEqual(['integration_text', 'docs', 'message_limits', 'google_docs_share_v1', 'docs_edit_v1']);
       ControlledWebSocket.instances[1].emit('message', JSON.stringify({ op: 'hello_ok' }));
       expect(publisher.docsSupported()).toBe(false);
       expect(publisher.googleDocsSupported()).toBe(false);
