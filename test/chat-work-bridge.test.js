@@ -42,7 +42,8 @@ describe('people chat work in the running bridge', () => {
     expect(hello.features).not.toContain('people_chat_work');
     f.ask('cw_1');
     await vi.waitFor(() => expect(f.answers).toHaveLength(1), 8000);
-    expect(f.heard('cw_1')).toBe(true);
+    // The report goes out with the turn; the session writes it down a moment later.
+    await vi.waitFor(() => expect(f.heard('cw_1')).toBe(true), 8000);
     expect(f.answers[0]).toMatchObject({ url: '/chat-work/cw_1/answer', convo_id: f.convo, state: 'started', idem: expect.any(String) });
     const reply = await f.answer({ state: 'done', text: 'It is 22 seconds now.' });
     expect(reply.status).toBe(200);

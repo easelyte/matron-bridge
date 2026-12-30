@@ -128,6 +128,20 @@ describe('createJournalInputConsumer', () => {
     expect(bareDeps.routeTextToSession).not.toHaveBeenCalled();
   });
 
+  it('offers the person’s tap in the control conversation to the bridge, and nobody else’s', () => {
+    const payload = { item_id: 'it_1', num: 1, kind: 'question', title: 'Q', action: 'commented', by: 'user', awaiting: 'agent', comment: { id: 'ic', body: 'Sign in', action: 'Sign in', attachments: [] } };
+    const deps = makeDeps({ routeItemToSession: vi.fn(), routeControlItem: vi.fn() });
+    const consumer = createJournalInputConsumer(deps);
+    consumer(baseFrame({ type: 'item', convo_id: 'control-1', payload }));
+    expect(deps.routeControlItem.mock.calls).toEqual([[payload]]);
+    for (const sender of ['person:priya', 'agent:box-2', 'journal']) consumer(baseFrame({ type: 'item', convo_id: 'control-1', sender, payload }));
+    consumer(baseFrame({ type: 'item', convo_id: 'control-1', payload: { ...payload, action: 'updated' } }));
+    consumer(baseFrame({ type: 'item', payload }));
+    expect(deps.routeControlItem).toHaveBeenCalledTimes(1);
+    expect(deps.routeItemToSession).toHaveBeenCalledTimes(1);
+    expect(deps.handleControlCommand).not.toHaveBeenCalled();
+  });
+
   describe('agent comment markers', () => {
     const agentPayload = (extra = {}) => ({
       item_id: 'it_1', num: 3, kind: 'task', title: 'T', action: 'commented', by: 'agent', awaiting: 'agent', resolution: null,
