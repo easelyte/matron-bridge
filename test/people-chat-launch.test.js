@@ -519,6 +519,33 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     } finally { await client.close(); }
   });
 
+  it('registers and accepts exactly two tools more in a linked chat', async () => {
+    const linkedNames = [...toolNames, 'chat_mission_read', 'chat_work_start'].sort();
+    const launch = preparePeopleChatLaunch(record, { ...options, work: true });
+    const plain = preparePeopleChatLaunch(record, options);
+    const differs = launch.args.filter((arg, index) => arg !== plain.args[index] && !arg.includes('gate-proof'));
+    expect(differs).toEqual([flagValue(launch.args, '--mcp-config')]);
+    const server = JSON.parse(flagValue(launch.args, '--mcp-config')).mcpServers['ask-user'];
+    expect(server.args.slice(1)).toEqual(['--people-chat', '--people-chat-work']);
+    expect(JSON.parse(flagValue(plain.args, '--mcp-config')).mcpServers['ask-user'].args.slice(1)).toEqual(['--people-chat']);
+    const client = new Client({ name: 'test', version: '1' });
+    try {
+      const { CLAUDE_CODE_OAUTH_TOKEN: _oauth, CLAUDE_CONFIG_DIR: _dir, ...scrubbed } = launch.env;
+      await client.connect(new StdioClientTransport({ ...server, env: { ...scrubbed, ...server.env } }));
+      const listed = (await client.listTools()).tools;
+      expect(listed.map(tool => tool.name).sort()).toEqual(linkedNames);
+      const start = listed.find(tool => tool.name === 'chat_work_start');
+      expect(Object.keys(start.inputSchema.properties)).toEqual(['room_id', 'item', 'quote_seqs', 'peer_seqs', 'work_id']);
+    } finally { await client.close(); }
+    const wide = [...tools, 'mcp__ask-user__chat_work_start', 'mcp__ask-user__chat_mission_read'];
+    const check = (list, scope) => checkPeopleChatInit(init({ tools: list }), record.sessionId, scope);
+    expect(check(wide, { work: true })).toBe(null);
+    expect(check(tools)).toBe(null);
+    expect(check(wide)).toBe('tool inventory mismatch');
+    expect(check(tools, { work: true })).toBe('tool inventory mismatch');
+    expect(check([...wide, 'Bash'], { work: true })).toBe('tool inventory mismatch');
+  });
+
   it('gates every call using the saved chat identity and refuses one-time overrides', async () => {
     const turn = preparePeopleChatLaunch(record, options).policy;
     const decide = (toolName, toolInput) => decideForeignCall({ turn, toolName, toolInput, allowances: { has: () => true } });

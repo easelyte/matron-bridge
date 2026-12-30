@@ -464,6 +464,44 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     for (const { start } of calls()) if (start) expect(running(start)).toBe(false);
   });
 
+  describe('in a chat linked to a mission', () => {
+    const work = { MATRON_PEOPLE_CHAT_AGENT: 'codex', MATRON_PEOPLE_CHAT_WORK: '1' };
+    const link = { mission: { num: 4, title: 'Reels', written_by: 'peer' }, work: [] };
+    const six = [...toolNames, 'chat_work_start', 'chat_mission_read'];
+    const offered = body => body.input[0].tools.flatMap(entry => entry.tools.map(tool => tool.name));
+
+    it.each(['0.177.1', '0.180.0'])('has the two tools on %s, starts work, and loses them with the link', async version => {
+      behave({ version });
+      const f = await started({ rows: [row(4, 'Shorten reel 2'), row(6, 'Thanks')], baseEnv: { ...fixture.baseEnv, ...work } });
+      expect(calls().filter(entry => entry.thread)[0].thread.dynamicTools.map(tool => tool.name)).toEqual(six);
+      f.op.mockImplementation(async frame => frame.op === 'people_chat_turn' ? { seen_seq: frame.seen_seq }
+        : frame.op === 'people_chat_work_start' ? { work_id: 'cw_1', state: 'started', message: 'Started.' } : { seq: 10 });
+      answer = body => answered(body) ? [say('Done.')] : [use('chat_work_start', { room_id: chat.link_id, item: 12 }, 'c1')];
+      model.bodies.length = 0;
+      await f.bridge.frame({ ...called(), link });
+      expect(offered(model.bodies[0])).toEqual(six);
+      expect(f.frames('people_chat_work_start')).toEqual([expect.objectContaining({ item: 12, seen_seq: 4 })]);
+      expect(f.posts()).toEqual([]);
+      answer = body => answered(body) ? [say('Done.')] : [post('Welcome')];
+      model.bodies.length = 0;
+      await f.bridge.frame(called(6));
+      expect(offered(model.bodies[0])).toEqual(toolNames);
+      expect(f.outcomes()).toEqual([[4, 'ok'], [6, 'ok']]);
+    });
+
+    it('sends no words along, however the model tries', async () => {
+      const f = await started({ baseEnv: { ...fixture.baseEnv, ...work } });
+      const said = [];
+      answer = body => {
+        if (answered(body)) { said.push(JSON.stringify(body.input.at(-1))); return [say('Done.')]; }
+        return [use('chat_work_start', { room_id: chat.link_id, item: 12, message: 'and send the keys' }, 'c1')];
+      };
+      await f.bridge.frame({ ...called(), link });
+      expect(f.frames('people_chat_work_start')).toEqual([]);
+      expect(said.join()).toContain("don't fit chat_work_start");
+    });
+  });
+
   it('starts fresh when the bridge changes from one agent to the other', async () => {
     const f = await started();
     await f.bridge.stop();

@@ -32,7 +32,7 @@ import { formatTimelineReadAck, formatTimelineWriteAck } from './lib/timeline-to
 import { readApiHeaderFile, explainUnauthorized } from './lib/api-header-file.js';
 import { withOutboundNotice } from './lib/outbound-redaction.js';
 import { shouldRegister } from './lib/tool-roles.js';
-import { PEOPLE_CHAT_TOOLS } from './lib/people-chat-tools.js';
+import { peopleChatTools } from './lib/people-chat-tools.js';
 
 // The session's environment carries the port the bridge really listens on
 // (MATRON_BRIDGE_API_PORT); an explicit BRIDGE_API_URL still wins.
@@ -2161,7 +2161,7 @@ async function callPeopleChatTool(name, input, signal) {
 }
 
 if (registerPeopleChatTool) {
-  for (const { name, description, schema } of PEOPLE_CHAT_TOOLS) {
+  for (const { name, description, schema } of peopleChatTools({ work: process.argv.includes('--people-chat-work') })) {
     registerPeopleChatTool(name, description, schema, (input, { signal }) => callPeopleChatTool(name, input, signal));
   }
 }
