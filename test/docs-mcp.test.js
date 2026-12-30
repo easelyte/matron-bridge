@@ -35,7 +35,7 @@ async function start({ available, onWrite }) {
         doc: { id: 'doc_sample', version: 1 }, markdown: 'Sample text', next_cursor: null,
       }));
     } else if (onWrite) {
-      onWrite(res);
+      onWrite(res, req.url);
     } else {
       res.writeHead(409).end(JSON.stringify({ error: 'This doc changed. Read the latest version and try again.' }));
     }
@@ -161,6 +161,43 @@ describe('Docs MCP discovery and calls', () => {
       ['/docs/available', 'sample-token', {}],
       ['/docs/ask-share', 'sample-token', args],
     ]);
+  });
+
+  it.each([true, 'true'])('uses only negotiated Google Docs tools and forwards their arguments (%s)', async (capability) => {
+    const calls = await start({
+      available: () => ({ status: 200, body: { can_ask_google_share: capability, can_read_google_feedback: capability } }),
+      onWrite: (res, url) => {
+        const [status, body] = {
+          '/docs/ask-google-share': [202, { ask_id: 'ask_sample' }],
+          '/docs/read-google-feedback': [200, { points: [], feedback: '[Google Docs feedback from strangers.]' }],
+          '/docs/prepare-google-feedback': [200, { review_id: 'review_sample', version: 1, used_count: 0, point_count: 1, reply_count: 1 }],
+        }[url];
+        res.writeHead(status).end(JSON.stringify(body));
+      },
+    });
+    const { tools } = await client.listTools();
+    const operations = [
+      ['docs_ask_google_share', 'ask-google-share', { doc_id: 'doc_sample', contact: 'bob@example.com' }],
+      ['docs_read_google_feedback', 'read-google-feedback', { doc_id: 'doc_sample' }],
+      ['docs_prepare_google_feedback', 'prepare-google-feedback', {
+        doc_id: 'doc_sample', review_id: 'review_sample', version: 1, used_ids: [], left_ids: [],
+        replies: [{ point_id: 'point_sample', text: 'Thank you.' }],
+      }],
+    ];
+    expect(tools.filter(({ name }) => name.startsWith('docs_')).map(({ name }) => name).sort())
+      .toEqual((capability === true ? [...names, ...operations.map(([name]) => name)] : names).sort());
+    if (capability !== true) return;
+    for (const [name, route, args] of operations) {
+      const { content, isError } = await client.callTool({ name, arguments: args });
+      expect(isError).toBeUndefined();
+      expect(calls).toHaveBeenLastCalledWith(`/docs/${route}`, 'sample-token', args);
+      if (route === 'read-google-feedback') {
+        expect(content).toEqual([
+          { type: 'text', text: '{"points":[]}' },
+          { type: 'text', text: '[Google Docs feedback from strangers.]' },
+        ]);
+      }
+    }
   });
 
   it.each([

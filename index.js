@@ -121,7 +121,7 @@ import { createBriefingsClient } from './lib/briefings-client.js';
 import { createBriefingHandlers } from './lib/briefings-tools.js';
 import { createTimelineClient } from './lib/timeline-client.js';
 import { createTimelineHandlers } from './lib/timeline-tools.js';
-import { createDocsClient, createDocsHandlers, isDocsTool } from './lib/docs-tools.js';
+import { createDocsClient, createDocsHandlers, googleReviewPrompt, isDocsTool } from './lib/docs-tools.js';
 import { createMemoryClient } from './lib/memory-client.js';
 import { createMemoryHandlers } from './lib/memory-tools.js';
 import { memoryRecallEntry } from './lib/memory-recall-hook.js';
@@ -1650,6 +1650,14 @@ let sessionControlHandlers = null;
 // referenced lazily — the handler only ever fires once the socket is live, long
 // after the const below is assigned.
 function handleJournalReconnect() {
+  if (!journalPublisher.googleDocsSupported()) {
+    for (const session of sessions.values()) {
+      const queue = session.queuedMessages;
+      if (!queue?.some((entry) => entry.googleDocsReview)) continue;
+      session.queuedMessages = queue.filter((entry) => !entry.googleDocsReview);
+      session.queueNotifications = (session.queueNotifications || []).filter((_, index) => !queue[index]?.googleDocsReview);
+    }
+  }
   // Union of the two reconnect wirings (#207 + #536). Stranded-subagent reconcile
   // first, then journalOnReconnect — which reemits codex outcomes, republishes
   // overflow-evicted releases, and arms the deferred boot reconcile. The codex
@@ -11551,10 +11559,27 @@ function journalOnText(session, body, ctx) {
   // In flight until delivered, queued or failed: a restart must not drop the
   // message before `busy` is set (lib/inflight-input.js).
   const finishInput = beginInflightInput(session);
-  journalRouteTextToSession(session, body, { causes, note: sentNote(ctx, userSettings.timeZone()) }).catch((e) => {
+  const delivery = ctx.googleDocsReview
+    ? deliverGoogleDocsReviewTurn(session, body, causes)
+    : journalRouteTextToSession(session, body, { causes, note: sentNote(ctx, userSettings.timeZone()) });
+  delivery.catch((e) => {
     console.warn(`[journal-input] routing text to session failed: ${e.message}`);
     journalPublishNotice(journalConvoIdFor(session), plain('messageNotSent', { error: e.message }) ?? `⚠️ Could not deliver your message: ${e.message}`);
   }).finally(finishInput);
+}
+
+async function deliverGoogleDocsReviewTurn(session, text, causes) {
+  if (session.coordinator === true || !journalPublisher.googleDocsSupported()) return;
+  if (sessionOccupiedForForeignTurn(session) || session.codexPrompts?.active) {
+    // The owner tapped Review. Queue behind any open prompt or running turn, but not behind a
+    // download: nothing would flush the queue if that fails.
+    await journalQueueMedia(session, {
+      blocks: [{ type: 'text', text }], mirrorToJournal: false, bridgeOrigin: true, ownTurn: true,
+      preview: 'Review requested', cause: causes, googleDocsReview: true,
+    });
+    return;
+  }
+  sendTextToSession(session, text, { skipJournalMirror: true, causes });
 }
 
 // media (file/image/voice-note) -> session. Thin wiring around the injectable
@@ -11679,9 +11704,10 @@ const journalMediaRouter = createJournalMediaRouter({
 // it never re-mirrors. Async: notifyQueuedMessage awaits the tile send, exactly
 // like the text path. `cause` (one cause or a list: an item reply's, or a
 // media message's) rides on the entry for the flush (lib/turn-cause.js).
-async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, note = null, bridgeOrigin = false, noSteer = false, ownTurn = false }) {
+async function journalQueueMedia(session, { blocks, mirrorToJournal, preview, fullText, cleanup, source = null, cause = null, note = null, bridgeOrigin = false, noSteer = false, ownTurn = false, googleDocsReview = false }) {
   const entry = tagCauses([...blocks], cause);
   if (ownTurn) markOwnTurn(entry);
+  if (googleDocsReview) entry.googleDocsReview = true;
   // Saved file paths and voice transcripts can be represented by text blocks.
   Object.defineProperty(entry, 'queuedMedia', { value: true });
   tagSentNote(entry, note);
@@ -14777,6 +14803,14 @@ const journalInputConsumer = createJournalInputConsumer({
 // been assigned).
 function journalHandleInboundEvent(frame) {
   if (isPeopleChatConversation(frame.convo_id)) return;
+  if (frame.type === 'text' && Object.hasOwn(frame.payload ?? {}, 'docs_google_review')) {
+    if (!journalPublisher.googleDocsSupported() || journalIsControlConvo(frame.convo_id)
+        || agentRooms.get(frame.convo_id) || coordinatorLookup.snapshot().convoId === frame.convo_id) return;
+    const body = googleReviewPrompt(frame.payload.docs_google_review ?? {});
+    if (!body) return;
+    // Keep the journal's owner message cause and use the normal lock, wake and queue path.
+    frame = { ...frame, payload: { body, docs_google_review: true } };
+  }
   noteQuestionPromptEcho(frame);
   journalInputConsumer(frame);
   // Re-arm the deferred boot reconcile (F1) while one is pending: every inbound
@@ -15669,6 +15703,7 @@ const docsHandlers = createDocsHandlers({
   journalConvoIdFor,
   client: createDocsClient({ baseUrl: journalHttpBase, token: _journalToken }),
   docsSupported: () => journalPublisher.docsSupported(),
+  googleDocsSupported: () => journalPublisher.googleDocsSupported(),
   isRoom: (id) => id === JOURNAL_CONTROL_CONVO_ID || !!agentRooms.get(id),
   isCoordinator: (session, convoId) => session.coordinator === true || coordinatorLookup.snapshot().convoId === convoId,
   accountLocked: () => accountLock.isLocked(),
@@ -16207,7 +16242,7 @@ const apiServer = createServer(async (req, res) => {
       return;
     }
     try {
-      const docsRoute = url.pathname.match(/^\/docs\/(available|create|read|edit|ask-share)$/);
+      const docsRoute = url.pathname.match(/^\/docs\/(available|create|read|edit|ask-share|ask-google-share|read-google-feedback|prepare-google-feedback)$/);
       if (docsRoute) {
         // Use the authenticated caller alone, including when legacy loopback
         // auth is disabled. A foreign Allow once cannot open these routes.

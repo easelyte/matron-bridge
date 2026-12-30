@@ -156,6 +156,9 @@ describe('Docs authority', () => {
     'mcp__ask-user__docs_create', 'mcp__ask-user__docs_read', 'mcp__ask-user__docs_edit',
     'mcp__ask_user__docs_create', 'mcp__ask_user__docs_read', 'mcp__ask_user__docs_edit',
     'mcp__ask-user__docs_ask_share', 'mcp__ask_user__docs_ask_share',
+    'mcp__ask-user__docs_ask_google_share', 'mcp__ask_user__docs_ask_google_share',
+    'mcp__ask-user__docs_read_google_feedback', 'mcp__ask_user__docs_read_google_feedback',
+    'mcp__ask-user__docs_prepare_google_feedback', 'mcp__ask_user__docs_prepare_google_feedback',
   ])('keeps %s out of permission cards and foreign turns even with an allowance', async (toolName) => {
     const allowances = new Map([[actionHash(toolName, write), { itemId: 'item-sample' }]]);
     expect(await decideForeignCall({ turn: { person: 'alice' }, toolName, toolInput: write, allowances }))

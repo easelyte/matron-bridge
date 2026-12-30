@@ -7,7 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { SECRET_CONTEXT_MAX_LENGTH } from './lib/secret-context.js';
 import { resolvePermissionTimeoutMs, classifyPermissionPostResponse, permissionInputRefusal } from './lib/permission-prompt.js';
-import { DOCS_SHARE_UNCONFIRMED, DOCS_UNCONFIRMED } from './lib/docs-tools.js';
+import { DOCS_GOOGLE_REVIEW_UNCONFIRMED, DOCS_SHARE_UNCONFIRMED, DOCS_UNCONFIRMED } from './lib/docs-tools.js';
 import { formatBox } from './lib/agent-boxes-format.js';
 import { formatUsageHistory } from './lib/usage-history-tool.js';
 import { itemLine, formatItemList, formatItemDetail, formatCommentAck, formatHandoverAck, withImageWarnings, withStepUpNote, withMultiSelectNote, withRecommendationNote } from './lib/items-format.js';
@@ -1954,7 +1954,14 @@ async function docsAvailable() {
       signal: AbortSignal.timeout(5000),
     });
     if (res.status === 204) return {};
-    if (res.status === 200) return { canAskShare: (await res.json())?.can_ask_share === true };
+    if (res.status === 200) {
+      const data = await res.json();
+      return {
+        canAskShare: data?.can_ask_share === true,
+        canAskGoogleShare: data?.can_ask_google_share === true,
+        canReadGoogleFeedback: data?.can_read_google_feedback === true,
+      };
+    }
     return null;
   } catch {
     return null;
@@ -1965,7 +1972,14 @@ async function callDocs(op, args) {
   const failure = (text) => ({ isError: true, content: [{ type: 'text', text }] });
   // Once a write is sent, a lost or unreadable answer does not mean it failed.
   const askShare = op === 'ask-share';
-  const lost = (text) => failure(op === 'read' ? text : askShare ? DOCS_SHARE_UNCONFIRMED : DOCS_UNCONFIRMED);
+  const uncertain = {
+    'ask-share': DOCS_SHARE_UNCONFIRMED,
+    'ask-google-share': DOCS_SHARE_UNCONFIRMED,
+    'prepare-google-feedback': DOCS_GOOGLE_REVIEW_UNCONFIRMED,
+    create: DOCS_UNCONFIRMED,
+    edit: DOCS_UNCONFIRMED,
+  }[op];
+  const lost = (text) => failure(uncertain ?? text);
   try {
     const res = await bridgeFetch(`${BRIDGE_API}/docs/${op}`, {
       method: 'POST',
@@ -1986,9 +2000,10 @@ async function callDocs(op, args) {
         { type: 'text', text: JSON.stringify({ ask_id: data.ask_id }) },
       ] };
     }
-    const { markdown, ...metadata } = data;
+    const { markdown, feedback, ...metadata } = data;
     const content = [{ type: 'text', text: JSON.stringify(metadata) }];
     if (markdown) content.push({ type: 'text', text: markdown });
+    if (feedback) content.push({ type: 'text', text: feedback });
     return { content };
   } catch (err) {
     const text = 'The bridge could not be reached.';
@@ -2024,6 +2039,34 @@ if (docsAvailability) {
         reason: z.string().optional().describe('One line of plain text, at most 200 characters, shown to your user as your words.'),
       }),
     }, (args) => callDocs('ask-share', args));
+  }
+  if (docsAvailability.canAskGoogleShare) {
+    server.registerTool('docs_ask_google_share', {
+      description: 'Ask your user to share a document in Google Docs with one email address. Your user decides on a card.',
+      inputSchema: z.strictObject({
+        doc_id: docId,
+        contact: z.string().describe('One email address.'),
+        reason: z.string().max(200).optional().describe('One line shown to your user.'),
+        account_id: z.string().optional().describe('Connected Google account ID, if known.'),
+      }),
+    }, (args) => callDocs('ask-google-share', args));
+  }
+  if (docsAvailability.canReadGoogleFeedback) {
+    server.registerTool('docs_read_google_feedback', {
+      description: 'Read one page of cached Google feedback in the document’s own chat. Pass next_cursor to continue.',
+      inputSchema: z.strictObject({ doc_id: docId, cursor: z.string().optional() }),
+    }, (args) => callDocs('read-google-feedback', args));
+    server.registerTool('docs_prepare_google_feedback', {
+      description: 'Save review decisions and reply drafts for your user. Use the current document version after any edits. List a point as used only if you edited the document for it; otherwise list it as left or draft a reply.',
+      inputSchema: z.strictObject({
+        doc_id: docId,
+        review_id: z.string(),
+        version: z.number().int().positive(),
+        used_ids: z.array(z.string()),
+        left_ids: z.array(z.string()),
+        replies: z.array(z.strictObject({ point_id: z.string(), text: z.string() })),
+      }),
+    }, (args) => callDocs('prepare-google-feedback', args));
   }
 }
 
