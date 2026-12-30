@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { missionLine, formatStartAck, formatCreateAck, formatMilestoneAck, titleCheckNudge, TITLE_CHECK_EVERY, formatMissionDetail, formatBlocked, formatJournalError, formatStatusAck, formatMissionList, formatJoinAck, formatLeaveAck, formatUpdateAck, statusLine } from '../lib/missions-format.js';
+import { formatProjectDetail } from '../lib/projects-format.js';
+import { formatSharedMissionDetail } from '../lib/sharing-format.js';
 
 // Real journal response bodies (see the file's _source): these renderers are
 // the only place the bridge reads the mission JSON, so the contract is
@@ -11,6 +13,28 @@ const shapes = JSON.parse(readFileSync(new URL('./fixtures/missions-journal-shap
 const mission = { id: 'ms_1', num: 61, title: 'Missions', state: 'open', body: 'Ship it', open_items: 2, needs_you: 1, conversations: 3, milestones: 5 };
 
 describe('missions-format', () => {
+  it('shows upcoming steps in journal order and only on owned mission detail', () => {
+    const planned = { ...mission, plan: [{ title: 'Prepare beds', due: '2028-02-29' }, { title: 'Plant seeds', due: null }] };
+    expect(formatMissionDetail({ mission: planned })).toContain('Upcoming steps:\n- Prepare beds — due 2028-02-29\n- Plant seeds\n');
+    expect(formatMissionList({ missions: [planned] })).toBe(formatMissionList({ missions: [mission] }));
+    expect(formatProjectDetail({ project: { title: 'Garden' }, missions: [planned] }))
+      .toBe(formatProjectDetail({ project: { title: 'Garden' }, missions: [mission] }));
+    expect(formatSharedMissionDetail({ mission: planned })).toBe(formatSharedMissionDetail({ mission: { ...mission, plan: null } }));
+  });
+
+  it.each([[undefined], [null], [[]]])('omits the heading for an absent, hidden or cleared plan (%j)', (plan) => {
+    expect(formatMissionDetail({ mission: { ...mission, plan } })).not.toContain('Upcoming steps:');
+  });
+
+  it('reports whether anything else was saved when a journal ignores the plan', () => {
+    const note = 'this journal does not store mission plans yet; deploy the journal update.';
+    expect(formatUpdateAck({ mission, plan_ignored: true, saved_fields: ['title'] })).toContain(`${note} Saved title.`);
+    expect(formatUpdateAck({ mission, plan_ignored: true, saved_fields: [] })).toContain(`${note} Nothing was saved.`);
+    const both = formatUpdateAck({ mission, plan_ignored: true, health_due_ignored: true, saved_fields: ['title'] });
+    expect(both).toContain(note);
+    expect(both.match(/Saved title\./g)).toHaveLength(1);
+  });
+
   it('shows health and due on one line in detail and list only when set', () => {
     const dated = { ...mission, health: 'risk', health_by: 'user', due: '2026-06-12', due_by: 'agent' };
     const line = 'Health: at risk (set by the user). Due 2026-06-12.';
