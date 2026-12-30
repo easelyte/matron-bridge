@@ -32,6 +32,7 @@ function mk(overrides = {}) {
     handledTtlMs: overrides.handledTtlMs,
     sweepIntervalMs: overrides.sweepIntervalMs,
     log: { warn: () => {} },
+    numbers: overrides.numbers,
   });
   return { handlers, sent, notices, rooms, sessions, notifyParent };
 }
@@ -344,8 +345,9 @@ describe('createAgentSpawnHandlers', () => {
       const r1 = await p1;
       expect(r1.status).toBe(404);
       expect(r1.body.error).toMatch(/no mission #99/);
-      expect(r1.body.error).toMatch(/private/);
-      expect(r1.body.error).toMatch(/nothing was sent to the user/);
+      // Not found and hidden are one answer: neither is offered as the cause.
+      expect(r1.body.error).not.toMatch(/priva/);
+      expect(r1.body.error).toMatch(/nothing was sent to the user/i);
       const b = mk();
       const p2 = b.handlers.sessionStart({ ...good, mission: 61 });
       b.handlers.onOpError({ code: 'mission_closed', ref: b.sent[0].request_id, detail: 'x' });
@@ -353,6 +355,32 @@ describe('createAgentSpawnHandlers', () => {
       expect(r2.status).toBe(409);
       expect(r2.body.error).toMatch(/mission #61 is closed/);
       expect(r2.body.error).toMatch(/mission_create/);
+    });
+
+    it('no_mission for a number that is a task names the mission the task is on', async () => {
+      const notAMission = vi.fn(async () => '#12 is a task, not a mission. It is on mission #5 "Release notes": use #5');
+      const { handlers, sent } = mk({ numbers: { notAMission, isVisibleMission: async () => false } });
+      const p = handlers.sessionStart({ ...good, mission: 12 });
+      handlers.onOpError({ code: 'no_mission', ref: sent[0].request_id, detail: 'x' });
+      expect(await p).toEqual({ status: 404, body: { error: '#12 is a task, not a mission. It is on mission #5 "Release notes": use #5. Nothing was sent to the user' } });
+      expect(notAMission).toHaveBeenCalledWith(12);
+    });
+
+    it('no_mission with nothing known about the number does not say who can see it', async () => {
+      const { handlers, sent } = mk({ numbers: { notAMission: async () => null, isVisibleMission: async () => false } });
+      const p = handlers.sessionStart({ ...good, mission: 99 });
+      handlers.onOpError({ code: 'no_mission', ref: sent[0].request_id, detail: 'x' });
+      expect((await p).body.error).toBe('no mission #99 was found: check the number with search or mission_list. Nothing was sent to the user');
+    });
+
+    it('no_mission for a mission this session can see says it is the box that cannot take it', async () => {
+      const { handlers, sent } = mk({ numbers: { notAMission: async () => null, isVisibleMission: async () => true } });
+      const p = handlers.sessionStart({ ...good, mission: 7 });
+      handlers.onOpError({ code: 'no_mission', ref: sent[0].request_id, detail: 'x' });
+      const r = await p;
+      expect(r.status).toBe(404);
+      expect(r.body.error).toMatch(/mission #7 was started on a private box/);
+      expect(r.body.error).toMatch(/Nothing was sent to the user/);
     });
   });
 

@@ -60,6 +60,15 @@ describe('formatItemDetail', () => {
     ].join('\n'));
   });
 
+  it('names the mission the item is on, on one line under the item line', () => {
+    const text = formatItemDetail({ item: { ...open, body: 'A or B?' }, comments: [], on_mission: { num: 5, title: 'Release\nnotes' } });
+    expect(text.split('\n').slice(0, 3)).toEqual([
+      '#12 Which auth library? — open, awaiting user (id it_1)',
+      'Mission: #5 "Release ⏎ notes"',
+      'A or B?',
+    ]);
+  });
+
   it('formatItemDetail names the box and conversation that wrote each agent comment', () => {
     const at = 1757328060000;
     const text = formatItemDetail({

@@ -58,3 +58,9 @@ it('treats the no-output placeholder as no output', () => {
   expect(bashResultRecord('(Bash completed with no output)', { stdout: '' }))
     .toEqual({ resultText: '', savedOutputPath: null, resultComplete: true });
 });
+
+it('keeps the placeholder text when the command printed it', () => {
+  const text = '(Bash completed with no output)';
+  expect(bashResultRecord(text, { stdout: text }))
+    .toEqual({ resultText: text, savedOutputPath: null, resultComplete: true });
+});

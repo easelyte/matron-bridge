@@ -28,7 +28,7 @@ function setup({ broken = false } = {}) {
     sessions: new Map([[session.roomId, session]]),
     journalConvoIdFor: () => 'convo-a', sleepingConvoIdFor: () => 'convo-a',
     journalPublishNotice: vi.fn(), noticeMeta: () => ({}),
-    roomDelivery: { deliver: vi.fn(), pendingCount: () => 0 }, roomReplyWaiters: { resolve: vi.fn() },
+    roomDelivery: { deliver: vi.fn(() => true), pendingCount: () => 0 }, roomReplyWaiters: { resolve: vi.fn() },
     maybeFlushRoomDelivery: vi.fn(), roomEchoLabel: () => null, roomFrameDisposition,
     journalResumeRoom: vi.fn(() => { env.sessions.set(session.roomId, session); return session; }),
     peopleChatRoomFrame: () => false, deliverPeopleChatFrame: vi.fn(), ROOM_WAKE_NOTICE: 'Waking', debug: vi.fn(), orphanRoomBinding: vi.fn(), replyWaiterKey: () => 'waiter',

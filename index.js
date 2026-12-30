@@ -134,6 +134,7 @@ import { createUserSettings } from './lib/user-settings.js';
 import { createJournalIdentity } from './lib/journal-identity.js';
 import { trackerUrlBase, renderTrackerLinks } from './lib/tracker-links.js';
 import { createTrackerLinkChecker, withTrackerLinkCheck, LINK_CHECK_FIELDS } from './lib/tracker-link-check.js';
+import { createNumberHint } from './lib/number-hint.js';
 import { createRepoNameLookup } from './lib/repo-name.js';
 import { createCoordinatorLookup, coordinatorNeedsAssigning, loadCoordinatorBlock, loadNoticesBlock, renderNoticesBlock, claudeCoordinatorArgs, codexCoordinatorOptions, codexCoordinatorBriefPlan, explicitModelFlag, explicitModelFlagForResume, coordinatorTurnText, planCoordinatorTransition, decideCoordinatorEvent, withCoordinatorModel, recreateSpawnModel, renderMemoryBlock } from './lib/coordinator.js';
 import { loadMatronMd, matronMdStatusLine } from './lib/matron-md.js';
@@ -1926,8 +1927,6 @@ const journalPublisher = createJournalPublisher({
   onBoxDefaultsFrame: (frame, opts) => {
     if (boxDefaults.apply(frame, opts) && !opts?.fromHello) publishBoxStatus('box defaults');
   },
-  // Each bridge handler can consume the op errors it correlates. Invites
-  // get the errors the publish, session-control and spawn handlers leave.
   onOpError: (e) => {
     warnRejectedConvoUpsert(e);
     if (agentChatHandlers.onOpError(e)) return;
@@ -9034,7 +9033,14 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
           } else {
             logBuf = Buffer.alloc(0);
           }
-        } catch { /* unreadable: finalize without it */ } finally {
+        } catch {
+          // Opened but unreadable: Claude's result stands in, marked incomplete
+          // so it is withheld and does not look like a command with no output.
+          if (resultText) {
+            logBuf = Buffer.from(resultText, 'utf8');
+            logSize = Infinity;
+          }
+        } finally {
           await handle.close().catch(() => {});
         }
       } else if (resultText) {
@@ -13652,6 +13658,8 @@ function flushRoomInbox(session) {
   // for. Zero means there was no queued batch, so there is nothing to close
   // and no notice to publish (the ordinary idle path never queued anything).
   const queued = roomDelivery.pendingCount(session.roomId);
+  const queuedRefusals = roomDelivery.pendingRefusalCount(session.roomId);
+  const droppedRefusals = roomDelivery.droppedRefusalCount(session.roomId);
   const flushed = roomDelivery.flush(session, session.roomId);
   // null: another person's turn is waiting for a running turn to end, or
   // the box is locked; the messages stay queued for the next seam (or the
@@ -13661,7 +13669,8 @@ function flushRoomInbox(session) {
   // room go in separate turns, so some may still be waiting (they get their
   // own 📨 at the next turn end).
   const sent = queued - roomDelivery.pendingCount(session.roomId);
-  const flushLine = flushed ? formatRoomDeliveredNotice(sent) : formatRoomDeliveryFailedNotice(sent);
+  const flushLine = flushed ? formatRoomDeliveredNotice(sent)
+    : formatRoomDeliveryFailedNotice(sent + droppedRefusals, queuedRefusals + droppedRefusals - roomDelivery.pendingRefusalCount(session.roomId));
   // A failed delivery stays a full-width warning.
   journalPublishNotice(journalConvoIdFor(session), flushLine, flushed ? noticeMeta('queue', flushLine, { queueEvent: 'delivered', queueCount: sent }) : null);
 }
@@ -13858,8 +13867,8 @@ const roomReplyWaiters = createRoomReplyWaiters();
 // bind exactly one session per bridge, so the composite key changes nothing
 // for them. NUL cannot appear in either id.
 const replyWaiterKey = (chatRoomId, sessionKey) => `${chatRoomId}\u0000${sessionKey || ''}`;
-function awaitRoomMessage(chatRoomId, ms, sessionKey) {
-  return roomReplyWaiters.await(replyWaiterKey(chatRoomId, sessionKey), ms);
+function awaitRoomMessage(chatRoomId, ms, sessionKey, signal) {
+  return roomReplyWaiters.await(replyWaiterKey(chatRoomId, sessionKey), ms, signal);
 }
 
 // Router seam: a journal frame in an active room convo lands here instead of
@@ -14578,18 +14587,28 @@ function journalNotifyRoomEvent(roomId, text, { sessionKey } = {}) {
   roomDelivery.deliver(session, session.roomId, { roomId, roomTitle: metadata.title, from: 'bridge', body: `Room ${roomId}: the peer ${metadata.body}.`, at: Date.now() });
 }
 
+function journalNotifyRoomMessageRefusal(session, roomId, body) {
+  if (!session.alive) {
+    console.warn(`[journal] room ${roomId}: a message was refused after its session ended`);
+    return;
+  }
+  const metadata = guardRoomMetadata(agentRooms.get(roomId), body);
+  const delivered = roomDelivery.deliver(session, session.roomId, {
+    roomId, roomTitle: metadata.blocked ? null : metadata.title,
+    from: 'bridge', body, at: Date.now(), cause: null, refusal: true,
+  });
+  if (!delivered) {
+    console.warn(`[journal] room ${roomId}: couldn't deliver a message refusal to its session`);
+    journalPublishNotice(journalConvoIdFor(session), formatRoomDeliveryFailedNotice(1, 1));
+  }
+}
+
 // A local diagnostic is never a peer reply and must not resolve its waiter.
 function notifyRoomRedactionFailure(sessionKey, roomId) {
   const session = sessions.get(sessionKey);
   const convoId = session?.alive ? journalConvoIdFor(session) : sleepingConvoIdFor(sessionKey);
   if (convoId) journalPublishNotice(convoId, ROOM_METADATA_BLOCKED);
   if (session?.alive) roomDelivery.deliver(session, sessionKey, { roomId, roomTitle: null, from: 'bridge', body: ROOM_METADATA_BLOCKED, at: Date.now() });
-}
-
-function journalNotifyRoomMessageRefusal(session, roomId, body) {
-  roomDelivery.deliver(session, session.roomId, {
-    roomId, roomTitle: guardRoomMetadata(agentRooms.get(roomId), '').title, from: 'bridge', body, at: Date.now(), cause: null,
-  });
 }
 
 // A local room's message hop: the journal's echo of an own-device agent
@@ -14877,14 +14896,15 @@ function journalEvictConvoInput(session) {
   // published against them, and clearing the inbox silently would leave it
   // hanging forever with no delivered/failed line to close it — the exact
   // never-resolving indicator this feature exists to avoid (Bugbot, #197).
-  // Counted before the drop, and reported through the same failed notice the
-  // refused-inject path uses, because it is the same outcome: not delivered,
-  // still durable in the room, recoverable with agent_chat_read.
+  // Counted before the drop so the notice can distinguish the room's
+  // durable messages from local refusals.
   const strandedRoomMessages = roomDelivery.pendingCount(session?.roomId);
+  const strandedRefusals = roomDelivery.pendingRefusalCount(session?.roomId);
+  const droppedRefusals = roomDelivery.droppedRefusalCount(session?.roomId);
   roomDelivery.dropSession(session?.roomId);
   const convoId = journalConvoIdFor(session);
   if (strandedRoomMessages && convoId) {
-    journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages));
+    journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages + droppedRefusals, strandedRefusals + droppedRefusals));
   }
   if (convoId) {
     journalInputConsumer.evictConvo(convoId, {
@@ -15540,6 +15560,14 @@ const agentChatHandlers = createAgentChatHandlers({
   log: console,
 });
 
+// What a tracker number is (lib/number-hint.js), for the tools that were
+// given a task's number where a mission's belongs, and for item_get.
+const numberHint = createNumberHint({
+  lookup: (user, num) => sharingClient.lookup(user, num),
+  getItem: (id) => itemsClient.get(id),
+  user: () => journalIdentity.name(),
+});
+
 // The seven item_* tools (lib/items-tools.js), mounted below as loopback
 // routes in the same pattern. Attachments go through the SAME resolve +
 // guard + upload path as send_attachment — a tool argument is an untrusted
@@ -15557,12 +15585,14 @@ const itemsHandlers = createItemsHandlers({
   verifyTap: tapVerifier ? (thread, comment) => tapVerifier.forThread(thread, comment) : null,
   // Signed taps saved as files for the commands that check them.
   saveApproval: (itemNum, comment) => approvalFiles.save(itemNum, comment),
+  numbers: numberHint,
 });
 
 const missionsHandlers = createMissionsHandlers({
   sessions,
   journalConvoIdFor,
   client: missionsClient,
+  numbers: numberHint,
 });
 
 // Tracker links in what agents write (lib/tracker-link-check.js): each one
@@ -15806,6 +15836,7 @@ agentSpawnHandlers = createAgentSpawnHandlers({
   publisher: journalPublisher,
   rooms: agentRooms,
   journalConvoIdFor,
+  numbers: numberHint,
   // Surfaces a spawn outcome two ways: journalPublishNotice writes the
   // durable, user-facing copy into the parent session's journal
   // conversation; roomDelivery.deliver additionally wakes the live agent as

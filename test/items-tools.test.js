@@ -587,3 +587,41 @@ describe('item_comment add_labels', () => {
     expect(client.comment).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("an item's mission", () => {
+  const HINT = '#12 is a task, not a mission. It is on mission #5 "Release notes": use #5';
+
+  it('get: adds the mission the item is on, as this session sees it', async () => {
+    const item = { id: 'it_1', num: 12, mission_num: 5 };
+    const missionOf = vi.fn(async () => ({ num: 5, title: 'Release notes' }));
+    const { h } = fixture({ get: vi.fn(async () => ({ status: 200, data: { item, comments: [] } })) }, { numbers: { missionOf } });
+    const r = await h.get({ roomId: '!r:s', id: '#12' });
+    expect(r.body).toEqual({ item, comments: [], on_mission: { num: 5, title: 'Release notes' } });
+    expect(missionOf).toHaveBeenCalledWith(item);
+  });
+
+  it('get: adds it on a box that also downloads attachments', async () => {
+    const { h } = fixture({}, { numbers: { missionOf: async () => ({ num: 5, title: 'M' }) }, saveAttachments: async (_s, a) => a });
+    expect((await h.get({ roomId: '!r:s', id: 'it_1' })).body.on_mission).toEqual({ num: 5, title: 'M' });
+  });
+
+  it('get: leaves it out when there is none to show, and never fails the read over it', async () => {
+    const none = fixture({}, { numbers: { missionOf: async () => null } });
+    expect((await none.h.get({ roomId: '!r:s', id: 'it_1' })).body).not.toHaveProperty('on_mission');
+    const missing = fixture({ get: vi.fn(async () => ({ status: 404, data: { error: 'not_found' } })) }, { numbers: { missionOf: vi.fn() } });
+    expect((await missing.h.get({ roomId: '!r:s', id: 'it_1' })).status).toBe(404);
+  });
+
+  it('move: a task number given as the mission is explained; other failures are not touched', async () => {
+    const gone = { update: vi.fn(async () => ({ status: 404, data: { error: 'not_found' } })) };
+    const notAMission = vi.fn(async () => HINT);
+    const { h } = fixture(gone, { numbers: { notAMission } });
+    expect(await h.move({ roomId: '!r:s', id: 'it_1', mission: 12 })).toEqual({ status: 404, body: { error: HINT } });
+    expect(await h.move({ roomId: '!r:s', id: 'it_1', mission: '#12' })).toEqual({ status: 404, body: { error: HINT } });
+    expect(notAMission.mock.calls).toEqual([[12], [12]]);
+    expect(await h.move({ roomId: '!r:s', id: 'it_1', mission: null })).toEqual({ status: 404, body: { error: 'not_found' } });
+    expect(notAMission).toHaveBeenCalledTimes(2);
+    const quiet = fixture(gone, { numbers: { notAMission: async () => null } });
+    expect(await quiet.h.move({ roomId: '!r:s', id: 'it_1', mission: 12 })).toEqual({ status: 404, body: { error: 'not_found' } });
+  });
+});

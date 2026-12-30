@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ROOM_WAKE_NOTICE } from '../lib/room-delivery.js';
 
 // Source-text assertions on index.js (the reminders-wiring.test.js idiom:
@@ -38,6 +38,20 @@ describe('rooms survive session teardown', () => {
     expect(body).toMatch(/journalResumeRoom\(room\.sessionRoomId, ROOM_WAKE_NOTICE, \{ resumeCause: 'room' \}\)/);
     expect(index).toMatch(/import \{[^}]*\bROOM_WAKE_NOTICE\b[^}]*\} from '\.\/lib\/room-delivery\.js'/);
     expect(ROOM_WAKE_NOTICE).toMatch(/^⏳ /);
+  });
+
+  it('a refusal that arrives after its session ended is logged, without the message', () => {
+    const warn = vi.fn();
+    const deliver = vi.fn(() => true);
+    const refuse = new Function('console', 'agentRooms', 'guardRoomMetadata', 'roomDelivery',
+      `${fnBody('journalNotifyRoomMessageRefusal').split('\n}\n')[0]}\n}\nreturn journalNotifyRoomMessageRefusal;`,
+    )({ warn }, new Map(), () => ({ title: 'Room' }), { deliver });
+    refuse({ alive: false }, 'room-a', 'That message is too long: over 300 lines.');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('[journal] room room-a: a message was refused after its session ended');
+    expect(deliver).not.toHaveBeenCalled();
+    refuse({ alive: true, roomId: '!s' }, 'room-a', 'That message is too long: over 300 lines.');
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.anything(), '!s', expect.objectContaining({ refusal: true }));
+    expect(warn).toHaveBeenCalledOnce();
   });
 
   it('only a room whose session cannot be resumed is left, lazily, when a peer writes to it', () => {

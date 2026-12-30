@@ -47,6 +47,11 @@ describe('items tracker wiring', () => {
     expect(tools).toContain('saveAttachments: saveItemAttachments,');
   });
 
+  it('gives the item, mission and spawn handlers the one number lookup', () => {
+    expect(index.match(/createNumberHint\(\{/g)).toHaveLength(1);
+    expect(index.match(/^ {2}numbers: numberHint,$/gm)).toHaveLength(3);
+  });
+
   it('hands the 📌 turn router the journal transcript seams and the ONE local-whisper check', () => {
     // Without these an item voice note never asks the journal again and,
     // with hasLocalWhisper defaulting to false, gets no words at all.

@@ -18,6 +18,10 @@ class ControlledWebSocket extends EventEmitter {
     const frame = JSON.parse(data);
     this.sent.push(frame);
     if (frame.op === 'publish' && frame.idem_key === 'rejected-key') return;
+    if (frame.op === 'publish' && frame.idem_key === 'next-key') {
+      this.finishNextPublish = callback;
+      return;
+    }
     callback?.();
   }
 
@@ -77,6 +81,11 @@ describe('journal publisher hello extras', () => {
       ws.emit('message', JSON.stringify({ kind: 'control', op: 'error', ref: 'publish', code: 'bad_request',
         detail, convo_id: 'room-test', idem_key: 'notice-key' }));
       expect(warnings.filter((line) => line.includes(detail))).toHaveLength(2);
+      publisher.publishText('room-test', { body: 'A shorter message' }, { idemKey: 'next-key' });
+      expect(ws.sent.at(-1)).toMatchObject({ op: 'publish', idem_key: 'next-key', payload: { body: 'A shorter message' } });
+      const flush = publisher.flush({ timeoutMs: 100 });
+      ws.finishNextPublish();
+      await expect(flush).resolves.toEqual({ drained: true });
       ws.close();
       await hello(1);
       const next = ControlledWebSocket.instances[1];

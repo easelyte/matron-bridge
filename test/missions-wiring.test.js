@@ -40,7 +40,7 @@ describe('missions wiring', () => {
     expect(m, 'the /missions route matcher is missing from index.js').toBeTruthy();
     expect(m[1].split('|').sort()).toEqual([...OPS].sort());
     expect(index).toContain('missionsHandlers[name]');
-    expect(index).toMatch(/createMissionsHandlers\(\{\s*sessions,\s*journalConvoIdFor,\s*client: missionsClient,?\s*\}\)/);
+    expect(index).toMatch(/createMissionsHandlers\(\{\s*sessions,\s*journalConvoIdFor,\s*client: missionsClient,\s*numbers: numberHint,?\s*\}\)/);
   });
 
   it('registers the ten mission tools and item_move, each pinned to its exact renderer', () => {

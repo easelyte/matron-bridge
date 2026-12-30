@@ -7,6 +7,7 @@ import { createCodexConvoTracker } from '../lib/codex-convos.js';
 import { redactAndRoute } from '../lib/codex-event-format.js';
 import { setupCodexWatcherForSession } from '../lib/codex-watcher-setup.js';
 import { createPublishRedactor, resolveRedactorConfigPath } from '../lib/redact.js';
+import { ordinaryEscapedJsonCases, publicationRedactionCases, chatStrictLabelCases, STRUCTURED_SECRET } from './fixtures/redaction-text.js';
 
 const RUN_ID = '1722600000000-1234-abcd';
 const SCHEMA_VERSION = 'codex-cli 0.146.0';
@@ -65,6 +66,28 @@ function commandEvent(command, output = 'ok') {
 }
 
 describe('publish-side Codex redaction', () => {
+  it.each(ordinaryEscapedJsonCases)('publishes $label unchanged', ({ text }) => {
+    const publisher = makePublisher();
+    const ctx = { publisher, convoId: 'convo-a', runId: RUN_ID, meta: { schemaVersion: SCHEMA_VERSION },
+      state: {}, redact: createPublishRedactor({ env: {} }) };
+    redactAndRoute({ type: 'item.completed', item: { id: 'answer-1', type: 'agent_message', text } }, ctx);
+    redactAndRoute({ type: 'turn.completed' }, ctx);
+    const published = publisher.calls.filter(call => call.method === 'publishText');
+    expect(published).toHaveLength(1);
+    expect(published[0].payload.body).toBe(text);
+  });
+  it.each([...publicationRedactionCases, ...chatStrictLabelCases])('redacts structured final answers before publication: $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
+    const publisher = makePublisher();
+    const ctx = { publisher, convoId: 'convo-a', runId: RUN_ID, meta: { schemaVersion: SCHEMA_VERSION },
+      state: {}, redact: createPublishRedactor({ env: {} }) };
+    redactAndRoute({ type: 'item.completed', item: { id: 'answer-1', type: 'agent_message', text } }, ctx);
+    redactAndRoute({ type: 'turn.completed' }, ctx);
+    const published = publisher.calls.filter(call => call.method === 'publishText');
+    expect(published).toHaveLength(1);
+    for (const value of secrets) expect(published[0].payload.body).not.toContain(value);
+    expect(published[0].payload.body).toContain('[REDACTED:');
+    if (text.startsWith('{')) expect(JSON.parse(published[0].payload.body).next).toBe('outer ordinary');
+  });
   it('uses the policy shape and hashed replacement format', () => {
     const redact = createPublishRedactor({
       configPath: '/test/redactor.yaml',
@@ -143,17 +166,15 @@ describe('publish-side Codex redaction', () => {
     // key=) on top of the built-in belt, with the hashed replacement format.
     const policy = [
       'patterns:',
-      '  - name: aws-access-key-id',
-      "    regex: 'AKIA[0-9A-Z]{16}'",
-      '  - name: github-token',
-      "    regex: 'ghp_[A-Za-z0-9]{36}'",
+      '  - name: fixture-format',
+      "    regex: 'FIXTURE_[0-9]{12}'",
     ].join('\n');
     const redact = createPublishRedactor({
       configPath: '/test/redactor.yaml',
       readFileSyncFn: () => policy,
     });
-    expect(redact('AKIAIOSFODNN7EXAMPLE')).toMatch(/^\[REDACTED:aws-access-key-id:[0-9a-f]{8}\]$/);
-    expect(redact(`ghp_${'c'.repeat(36)}`)).toMatch(/^\[REDACTED:github-token:[0-9a-f]{8}\]$/);
+    expect(redact('FIXTURE_123456789012')).toMatch(/^\[REDACTED:fixture-format:[0-9a-f]{8}\]$/);
+    expect(redact(`ghp_${'c'.repeat(36)}`)).toMatch(/^\[REDACTED:known-token:[0-9a-f]{8}\]$/);
     // The built-in belt still fires alongside the extra patterns.
     expect(redact('API_KEY=unstructured-value')).not.toContain('unstructured-value');
   });

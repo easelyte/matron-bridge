@@ -939,3 +939,53 @@ describe('missions handlers', () => {
     });
   });
 });
+
+describe('a number that is not a mission', () => {
+  const HINT = '#12 is a task, not a mission. It is on mission #5 "Release notes": use #5';
+  const gone = async () => ({ status: 404, data: { error: 'not_found' } });
+  const notLinked = async () => ({ status: 409, data: { error: 'conflict', blocked_by: 'not_linked' } });
+  const withHint = (client, hint = HINT) => {
+    const notAMission = vi.fn(async () => hint);
+    return { ...fixture(client, { numbers: { notAMission } }), notAMission };
+  };
+  const calls = {
+    get: [{ get: vi.fn(gone) }, { num: 12 }],
+    join: [{ join: vi.fn(gone) }, { num: 12 }],
+    leave: [{ leave: vi.fn(gone) }, { num: 12 }],
+    update: [{ update: vi.fn(gone) }, { mission: 12, title: 'T' }],
+    status: [{ update: vi.fn(gone) }, { mission: 12, status: 'going' }],
+    close: [{ close: vi.fn(gone) }, { mission: 12, summary: 'done' }],
+    post: [{ postMilestone: vi.fn(notLinked) }, { mission: 12, kind: 'progress', title: 'T' }],
+  };
+
+  for (const [op, [client, args]] of Object.entries(calls)) {
+    it(`${op}: says what the number is and which mission to use`, async () => {
+      const { h, notAMission } = withHint(client);
+      expect(await h[op]({ roomId: '!r:s', ...args })).toEqual({ status: 404, body: { error: HINT } });
+      expect(notAMission).toHaveBeenCalledWith(12);
+    });
+
+    it(`${op}: keeps its own answer when there is nothing to say about the number`, async () => {
+      const plain = await fixture(client).h[op]({ roomId: '!r:s', ...args });
+      expect(await withHint(client, null).h[op]({ roomId: '!r:s', ...args })).toEqual(plain);
+    });
+  }
+
+  it('update: a wrong mission number is explained even when a project was named too', async () => {
+    const { h } = withHint({ update: vi.fn(gone) });
+    expect((await h.update({ roomId: '!r:s', mission: 12, project: 7 })).body.error).toBe(HINT);
+  });
+
+  it('does not look a number up when the call worked, failed for another reason, or named no mission', async () => {
+    const ok = withHint({});
+    await ok.h.get({ roomId: '!r:s', num: 61 });
+    await ok.h.join({ roomId: '!r:s', num: 61 });
+    expect(ok.notAMission).not.toHaveBeenCalled();
+    const closed = withHint({ join: vi.fn(async () => ({ status: 409, data: { error: 'conflict', blocked_by: 'closed' } })) });
+    expect((await closed.h.join({ roomId: '!r:s', num: 61 })).body.blocked_by).toBe('closed');
+    expect(closed.notAMission).not.toHaveBeenCalled();
+    const own = withHint({ postMilestone: vi.fn(gone) });
+    await own.h.post({ roomId: '!r:s', kind: 'progress', title: 'T' });
+    expect(own.notAMission).not.toHaveBeenCalled();
+  });
+});
