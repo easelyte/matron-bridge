@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 import { createJournalPublisher } from '../lib/journal-publisher.js';
-import { createPeopleChatBridge } from '../lib/people-chat-bridge.js';
+import { createPeopleChatBridge, peopleChatFeatures } from '../lib/people-chat-bridge.js';
 import { createPublishRedactor } from '../lib/redact.js';
 
 const journal = process.env.MATRON_JOURNAL_CHECKOUT;
@@ -14,6 +14,8 @@ const enabled = process.platform === 'linux' && journal && fs.existsSync(path.jo
 const integration = enabled ? it : it.skip;
 const protocol = journal && path.join(journal, 'docs/protocol.md');
 const canDetach = enabled && fs.existsSync(protocol) && fs.readFileSync(protocol, 'utf8').includes("event: 'detached'");
+// A journal that predates people_chat_to stores such a post, but notifies nobody.
+const knowsReader = enabled && fs.existsSync(protocol) && fs.readFileSync(protocol, 'utf8').includes('people_chat_to');
 
 function fakeClaude(dir) {
   const cli = path.join(dir, 'claude');
@@ -99,6 +101,8 @@ async function consume(line) {
       assert.match(await tool('agent_chat_read', { room_id }), /peer context/);
       assert.match(await tool('agent_chat_send', { room_id, message: 'x'.repeat(16001) }), /too long/);
       assert.equal(await tool('agent_chat_send', { room_id, message: 'Hello from the agent' }), 'Sent.');
+      assert.equal(await tool('agent_chat_send', { room_id, message: 'Sam asks: do you like it?', for_other_person: true }),
+        ${JSON.stringify(knowsReader ? 'Sent. priya gets a notification.' : 'Sent, but priya was not notified.')});
       assert.match(await tool('foreign_notice', { text: 'Private card' }), /as a card/);
       emit({ type: 'assistant', message: { content: [{ text: 'unposted assistant sentinel' }] } });
     } finally { await client.close(); }
@@ -170,7 +174,7 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
         helloExtras: () => {
           capable = bridge.cachedCapability();
           hellos.push(capable);
-          return { features: capable ? ['people_chat'] : [] };
+          return { features: peopleChatFeatures(capable) };
         },
         onReconnect: () => { connected = capable; },
         onPeopleChatHello: bridge.hello,

@@ -2162,9 +2162,10 @@ async function callPeopleChatTool(name, input, signal) {
 
 if (registerPeopleChatTool) {
   const peopleChatTools = new Map([
-    ['agent_chat_send', ['Post a reply in this chat. The other person can read it.', {
+    ['agent_chat_send', ['Post in this chat. Both people can read it. By default it answers your person.', {
       room_id: z.string().describe('This chat’s room ID from the turn'),
       message: z.string().describe('The text to send'),
+      for_other_person: z.boolean().optional().describe('True only when your person asked you to tell or ask the other person this. It notifies them.'),
     }]],
     ['agent_chat_read', ['Read recent messages in this chat.', {
       room_id: z.string().describe('This chat’s room ID from the turn'),

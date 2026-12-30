@@ -279,7 +279,7 @@ import {
 } from './lib/show-file.js';
 import { processShowFile } from './lib/show-file-handler.js';
 import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
-import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatRoomFrame, peopleChatRouteError } from './lib/people-chat-bridge.js';
+import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError } from './lib/people-chat-bridge.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
 import { createSessionStateLatch } from './lib/journal-session-state.js';
 import { createBackgroundScanner, backgroundScanEligible, BACKGROUND_SETTLE_MS } from './lib/background-scan.js';
@@ -1830,7 +1830,7 @@ const peopleChats = createPeopleChatBridge({
 
 function peopleChatHelloFeatures() {
   peopleChatCapability = peopleChats.cachedCapability();
-  return peopleChatCapability ? ['people_chat'] : [];
+  return peopleChatFeatures(peopleChatCapability);
 }
 
 function onPeopleChatFrame(frame) {
