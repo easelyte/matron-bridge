@@ -66,7 +66,8 @@ async function randomPort() {
 // Run the actual entry point from a disposable source copy: startup writes
 // generated MCP config beside index.js. Where available, bwrap adds a read-only
 // filesystem view, private /tmp and PID namespace. Otherwise own a process group.
-export async function startBridge({ confine = true, interactive = true, env: extraEnv = {}, beforeRelaunch } = {}) {
+export async function startBridge({ confine = true, interactive = true, env: extraEnv = {}, beforeRelaunch,
+  journalRequest, journalFeatures } = {}) {
   const confined = confine && bwrapAvailable;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-process-'));
   const checkout = path.join(home, 'bridge');
@@ -197,6 +198,7 @@ process.stdout.write('\\n? for shortcuts\\n');
         res.end(JSON.stringify({ user: { name: 'harness' } }));
         return;
       }
+      if (journalRequest?.(req, res)) return;
       res.writeHead(426, { 'Content-Type': 'text/plain' });
       res.end('Upgrade Required');
     });
@@ -205,7 +207,7 @@ process.stdout.write('\\n? for shortcuts\\n');
         const frame = JSON.parse(data.toString());
         frames.push(frame);
         if (frame.op === 'hello') {
-          socket.send(JSON.stringify({ kind: 'control', op: 'hello_ok', seq: 0 }));
+          socket.send(JSON.stringify({ kind: 'control', op: 'hello_ok', seq: 0, features: journalFeatures }));
         }
       });
     });
@@ -259,26 +261,33 @@ process.stdout.write('\\n? for shortcuts\\n');
       child.on('error', error => { output += error.message; });
       return child;
     }, beforeRelaunch);
-    async function post(route, body = {}, headers = {}) {
-      const response = await fetch(`http://127.0.0.1:${port}${route}`, {
+    function postResponse(route, body = {}, headers = {}) {
+      return fetch(`http://127.0.0.1:${port}${route}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify(body), signal: AbortSignal.timeout(1000),
       });
+    }
+    async function post(route, body, headers) {
+      const response = await postResponse(route, body, headers);
       if (!response.ok) throw new Error(`${route}: HTTP ${response.status}`);
       return response.json();
     }
     await waitFor(() => frames.some(frame => frame.op === 'hello')
       && output.includes(`Local API listening on 127.0.0.1:${port}`), diagnostics);
     let seq = 0;
-    function sendText(convoId, body) {
+    function sendFrame(frame) {
+      seq++;
       for (const socket of journal.clients) socket.send(JSON.stringify({
-        kind: 'journal', seq: ++seq, convo_id: convoId, sender: 'user:harness',
-        type: 'text', payload: { body }, ts: Date.now(),
+        kind: 'journal', seq, sender: 'user:harness', ts: Date.now(), ...frame,
       }));
+      return seq;
+    }
+    function sendText(convoId, body) {
+      sendFrame({ convo_id: convoId, type: 'text', payload: { body } });
     }
     let session;
     return {
-      ready: true, confined, home, checkout, port, frames, supervisor, post, sendText,
+      ready: true, confined, home, checkout, port, frames, supervisor, post, postResponse, sendText, sendFrame,
       transcript(id) {
         const file = path.join(home, '.claude', 'projects', encodeProjectDir(workdir), `${id}.jsonl`);
         return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse) : [];

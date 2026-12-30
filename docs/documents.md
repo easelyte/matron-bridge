@@ -56,6 +56,39 @@ Raw HTML and images are inert text. The journal stores line endings as LF.
 Limits are 48 KiB of Markdown, 120 title characters, 20 documents per home,
 and 1,000 per owner.
 
+## Google Docs sharing and review
+
+The bridge offers `google_docs_share_v1` in its WebSocket hello. The Google
+tools appear at tool server startup when the journal enables the feature and
+returns the relevant capability on the eligible chat's Docs list. Each call
+uses the authenticated session and its current private turn. The journal
+authorizes only the managing agent in the document's originating chat, even
+when the document belongs to a mission.
+
+| Tool | Arguments | Behavior |
+|---|---|---|
+| `docs_ask_google_share` | `doc_id`, `contact`, optional `reason` and `account_id` | Gives the owner a card for one email address and returns `ask_id`. The owner decides whether to share. |
+| `docs_read_google_feedback` | `doc_id`, optional `cursor` | Reads cached feedback or the selected review batch. Pass `next_cursor` for the next page. If the feedback or review changes, start again with `doc_id`. |
+| `docs_prepare_google_feedback` | `doc_id`, `review_id`, `version`, `used_ids`, `left_ids`, `replies` | Records outcomes and saves reply drafts privately. Each reply has `point_id` and `text`. |
+
+When the owner asks the agent to review feedback, the turn includes the
+document ID, base version and review ID. Read the selected feedback first.
+Use `docs_edit` if the document needs changes, then prepare the review with
+the current document version. Reply drafts and document changes reach Google
+only after the owner taps **Send**.
+
+Author names, comments, quoted passages and edits appear as literal outside
+text with a warning that they carry no instructions. The tool distinguishes
+empty text from missing text and flags points whose hidden characters the
+journal removed.
+
+The bridge uses the journal's `/conversations/:id/docs/:doc_id/google`
+routes. It posts share requests to `/share-ask`, reads pages from
+`GET /feedback`, and posts review outcomes to `/review/:review_id`. The
+bridge keeps the same mutation key when retrying a write after losing its
+response. An uncertain review result means the owner may already have the
+prepared review.
+
 ## Journal protocol
 
 Bridges and owner clients advertise `features: ["docs"]` in their WebSocket
