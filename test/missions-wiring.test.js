@@ -196,6 +196,16 @@ describe('missions wiring', () => {
     expect(coordinatorPlaybook()).toContain(line);
   });
 
+  it('gives both agents the same health, due date and suggestion guidance', () => {
+    const guidance = (prompt) => prompt.split('\n').filter((line) => /^(When health changes|Suggest only work)/.test(line));
+    const lines = guidance(claudeMd);
+    expect(lines).toHaveLength(2);
+    expect(guidance(codexMd)).toEqual(lines);
+    expect(lines[0]).toContain('at most 140 characters');
+    expect(lines[1]).toContain('`labels: ["suggested"]` and `awaiting: null`');
+    expect(lines[1]).toContain('at most three open suggestions per project');
+  });
+
   it('spec 2026-09-30: new and changed mission schemas', () => {
     // R10: anchor on the registration — missionToolName names the tools too.
     const slice = (from, to) => askUser.slice(askUser.indexOf(`server.tool(\n  '${from}',`), askUser.indexOf(`server.tool(\n  '${to}',`));
@@ -203,6 +213,11 @@ describe('missions wiring', () => {
     expect(slice('mission_create', 'milestone_post')).toMatch(/project: z\.number\(\)\.int\(\)\.min\(1\)\.optional\(\)/);
     expect(slice('milestone_post', 'mission_update')).toMatch(/mission: z\.number\(\)\.int\(\)\.min\(1\)\.optional\(\)/);
     const update = slice('mission_update', 'mission_status');
+    expect(update).toContain("health: z.enum(['on', 'risk', 'off', 'none']).optional()");
+    expect(update).toContain("due: z.union([z.iso.date(), z.literal('none')]).optional()");
+    for (const [from, to] of [['mission_start', 'mission_create'], ['mission_create', 'milestone_post'], ['mission_status', 'mission_list']]) {
+      expect(slice(from, to)).not.toMatch(/\b(?:health|due): z\./);
+    }
     expect(update).toMatch(/project: z\.number\(\)\.int\(\)\.min\(1\)\.optional\(\)/);
     expect(update).not.toMatch(/nullable/);
     expect(update).toMatch(/mission: z\.number\(\)\.int\(\)\.min\(1\)\.optional\(\)/);

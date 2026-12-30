@@ -10,7 +10,7 @@ const TOOL_CALLS = {
   project_list: "callProjects('list', args, formatProjectList)",
   project_get: "callProjects('get', args, formatProjectDetail)",
   project_create: "callProjects('create', args, formatProjectCreateAck)",
-  project_update: "callProjects('update', args, (d) => projectLine(d.project))",
+  project_update: "callProjects('update', args, formatProjectUpdateAck)",
   project_status: "callProjects('status', args, formatProjectStatusAck)",
   project_close: "callProjects('close', args, (d) => projectLine(d.project))",
   project_merge: "callProjects('merge', args, (d) => formatProjectMergeAck(d, args))",
@@ -111,6 +111,7 @@ describe('projects wiring', () => {
     const journal = (status, data) => vi.fn(async () => ({ status, data }));
     const cases = [
       ['update', { num: 70, title: 'x' }, { update: journal(400, { error: 'bad_request', detail: 'title too long' }) }],
+      ['update', { num: 70, health: 'off' }, { update: journal(400, { error: 'bad_request' }) }],
       ['status', { num: 70, status: 'ok' }, { update: journal(400, { error: 'bad_request' }) }],
       ['merge', { num: 70, into: 71 }, { merge: journal(400, { error: 'bad_request' }) }],
       ['update', { num: 70, title: 'x' }, { update: journal(403, { error: 'forbidden' }) }],
@@ -205,6 +206,10 @@ describe('projects wiring', () => {
     }
     expect(slice('project_list', 'project_get')).toContain('${PROJECT_WHAT}');
     expect(slice('project_create', 'project_update')).toContain('${PROJECT_WHAT}');
+    const projectUpdate = slice('project_update', 'project_status');
+    expect(projectUpdate).toContain("health: z.enum(['on', 'risk', 'off', 'none']).optional()");
+    expect(projectUpdate).toContain("due: z.union([z.iso.date(), z.literal('none')]).optional()");
+    expect(slice('project_create', 'project_update')).not.toMatch(/\b(?:health|due): z\./);
     expect(askUser).not.toMatch(/(?<!\w)convo_id:\s*z\./);
     expect(askUser).not.toMatch(/idem_key:\s*z\./);
   });

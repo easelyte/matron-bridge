@@ -11,6 +11,28 @@ const shapes = JSON.parse(readFileSync(new URL('./fixtures/missions-journal-shap
 const mission = { id: 'ms_1', num: 61, title: 'Missions', state: 'open', body: 'Ship it', open_items: 2, needs_you: 1, conversations: 3, milestones: 5 };
 
 describe('missions-format', () => {
+  it('shows health and due on one line in detail and list only when set', () => {
+    const dated = { ...mission, health: 'risk', health_by: 'user', due: '2026-06-12', due_by: 'agent' };
+    const line = 'Health: at risk (set by the user). Due 2026-06-12.';
+    expect(formatMissionDetail({ mission: dated }).split('\n')).toContain(line);
+    expect(formatMissionList({ missions: [dated] }).split('\n')).toContain(`  ${line}`);
+    const unset = { ...mission, health: null, due: null };
+    expect(formatMissionDetail({ mission: unset })).toBe(formatMissionDetail({ mission }));
+    expect(formatMissionList({ missions: [unset] })).toBe(formatMissionList({ missions: [mission] }));
+    expect(formatMissionDetail({ mission: { ...mission, health: 'on', health_by: 'agent' } }).split('\n')).toContain('Health: on track.');
+    expect(formatMissionDetail({ mission: { ...mission, health: 'off' } }).split('\n')).toContain('Health: off track.');
+    expect(formatMissionDetail({ mission: { ...mission, due: '2026-06-12', due_by: 'user' } }).split('\n')).toContain('Due 2026-06-12 (set by the user).');
+  });
+
+  it('acknowledges kept fields and reports what an old journal saved', () => {
+    expect(formatUpdateAck({ mission, kept_by_user: ['health'] })).toBe(`${missionLine(mission)}\nThe user set health themselves, so it was left as it is.`);
+    expect(formatUpdateAck({ mission, health_due_ignored: true, saved_fields: ['title', 'body'] }))
+      .toContain('this journal does not store health and due dates yet; deploy the journal update. Saved title, body.');
+    const both = formatUpdateAck({ mission, project_ignored: true, health_due_ignored: true, saved_fields: [] });
+    expect(both).toContain('the project was not changed');
+    expect(both).toContain('deploy the journal update. Nothing was saved.');
+  });
+
   it('missionLine carries number, title, state and counts', () => {
     expect(missionLine(mission)).toBe('#61 Missions — open, 2 open items (1 need you), 3 conversations, 5 milestones (id ms_1)');
     expect(missionLine({ ...mission, state: 'closed', open_items: 0, needs_you: 0, closed_by: 'agent' })).toBe('#61 Missions — closed by agent, 0 open items, 3 conversations, 5 milestones (id ms_1)');

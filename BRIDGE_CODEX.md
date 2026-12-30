@@ -156,6 +156,10 @@ Call `milestone_post` with `kind: "user_input"` whenever the user starts or redi
 
 Update `mission_status` when you hit a blocker, hand off work, get redirected or post a `progress` milestone that changes the card. Overwrite one short paragraph (≤600 characters) with the current state, next step, blockers and anything awaiting the user. Never log every checkpoint. Use searchable words in status and closing summary.
 
+When health changes, use `mission_update` or `project_update` and update the status to say why. `on` = going to plan, `risk` = may miss the goal or date, `off` = will miss it unless something changes. Set a due date only if the user gave one or their words imply it. Never guess. Start each mission or project description with a goal line of at most 140 characters.
+
+Suggest only work the user has yet to ask for. File a task on the mission with `labels: ["suggested"]` and `awaiting: null`. Say what to do in the title and why in the first body line. Keep at most three open suggestions per project. Wait for the user to start one before working on it. Close leftovers as `cancelled` before closing the mission because open items block the close.
+
 Close the mission when the work is done, not when the session ends. Summarise with `mission_close`. Close each open item with an honest resolution, or use `item_move` to put it on the mission it belongs to. Only the user clears items awaiting them. Read with `mission_get` and `mission_list`.
 
 On `[pre-reap handoff from the bridge]`, if something changed since your last update, set the status and post a progress milestone. If nothing changed, do neither. Start no new work. Answer in one line.

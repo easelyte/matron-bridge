@@ -194,10 +194,55 @@ describe('projects handlers', () => {
     expect((await h.update({ roomId: '!r:s', title: 'T' })).status).toBe(400);
     const empty = await h.update({ roomId: '!r:s', num: 70 });
     expect(empty.status).toBe(400);
-    expect(empty.body.error).toBe('title or body is required');
+    expect(empty.body.error).toBe('title, body, health or due is required');
     expect((await h.update({ roomId: '!r:s', num: 70, title: '' })).status).toBe(400);
     expect((await h.update({ roomId: '!r:s', num: 70, title: 'Promo', body: 'b' })).status).toBe(200);
     expect(client.update.mock.calls[0]).toEqual([70, { title: 'Promo', body: 'b', convo_id: 'c1' }]);
+  });
+
+  it('updates health and due separately or together, with none sent as null', async () => {
+    const update = vi.fn(async (_num, patch) => ({ status: 200, data: { project: { health: null, due: null, ...patch } } }));
+    const { h } = fixture({ update });
+    const base = { roomId: '!r:s', num: 1 };
+    for (const fields of [{ health: 'on' }, { due: '9999-12-31' }, { health: 'risk', due: '2028-02-29' }, { health: 'off' }, { health: 'none', due: 'none' }]) {
+      const response = await h.update({ ...base, ...fields });
+      expect(response.status).toBe(200);
+      expect(response.body).not.toHaveProperty('health_due_ignored');
+    }
+    expect(update.mock.calls).toEqual([
+      [1, { health: 'on', convo_id: 'c1' }],
+      [1, { due: '9999-12-31', convo_id: 'c1' }],
+      [1, { health: 'risk', due: '2028-02-29', convo_id: 'c1' }],
+      [1, { health: 'off', convo_id: 'c1' }],
+      [1, { health: null, due: null, convo_id: 'c1' }],
+    ]);
+  });
+
+  it('rejects an invalid health or due before calling the journal', async () => {
+    const { h, client } = fixture();
+    const base = { roomId: '!r:s', num: 1 };
+    expect(await h.update({ ...base, health: 'good' })).toMatchObject({ status: 400, body: { error: expect.stringMatching(/^health /) } });
+    expect(await h.update({ ...base, title: 'Garden', due: '2026-02-30' })).toMatchObject({ status: 400, body: { error: expect.stringMatching(/^due /) } });
+    expect(client.update).not.toHaveBeenCalled();
+  });
+
+  it('reports both old-journal cases, preserves user-set fields notices and passes closed conflicts through', async () => {
+    const kept = { project: { title: 'Garden', health: 'risk', due: '2026-06-12' }, kept_by_user: ['health', 'due'] };
+    const update = vi.fn()
+      .mockResolvedValueOnce({ status: 400, data: { error: 'bad_request' } })
+      .mockResolvedValueOnce({ status: 200, data: { project: { title: 'Garden' } } })
+      .mockResolvedValueOnce({ status: 200, data: kept })
+      .mockResolvedValueOnce({ status: 409, data: { error: 'conflict', blocked_by: 'closed' } });
+    const { h } = fixture({ update });
+    const base = { roomId: '!r:s', num: 1 };
+    expect(await h.update({ ...base, health: 'risk' })).toEqual({
+      status: 400, body: { error: 'this journal does not store health and due dates yet; deploy the journal update. Nothing was saved.' },
+    });
+    expect(await h.update({ ...base, title: 'Garden', due: '2026-06-12' })).toMatchObject({
+      status: 200, body: { project: { title: 'Garden' }, health_due_ignored: true, saved_fields: ['title'] },
+    });
+    expect(await h.update({ ...base, title: 'Garden', health: 'off', due: 'none' })).toEqual({ status: 200, body: kept });
+    expect(await h.update({ ...base, due: 'none' })).toMatchObject({ status: 409, body: { blocked_by: 'closed' } });
   });
 
   it('status: folds CRLF, trims, counts UTF-16 units to 600; PATCHes {status, convo_id}; any agent', async () => {
