@@ -773,6 +773,9 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
     expect(peopleChatFeatures(true, 'codex')).toEqual(['people_chat', 'people_chat_to', 'people_chat_codex']);
     expect(peopleChatFeatures(false, 'codex')).toEqual([]);
+    expect(peopleChatFeatures(false, 'codex', { signedOut: true })).toEqual(['people_chat_signed_out']);
+    expect(peopleChatFeatures(true, 'codex', { signedOut: true })).not.toContain('people_chat_signed_out');
+    expect(index).toContain("code: peopleChats.signedOut() ? 'signed_out' : 'unavailable'");
     expect(index).toContain('return peopleChatFeatures(peopleChatCapability, peopleChatAgent, {');
   });
 

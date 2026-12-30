@@ -21,6 +21,10 @@ it.skipIf(process.platform !== 'linux')('asks for the sign-in in For you, and of
     // Its own temporary folder holds the stand-in for Codex.
     confine: false, env: { MATRON_PEOPLE_CHAT_AGENT: 'codex', PATH: `${dir}:${path.dirname(process.execPath)}:/usr/bin:/bin` },
     journalRequest(req, res) {
+      if (req.url === '/items/it_sign_in') {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ item: { id: 'it_sign_in', num: 1, state: 'open', awaiting: 'user' } }));
+        return true;
+      }
       if (req.method !== 'POST' || !req.url.startsWith('/items')) return false;
       let raw = '';
       req.on('data', chunk => { raw += chunk; }).on('end', () => {
@@ -33,8 +37,11 @@ it.skipIf(process.platform !== 'linux')('asks for the sign-in in For you, and of
   const cards = () => requests.filter(request => request.title === 'Sign in the agent for your chats with people');
   await vi.waitFor(() => expect(cards()).toHaveLength(1), 10_000);
   expect(cards()[0]).toMatchObject({ private: true, convo_id: 'harness-control', actions: ['Sign in'] });
-  const offered = () => bridge.frames.filter(frame => frame.features).at(-1).features.includes('people_chat_codex');
+  const features = () => bridge.frames.filter(frame => frame.features).at(-1).features;
+  const offered = () => features().includes('people_chat_codex');
   expect(offered()).toBe(false);
+  expect(features()).toContain('people_chat_signed_out');
+  expect(features()).not.toContain('people_chat');
 
   // The bridge has to have read the answer that names the card.
   await vi.waitFor(() => expect(bridge.output).toContain('people chat sign-in with a card'), 5000);
@@ -46,5 +53,6 @@ it.skipIf(process.platform !== 'linux')('asks for the sign-in in For you, and of
   expect(comments).toHaveLength(1);
   expect(comments[0].body).toContain('**ABCD-1234**');
   await vi.waitFor(() => expect(offered()).toBe(true), 5000);
+  expect(features()).not.toContain('people_chat_signed_out');
   expect(cards()).toHaveLength(1);
 }, 60_000);

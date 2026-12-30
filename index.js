@@ -1859,7 +1859,7 @@ const peopleChatSignInCard = peopleChatAgent !== 'codex' ? null : createPeopleCh
 
 function peopleChatHelloFeatures() {
   peopleChatCapability = peopleChats.cachedCapability();
-  return peopleChatFeatures(peopleChatCapability, peopleChatAgent, { work: PEOPLE_CHAT_WORK });
+  return peopleChatFeatures(peopleChatCapability, peopleChatAgent, { work: PEOPLE_CHAT_WORK, signedOut: peopleChats.signedOut() });
 }
 
 function onPeopleChatFrame(frame) {
@@ -1883,7 +1883,7 @@ async function startPeopleChatForRpc(request) {
   }
   journalPublisher.respondRpc({
     requestId: request.request_id, toDeviceId: request.from_device_id, ok,
-    ...(ok ? { result: {} } : { error: { code: 'unavailable', detail: 'Your agent could not start safely.' } }),
+    ...(ok ? { result: {} } : { error: { code: peopleChats.signedOut() ? 'signed_out' : 'unavailable', detail: 'Your agent could not start safely.' } }),
   });
 }
 

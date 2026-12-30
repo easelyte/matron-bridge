@@ -333,6 +333,18 @@ describe('createJournalInputConsumer', () => {
     expect(act({ body: 'failed', source })).toEqual(['Europe/Berlin', undefined]);
   });
 
+  it('takes a request from a people chat only from the user', () => {
+    const session = {};
+    const deps = makeDeps({ findSessionByConvoId: () => session });
+    const consumer = createJournalInputConsumer(deps);
+    const payload = { body: 'hi', people_chat_work: { v: 1, work_id: 'cw_1' } };
+    consumer(baseFrame({ payload }));
+    expect(deps.routeTextToSession.mock.calls[0][2].peopleChatWork).toEqual(payload.people_chat_work);
+    deps.routeTextToSession.mockClear();
+    for (const sender of ['person:priya', 'journal', 'agent:box-2']) consumer(baseFrame({ seq: 2, sender, payload }));
+    for (const [, , ctx] of deps.routeTextToSession.mock.calls) expect(ctx).not.toHaveProperty('peopleChatWork');
+  });
+
   it('routes a text event for a known session to routeTextToSession with the trimmed body and username', () => {
     const deps = makeDeps();
     const consumer = createJournalInputConsumer(deps);

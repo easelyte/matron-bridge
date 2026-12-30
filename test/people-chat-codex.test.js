@@ -559,7 +559,12 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
       expect(order).toEqual(wanted);
       expect(changed).toHaveBeenLastCalledWith(false);
       expect(f.outcomes()).toEqual([[4, 'failed']]);
+      expect(f.frames('people_chat_turn')[0].reason).toBe('signed_out');
+      expect(f.bridge.signedOut()).toBe(true);
       expect(f.bridge.cachedCapability()).toBe(false);
+      // A message that was already on its way gets the same reason.
+      await f.bridge.frame(called(8, 4));
+      expect(f.frames('people_chat_turn').at(-1)).toMatchObject({ seen_seq: 8, outcome: 'failed', reason: 'signed_out' });
       expect(await f.bridge.start(chat)).toBe(false);
       expect(f.warnings()).toContain('no longer accepts');
       // A restart does not forget it, and the same sign-in is not tried again.
@@ -567,15 +572,17 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
       behave({});
       answer = body => answered(body) ? [say('Done.')] : [post('Back')];
       const again = vi.fn();
-      const g = setup({ onSignIn: again, rows: [row(4, 'One'), row(8, 'Two')] });
+      const g = setup({ onSignIn: again, rows: [row(4, 'One'), row(8, 'Two'), row(12, 'Three')] });
       expect(g.bridge.cachedCapability()).toBe(false);
       expect(await g.bridge.capability()).toBe(false);
       expect(again).toHaveBeenLastCalledWith('again', null);
+      expect(g.bridge.signedOut()).toBe(true);
       signedIn();
       expect(await g.bridge.checkSignIn()).toEqual({ ok: true, problem: null });
+      expect(g.bridge.signedOut()).toBe(false);
       expect(again).toHaveBeenLastCalledWith(null, null);
       await g.bridge.start(chat);
-      await g.bridge.frame(called(8, 4));
+      await g.bridge.frame(called(12, 8));
       expect(g.posts().map(frame => frame.body)).toEqual(['Back']);
     });
 
@@ -613,6 +620,30 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
       await f.bridge.frame(called());
       expect(f.bridge.cachedCapability()).toBe(true);
       expect(onSignIn.mock.calls.flat()).not.toContain('again');
+      expect(f.frames('people_chat_turn')).toEqual([expect.not.objectContaining({ reason: expect.anything() })]);
+      expect(f.bridge.signedOut()).toBe(false);
+    });
+
+    it('announces a dead sign-in that the first check finds, once', async () => {
+      const changed = vi.fn();
+      const f = setup({ onCapabilityChange: changed });
+      expect(f.bridge.cachedCapability()).toBe(false);
+      behave({ signedOut: true });
+      expect(await f.bridge.capability()).toBe(false);
+      expect(changed.mock.calls).toEqual([[false]]);
+      expect(f.bridge.signedOut()).toBe(true);
+      f.bridge.cachedCapability();
+      await f.bridge.capability();
+      expect(changed).toHaveBeenCalledTimes(1);
+    });
+
+    it('is signed out only without a sign-in, not with a file in the way', async () => {
+      fs.writeFileSync(path.join(home, 'config.toml'), '');
+      expect(setup().bridge.signedOut()).toBe(false);
+      fs.renameSync(path.join(home, 'config.toml'), path.join(base, 'old-config.toml'));
+      expect(setup().bridge.signedOut()).toBe(false);
+      unsigned();
+      expect(setup().bridge.signedOut()).toBe(true);
     });
 
     it('looks at the agent itself after a sign-in, not at an older result', async () => {
