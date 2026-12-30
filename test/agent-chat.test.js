@@ -1816,7 +1816,7 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
   const indexSrc = readFileSync(new URL('../index.js', import.meta.url), 'utf-8');
   const askUserSrc = readFileSync(new URL('../ask-user.js', import.meta.url), 'utf-8');
 
-  it.each(['flush', 'teardown', 'immediate rejection'])('reports a lost refusal accurately on %s', (path) => {
+  it.each([['flush', 1], ['teardown', 1], ['immediate rejection', 1], ['flush', 51], ['teardown', 51]])('reports lost refusals accurately on %s (%i)', (path, refusals) => {
     const journalPublishNotice = vi.fn();
     const warn = vi.fn();
     const roomDelivery = createRoomDelivery({ injectTurn: () => false, isBusy: (session) => session.busy, log: { warn } });
@@ -1835,14 +1835,17 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     if (path !== 'immediate rejection') {
       roomDelivery.deliver(session, session.roomId, { roomId: 'room-test', from: 'Dara', body: 'A peer message' });
     }
-    notify(session, 'room-test', body);
+    for (let i = 0; i < refusals; i++) notify(session, 'room-test', body);
     session.busy = false;
     if (path === 'flush') flush(session);
     if (path === 'teardown') evict(session);
 
     const notice = journalPublishNotice.mock.calls.map(([, line]) => line).join('\n');
-    expect(notice).toContain('1 message refusal');
-    if (path === 'immediate rejection') {
+    // The inbox holds 50, and one it had to drop still counts.
+    expect(notice).toContain(`Couldn't deliver ${refusals} message refusal`);
+    if (refusals > 50) {
+      expect(notice).not.toContain('still in the room');
+    } else if (path === 'immediate rejection') {
       expect(notice).not.toContain('still in the room');
       expect(warn.mock.calls.flat().join('\n')).toMatch(/refusal/);
       expect(warn.mock.calls.flat().join('\n')).not.toContain(body);

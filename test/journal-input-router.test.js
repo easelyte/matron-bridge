@@ -2413,7 +2413,7 @@ describe('index.js agent-chat room wiring (source inspection)', () => {
       // A flush is one turn's worth (own messages and each other person's
       // room go separately), so the notice counts what actually went out.
       expect(body).toMatch(/const sent = queued - roomDelivery\.pendingCount\(session\.roomId\);/);
-      expect(body).toMatch(/flushed \? formatRoomDeliveredNotice\(sent\)\s*: formatRoomDeliveryFailedNotice\(sent, queuedRefusals - roomDelivery\.pendingRefusalCount\(session\.roomId\)\)/);
+      expect(body).toMatch(/flushed \? formatRoomDeliveredNotice\(sent\)\s*: formatRoomDeliveryFailedNotice\(sent \+ droppedRefusals, queuedRefusals \+ droppedRefusals - roomDelivery\.pendingRefusalCount\(session\.roomId\)\)/);
     });
   });
 
@@ -2427,7 +2427,7 @@ describe('index.js agent-chat room wiring (source inspection)', () => {
     // avoid. Counted BEFORE the drop clears the inbox.
     const teardown = src.slice(start, end);
     expect(teardown.indexOf('roomDelivery.pendingCount(')).toBeLessThan(teardown.indexOf('roomDelivery.dropSession('));
-    expect(teardown).toMatch(/if \(strandedRoomMessages && convoId\) \{\s*\n\s*journalPublishNotice\(convoId, formatRoomDeliveryFailedNotice\(strandedRoomMessages, strandedRefusals\)\)/);
+    expect(teardown).toMatch(/if \(strandedRoomMessages && convoId\) \{\s*\n\s*journalPublishNotice\(convoId, formatRoomDeliveryFailedNotice\(strandedRoomMessages \+ droppedRefusals, strandedRefusals \+ droppedRefusals\)\)/);
     // Eviction must NOT leave the rooms (2026-09-21): the conversation is
     // still resumable and keeps them. The I4 black-hole guard lives in
     // deliverRoomFrameTo / orphanRoomBinding instead (test/agent-chat.test.js).

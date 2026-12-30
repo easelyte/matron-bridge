@@ -13199,6 +13199,7 @@ function flushRoomInbox(session) {
   // and no notice to publish (the ordinary idle path never queued anything).
   const queued = roomDelivery.pendingCount(session.roomId);
   const queuedRefusals = roomDelivery.pendingRefusalCount(session.roomId);
+  const droppedRefusals = roomDelivery.droppedRefusalCount(session.roomId);
   const flushed = roomDelivery.flush(session, session.roomId);
   // null: another person's turn is waiting for a running turn to end, or
   // the box is locked; the messages stay queued for the next seam (or the
@@ -13209,7 +13210,7 @@ function flushRoomInbox(session) {
   // own 📨 at the next turn end).
   const sent = queued - roomDelivery.pendingCount(session.roomId);
   const flushLine = flushed ? formatRoomDeliveredNotice(sent)
-    : formatRoomDeliveryFailedNotice(sent, queuedRefusals - roomDelivery.pendingRefusalCount(session.roomId));
+    : formatRoomDeliveryFailedNotice(sent + droppedRefusals, queuedRefusals + droppedRefusals - roomDelivery.pendingRefusalCount(session.roomId));
   // A failed delivery stays a full-width warning.
   journalPublishNotice(journalConvoIdFor(session), flushLine, flushed ? noticeMeta('queue', flushLine, { queueEvent: 'delivered', queueCount: sent }) : null);
 }
@@ -14417,10 +14418,11 @@ function journalEvictConvoInput(session) {
   // durable messages from local refusals.
   const strandedRoomMessages = roomDelivery.pendingCount(session?.roomId);
   const strandedRefusals = roomDelivery.pendingRefusalCount(session?.roomId);
+  const droppedRefusals = roomDelivery.droppedRefusalCount(session?.roomId);
   roomDelivery.dropSession(session?.roomId);
   const convoId = journalConvoIdFor(session);
   if (strandedRoomMessages && convoId) {
-    journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages, strandedRefusals));
+    journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages + droppedRefusals, strandedRefusals + droppedRefusals));
   }
   if (convoId) {
     journalInputConsumer.evictConvo(convoId, {
