@@ -416,6 +416,34 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     expect(versions().results).toEqual([[`0.180.0 ${CODEX_PEOPLE_CHAT.build}`, 'pass']]);
   });
 
+  it('does not repeat a passed self-check while the start after it is refused', async () => {
+    let time = Date.now();
+    const f = setup({ now: () => time });
+    // Every check starts Codex with made-up sign-ins, then once with its own.
+    const checks = () => new Set(calls().filter(entry => entry.start && entry.env.CODEX_HOME !== home).map(entry => entry.start)).size;
+    const starts = () => calls().filter(entry => entry.start && entry.env.CODEX_HOME === home).length;
+    behave({ requirements: { additionalDeveloperInstructions: 'x' } });
+    expect(await f.bridge.capability()).toBe(false);
+    const [first, own] = [checks(), starts()];
+    expect(first).toBeGreaterThan(0);
+    for (let round = 0; round < 3; round++) {
+      time += 20 * 60_000;
+      expect(await f.bridge.capability()).toBe(false);
+    }
+    expect(checks()).toBe(first);
+    expect(starts()).toBeGreaterThan(own);
+    // Another file, or a new sign-in, is checked from the start.
+    fs.appendFileSync(cli, '# newer\n');
+    time += 20 * 60_000;
+    expect(await f.bridge.capability()).toBe(false);
+    expect(checks()).toBe(2 * first);
+    expect(await f.bridge.checkSignIn()).toMatchObject({ ok: false });
+    expect(checks()).toBe(3 * first);
+    behave({});
+    time += 20 * 60_000;
+    expect(await f.bridge.capability()).toBe(true);
+  });
+
   it('accepts only company rules that leave the agent as it is', () => {
     for (const rules of [null, {}, { hooks: null }, { allowedApprovalPolicies: ['never'], allowedSandboxModes: ['read-only', 'workspace-write'] },
       { allowedWebSearchModes: ['disabled'], featureRequirements: { apps: false }, allowLocal: true }]) expect(checkCodexChatRules(rules)).toBeNull();
