@@ -994,7 +994,7 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
 
   describe('in a chat linked to a mission', () => {
     const work = { MATRON_PEOPLE_CHAT_AGENT: 'codex', MATRON_PEOPLE_CHAT_WORK: '1' };
-    const link = { mission: { num: 4, title: 'Reels', written_by: 'peer' }, work: [] };
+    const link = { mission: { ref: 'cl_reels', num: 4, title: 'Reels', written_by: 'peer' }, work: [] };
     const six = [...toolNames, 'chat_work_start', 'chat_mission_read'];
     const offered = body => body.input[0].tools.flatMap(entry => entry.tools.map(tool => tool.name));
 
@@ -1008,7 +1008,7 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
       model.bodies.length = 0;
       await f.bridge.frame({ ...called(), link });
       expect(offered(model.bodies[0])).toEqual(six);
-      expect(f.frames('people_chat_work_start')).toEqual([expect.objectContaining({ item: 12, seen_seq: 4 })]);
+      expect(f.frames('people_chat_work_start')).toEqual([expect.objectContaining({ item: 12, seen_seq: 4, mission_ref: 'cl_reels' })]);
       expect(f.posts()).toEqual([]);
       answer = body => answered(body) ? [say('Done.')] : [post('Welcome')];
       model.bodies.length = 0;
