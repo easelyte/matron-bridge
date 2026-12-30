@@ -15607,6 +15607,7 @@ const missionsHandlers = createMissionsHandlers({
   sessions,
   journalConvoIdFor,
   client: missionsClient,
+  projectsClient,
   numbers: numberHint,
 });
 
@@ -15654,6 +15655,7 @@ const sharingHandlers = createSharingHandlers({
   sessions,
   journalConvoIdFor,
   client: sharingClient,
+  projectSharingSupported: () => journalPublisher.projectSharingSupported(),
   resolveMission: (session, convoId) => missionsHandlers.resolveMission(session, convoId),
 });
 

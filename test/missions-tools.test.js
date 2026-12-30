@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createMissionsHandlers } from '../lib/missions-tools.js';
+import { formatStartAck, formatCreateAck, formatUpdateAck } from '../lib/missions-format.js';
 
 function fixture(clientOverrides = {}, handlerOptions = {}) {
   const session = { roomId: '!r:s', workdir: '/w', journalConvoId: 'c1' };
@@ -25,6 +26,37 @@ function fixture(clientOverrides = {}, handlerOptions = {}) {
 }
 
 describe('missions handlers', () => {
+  it('looks up recipients from the actual project on start, create and move', async () => {
+    const mission = { id: 'ms_1', num: 3, title: 'Water', project_id: 'pj_1', project_num: 2 };
+    const reply = async () => ({ status: 200, data: { mission } });
+    const projectsClient = { get: vi.fn(async () => ({ status: 200, data: { project: { shared_with: [{ name: 'Sam', level: 'contribute' }] } } })) };
+    const { h } = fixture({
+      start: async () => ({ status: 200, data: { mission, existing: true } }),
+      create: reply, update: reply, get: async () => ({ status: 200, data: { conversations: [] } }),
+    }, { projectsClient });
+    const roomId = '!r:s';
+    const line = 'Shared with Sam (Editor): they can read this mission and what you post on it.';
+    expect(formatStartAck((await h.start({ roomId, title: 'Water', project: 4 })).body)).toContain(line);
+    expect(formatCreateAck((await h.create({ roomId, title: 'Water', project: 4 })).body)).toContain(line);
+    expect(formatUpdateAck((await h.update({ roomId, mission: 3, project: 2 })).body)).toContain(line);
+    expect(projectsClient.get.mock.calls).toEqual([['pj_1'], ['pj_1'], ['pj_1']]);
+    projectsClient.get.mockResolvedValueOnce({ status: 200, data: { project: { shared_with: [] } } });
+    expect(formatUpdateAck((await h.update({ roomId, mission: 3, project: 2 })).body)).not.toContain('Shared with');
+  });
+
+  it('keeps missions out with true and directs the user to the app to undo it', async () => {
+    const update = vi.fn(async () => ({ status: 200, data: { mission: { num: 3, kept_out: true } } }));
+    const { h } = fixture({ update });
+    const args = { roomId: '!r:s', mission: 3 };
+    expect(await h.update({ ...args, kept_out: false })).toEqual({
+      status: 400, body: { error: 'Only your user can let a mission back into project sharing, in the app.' },
+    });
+    expect(update).not.toHaveBeenCalled();
+    expect(formatUpdateAck((await h.update({ ...args, kept_out: true })).body)).toContain(
+      'This mission is kept out of project sharing. Only your user can let a mission back into project sharing, in the app.',
+    );
+    expect(update).toHaveBeenCalledWith(3, { kept_out: true });
+  });
   it('updates health and due separately or together and sends none as null', async () => {
     const update = vi.fn(async (_id, patch) => ({ status: 200, data: { mission: { health: null, due: null, ...patch } } }));
     const { h, session } = fixture({ update });
@@ -872,7 +904,7 @@ describe('missions handlers', () => {
       session.missionId = 'ms_1';
       const none = await h.update({ roomId: '!r:s' });
       expect(none.status).toBe(400);
-      expect(none.body.error).toBe('title, name, body, project, health or due is required');
+      expect(none.body.error).toBe('title, name, body, project, health, due or kept_out is required');
       expect((await h.update({ roomId: '!r:s', project: 0 })).status).toBe(400);
       expect((await h.update({ roomId: '!r:s', project: '#7' })).status).toBe(400);
       expect((await h.update({ roomId: '!r:s', project: 7 })).status).toBe(200);

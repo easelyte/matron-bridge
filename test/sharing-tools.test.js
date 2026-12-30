@@ -28,7 +28,7 @@ function fixture(over = {}) {
     ...over.client,
   };
   const resolveMission = over.resolveMission ?? vi.fn(async () => ({ id: 'ms_1' }));
-  const h = createSharingHandlers({ sessions, journalConvoIdFor: (s) => s?.journalConvoId ?? null, client, resolveMission });
+  const h = createSharingHandlers({ sessions, journalConvoIdFor: (s) => s?.journalConvoId ?? null, client, resolveMission, projectSharingSupported: over.projectSharingSupported });
   return { h, client, session, resolveMission };
 }
 
@@ -104,6 +104,50 @@ describe('sharing handlers', () => {
     expect(miss.status).toBe(404);
     expect((await h.unshare({ roomId: '!r:s', contact: 'ct_sam' })).status).toBe(404);
     expect((await h.unshare({ roomId: '!r:s' })).status).toBe(400);
+  });
+
+  it.each(['read', 'contribute'])('asks for project %s access with owner approval', async (level) => {
+    const shareProject = vi.fn(async () => ({
+      status: 202,
+      data: { pending: 'owner', grant: { subject_kind: 'project', level, grantee: { name: 'Sam' }, project: { num: 2, title: 'Garden' } } },
+    }));
+    const { h, resolveMission } = fixture({ client: { shareProject } });
+    const r = await h.share({ roomId: '!r:s', project: 2, contact: 'Sam', level });
+    expect(shareProject).toHaveBeenCalledWith(2, { contact: 'Sam', level, convo_id: 'c-1' });
+    expect(resolveMission).not.toHaveBeenCalled();
+    expect(formatShareAck(r.body)).toBe(`Your user must approve sharing the whole project #2 "Garden" with Sam (${level === 'read' ? 'Viewer' : 'Editor'}) on the card in this conversation or tracker, even for trusted contacts. Then Sam must accept. Any missions added later are shared too, without asking again.`);
+  });
+
+  it('explains unavailable project sharing and refuses remote addresses and contact IDs', async () => {
+    const shareProject = vi.fn(async () => ({ status: 409, data: { error: 'conflict', blocked_by: 'level_unavailable' } }));
+    const contacts = vi.fn(async () => ok({ contacts: [{ id: 'ct_bob', address: 'bob@example.com', peer_journal: 'example.com' }] }));
+    const old = fixture({ projectSharingSupported: () => false, client: { shareProject, contacts } });
+    const args = { roomId: '!r:s', project: 2 };
+    expect((await old.h.share({ ...args, contact: 'Sam' })).body.error).toBe('Update the server to share projects.');
+    for (const contact of ['bob@example.com', 'ct_bob']) {
+      expect((await old.h.share({ ...args, contact })).body.error).toBe('Sharing projects between servers is not possible yet.');
+    }
+    expect(shareProject).not.toHaveBeenCalled();
+    const current = fixture({ client: { shareProject } });
+    expect((await current.h.share({ ...args, contact: 'Sam' })).body.error).toBe('Update the server to share projects.');
+  });
+
+  it('looks up project grants and explains the owner app requirement when a revoke is refused', async () => {
+    const grant = { id: 'gr_1', subject_kind: 'project', grantee: { name: 'Sam' }, project: { title: 'Garden' } };
+    const projectShares = vi.fn(async () => ok({ grants: [grant] }));
+    const revoke = vi.fn()
+      .mockResolvedValueOnce({ status: 403, data: { error: 'forbidden' } })
+      .mockResolvedValueOnce(ok({ grant }));
+    const { h, resolveMission } = fixture({ client: { projectShares, revoke } });
+    const args = { roomId: '!r:s', project: 2, contact: 'Sam' };
+    expect((await h.unshare({ ...args, mission: 3 })).status).toBe(400);
+    expect((await h.unshare({ ...args, contact: 'Priya' })).status).toBe(404);
+    expect(revoke).not.toHaveBeenCalled();
+    expect(await h.unshare(args)).toEqual({ status: 403, body: { error: 'Your user can stop sharing this project in the app.' } });
+    expect(projectShares).toHaveBeenLastCalledWith(2);
+    expect(revoke).toHaveBeenLastCalledWith('gr_1');
+    expect(resolveMission).not.toHaveBeenCalled();
+    expect(formatUnshareAck((await h.unshare(args)).body)).toBe('Stopped sharing project "Garden" with Sam. Individual mission shares still apply.');
   });
 
   it('shared_get resolves the owner\'s number through the journal\'s lookup', async () => {
@@ -211,8 +255,24 @@ describe('sharing renderers', () => {
     expect(detail).not.toMatch(/Conversations:/);
     expect(quoteBlock('  ')).toBe('');
     const list = formatSharedMissionList({ missions: [{ num: 61, title: 'Launch', state: 'open', owner: { name: 'alice' }, grant: { level: 'read' }, last_milestone: { title: 'Hall booked', created_at: 1_790_000_000_000 } }] });
-    expect(list).toContain('- Shared by alice (read-only): "Launch" — open, their #61 (mission_get shared_by: "alice", num: 61)');
+    expect(list).toContain('Shared by alice:\n  No project shown\n    - #61 "Launch" (read-only)');
     expect(formatSharedMissionList({ missions: [] })).toBe('No missions are shared with your user.');
+  });
+
+  it('groups shared work by person and project and counts finished missions without listing them', () => {
+    const owner = { name: 'Sam' };
+    const garden = { id: 'pj_1', num: 2, title: 'Garden' };
+    const list = formatSharedMissionList({ missions: [
+      { owner, owner_project: garden, state: 'closed', num: 3, title: 'Finished planting' },
+      { owner: { name: 'Priya' }, owner_project: { ...garden, id: 'pj_2' }, state: 'closed', num: 4, title: 'Harvest' },
+      { owner, owner_project: garden, state: 'open', num: 5, title: 'Water', access: 'contribute' },
+      { owner, state: 'open', num: 6, title: 'Order pots', grant: { level: 'read' } },
+    ] });
+    expect(list.split('\n').slice(1)).toEqual([
+      'Shared by Sam:', '  Project #2 "Garden" (1 finished)', '    - #5 "Water" (can contribute)',
+      '  No project shown', '    - #6 "Order pots" (read-only)',
+      'Shared by Priya:', '  Project #2 "Garden" (1 finished)',
+    ]);
   });
 
   it('item_get renders another person\'s item as their words, and the user\'s own as before', () => {

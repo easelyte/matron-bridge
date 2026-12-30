@@ -144,6 +144,25 @@ describe('journal publisher hello extras', () => {
       publisher.close();
     }
   });
+
+  it('detects project sharing support from the current journal handshake', async () => {
+    ControlledWebSocket.instances.length = 0;
+    const publisher = make();
+    try {
+      await hello();
+      const ws = ControlledWebSocket.instances[0];
+      expect(publisher.projectSharingSupported()).toBe(null);
+      ws.emit('message', JSON.stringify({ op: 'hello_ok', features: { project_share_v1: true } }));
+      expect(publisher.projectSharingSupported()).toBe(true);
+      ws.close();
+      expect(publisher.projectSharingSupported()).toBe(null);
+      await hello(1);
+      ControlledWebSocket.instances[1].emit('message', JSON.stringify({ op: 'hello_ok' }));
+      expect(publisher.projectSharingSupported()).toBe(false);
+    } finally {
+      publisher.close();
+    }
+  });
 });
 
 describe('journal publisher account lock frames', () => {

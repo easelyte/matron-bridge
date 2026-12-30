@@ -11,6 +11,15 @@ const row = {
 };
 
 describe('projects-format', () => {
+  it('shows active recipients in brief and full project lists and detail', () => {
+    const project = { ...row, shared_with: [{ name: 'Sam', level: 'contribute' }, { name: 'Priya', level: 'read' }] };
+    const line = 'Shared with Sam (Editor), Priya (Viewer).';
+    for (const brief of [true, false]) {
+      expect(formatProjectList({ projects: [project, row], brief }).split('\n').filter((s) => s.includes('Shared with'))).toEqual([`  ${line}`]);
+    }
+    expect(formatProjectDetail({ project }).split('\n')).toContain(line);
+    expect(formatProjectDetail({ project: row })).not.toContain('Shared with');
+  });
   it('shows health and due in detail and in both list modes only when set', () => {
     const project = { ...row, health: 'risk', health_by: 'user', due: '2026-06-12', due_by: 'agent' };
     const line = 'Health: at risk (set by the user). Due 2026-06-12.';
