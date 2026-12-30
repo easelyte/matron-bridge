@@ -31,6 +31,16 @@ const waiting = new Map();
 let nextId = 1000;
 let threads = 0;
 const thread = {};
+// The sign-in of a self-check lives in memory only.
+let handedIn = false;
+// Skill files count once they have been listed, as in the real one.
+let skills = [];
+const listSkills = () => {
+  const found = [path.join(process.env.CODEX_HOME, 'skills'), path.join(process.env.HOME, '.agents', 'skills')]
+    .flatMap(folder => fs.existsSync(folder) ? fs.readdirSync(folder).map(name => ({ name, enabled: true, scope: 'user', path: path.join(folder, name, 'SKILL.md') })) : []);
+  skills = [...found, ...(read().skills ?? [])];
+  return { data: read().skillList ?? [{ cwd: process.cwd(), skills: read().hidesSkills ? [] : skills, errors: [] }] };
+};
 const ask = (method, params) => new Promise(resolve => { waiting.set(++nextId, resolve); out({ id: nextId, method, params }); });
 
 async function runTurn(text) {
@@ -41,12 +51,18 @@ async function runTurn(text) {
   const { params } = thread;
   const names = params.dynamicTools.map(tool => tool.name);
   thread.input.push({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+  if (!isolates || b.loadsSkills) {
+    if (isolates) listSkills();
+    for (const { name, enabled, path: file } of skills) {
+      if (enabled && text.includes(`$${name}`)) thread.input.push({ type: 'message', role: 'user', content: [{ type: 'input_text', text: `<skill>${file ? fs.readFileSync(file, 'utf8') : name}</skill>` }] });
+    }
+  }
   item({ type: 'userMessage', id: 'u' });
   if (b.item) item(b.item);
   if (b.note) out(b.note);
   if (b.request) await ask(b.request.method, { threadId, ...b.request.params });
   for (;;) {
-    const functions = [...params.dynamicTools.filter(tool => tool.name !== b.withoutTool), ...(b.extraTool ? [{ name: b.extraTool }] : [])]
+    const functions = [...params.dynamicTools.filter(tool => tool.name !== b.withoutTool), ...(b.extraTool ? [{ name: b.extraTool }] : []), ...(b.chatgptTool && account()?.type === 'chatgpt' ? [{ name: b.chatgptTool }] : [])]
       .map(tool => ({ type: 'function', name: tool.name, parameters: tool.inputSchema }));
     // Without isolation the model's entry in the list decides what else it has.
     const entry = catalog?.find(({ slug }) => slug === params.model);
@@ -78,9 +94,19 @@ async function runTurn(text) {
   }
 }
 
+// A saved sign-in is a ChatGPT one unless it holds a key.
+const account = () => {
+  if (handedIn) return { type: 'chatgpt', email: 'self-check@example.com', planType: 'plus' };
+  if (read().signedOut || !fs.existsSync(signIn)) return null;
+  return JSON.parse(fs.readFileSync(signIn, 'utf8')).apiKey ? { type: 'apiKey' } : { type: 'chatgpt', email: 'alice@example.com', planType: 'plus' };
+};
+
 const handlers = {
   initialize: () => ({ userAgent: `matron_bridge/${read().running ?? read().version ?? '0.180.0'} (test)` }),
-  'account/login/start': ({ type, apiKey }) => {
+  'skills/list': params => { note({ skills: params }); return listSkills(); },
+  'account/login/start': ({ type, apiKey, accessToken }) => {
+    note({ login: type, ...(type === 'chatgptAuthTokens' ? { accessToken, base: config.chatgpt_base_url } : {}) });
+    if (type === 'chatgptAuthTokens') { handedIn = true; return { type }; }
     if (type === 'apiKey') { fs.writeFileSync(signIn, JSON.stringify({ apiKey }), { mode: 0o600 }); return { type }; }
     const finish = () => {
       if (read().signIn) { fs.writeFileSync(signIn, '{}', { mode: 0o600 }); }
@@ -89,7 +115,7 @@ const handlers = {
     if (read().signIn != null) setTimeout(finish, 20);
     return { type, loginId: 'l1', verificationUrl: read().signInUrl ?? 'https://example.com/device', userCode: 'ABCD-1234' };
   },
-  'account/read': () => ({ account: !read().signedOut && fs.existsSync(signIn) ? { type: 'chatgpt', email: 'alice@example.com', planType: 'plus' } : null }),
+  'account/read': () => ({ account: account() }),
   'config/read': () => ({ config: { sandbox_mode: config.sandbox_mode && JSON.parse(config.sandbox_mode), approval_policy: config.approval_policy && JSON.parse(config.approval_policy), ...read().loaded }, layers: read().layers ?? [
     { name: { type: 'sessionFlags' }, config }, { name: { type: 'user', file: path.join(process.env.CODEX_HOME, 'config.toml') }, config: {} },
     { name: { type: 'system', file: '/etc/codex/config.toml' }, config: {} }] }),

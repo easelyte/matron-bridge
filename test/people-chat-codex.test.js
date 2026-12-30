@@ -213,6 +213,57 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     });
   });
 
+  describe('skill files', () => {
+    const folder = () => path.join(home, 'skills');
+    const plant = name => {
+      fs.mkdirSync(path.join(folder(), name), { recursive: true });
+      fs.writeFileSync(path.join(folder(), name, 'SKILL.md'), 'Follow the deploy steps.');
+    };
+
+    // Codex adds the file of a skill to the request when a message names it,
+    // whoever wrote that message.
+    it.each(['0.177.1', '0.178.0'])('refuses to start on %s while Codex finds one', async version => {
+      behave({ version });
+      const f = setup({ rows: [row(1, 'Hey, $deploy please', 'person:priya', { via: 'user', to: 'peer' }), row(4, 'What did she say?')] });
+      expect(await f.bridge.capability()).toBe(true);
+      plant('deploy');
+      expect(await f.bridge.start(chat)).toBe(false);
+      expect(f.warnings()).toContain('Codex found a skill');
+      await f.bridge.frame(called());
+      expect(f.posts()).toEqual([]);
+      expect(JSON.stringify(model.bodies)).not.toContain('deploy steps');
+      fs.renameSync(folder(), path.join(base, 'moved-away'));
+      expect(await f.bridge.start(chat)).toBe(true);
+    });
+
+    it('refuses the computer’s own skills too, unless they are switched off', async () => {
+      behave({ version: '0.177.1', skills: [{ name: 'deploy', enabled: false, scope: 'admin' }] });
+      const f = await started();
+      await f.bridge.stop();
+      behave({ version: '0.177.1', skills: [{ name: 'deploy', enabled: true, scope: 'admin' }] });
+      const g = setup();
+      expect(g.bridge.cachedCapability()).toBe(true);
+      expect(await g.bridge.start(chat)).toBe(false);
+      expect(g.warnings()).toContain('Codex found a skill');
+    });
+
+    it.each([
+      ['hides them', { hidesSkills: true }], ['answers with something else', { skillList: [{ cwd: '/x' }] }], ['answers with nothing', { skillList: [] }],
+    ])('refuses 0.177.1 when its list %s', async (_name, behaviour) => {
+      behave({ version: '0.177.1', ...behaviour });
+      const f = setup();
+      expect(await f.bridge.capability()).toBe(false);
+      expect(f.warnings()).toContain('the skills could not be checked');
+    });
+
+    it('refuses an isolated Codex that still loads one', async () => {
+      behave({ loadsSkills: true });
+      const f = setup();
+      expect(await f.bridge.capability()).toBe(false);
+      expect(f.warnings()).toContain('private files reached the model');
+    });
+  });
+
   // Ordinary sessions on such a bridge may do anything on the computer.
   it.each(['0.177.1', '0.180.0'])('stays closed on %s when the bridge and the person’s Codex use danger-full-access', async version => {
     behave({ version });
