@@ -32,7 +32,7 @@ let nextId = 1000;
 let threads = 0;
 const thread = {};
 // The sign-in of a self-check lives in memory only.
-let handedIn = false;
+let handedIn = null;
 // Skill files count once they have been listed, as in the real one.
 let skills = [];
 const listSkills = () => {
@@ -68,7 +68,8 @@ async function runTurn(text) {
     const entry = catalog?.find(({ slug }) => slug === params.model);
     if (!isolates && entry?.tool_mode !== 'direct') functions.push({ type: 'custom', name: 'exec' });
     if (!isolates && entry?.multi_agent_version !== 'disabled') functions.push({ type: 'function', name: 'spawn_agent' });
-    const response = await fetch(`${base}/responses`, { method: 'POST', body: JSON.stringify({
+    const key = b.sends ?? handedIn ?? JSON.parse(fs.readFileSync(signIn, 'utf8')).apiKey ?? 'saved';
+    const response = await fetch(`${base}/responses`, { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: JSON.stringify({
       model: params.model, input: [{ type: 'additional_tools', role: 'developer', tools: [{ type: 'namespace', name: 'functions', tools: functions }, ...(b.hostedTool ? [{ type: b.hostedTool }] : [])] }, ...thread.input],
     }) });
     if (!response.ok) {
@@ -97,8 +98,9 @@ async function runTurn(text) {
 // A saved sign-in is a ChatGPT one unless it holds a key.
 const account = () => {
   if (handedIn) return { type: 'chatgpt', email: 'self-check@example.com', planType: 'plus' };
-  if (read().signedOut || !fs.existsSync(signIn)) return null;
-  return JSON.parse(fs.readFileSync(signIn, 'utf8')).apiKey ? { type: 'apiKey' } : { type: 'chatgpt', email: 'alice@example.com', planType: 'plus' };
+  if (!fs.existsSync(signIn)) return null;
+  if (JSON.parse(fs.readFileSync(signIn, 'utf8')).apiKey) return { type: 'apiKey' };
+  return read().signedOut ? null : { type: 'chatgpt', email: 'alice@example.com', planType: 'plus' };
 };
 
 const handlers = {
@@ -106,7 +108,7 @@ const handlers = {
   'skills/list': params => { note({ skills: params }); return listSkills(); },
   'account/login/start': ({ type, apiKey, accessToken }) => {
     note({ login: type, ...(type === 'chatgptAuthTokens' ? { accessToken, base: config.chatgpt_base_url } : {}) });
-    if (type === 'chatgptAuthTokens') { handedIn = true; return { type }; }
+    if (type === 'chatgptAuthTokens') { handedIn = accessToken; return { type }; }
     if (type === 'apiKey') { fs.writeFileSync(signIn, JSON.stringify({ apiKey }), { mode: 0o600 }); return { type }; }
     const finish = () => {
       if (read().signIn) { fs.writeFileSync(signIn, '{}', { mode: 0o600 }); }

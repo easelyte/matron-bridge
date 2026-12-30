@@ -124,6 +124,7 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
   it.each([
     ['one tool too many', { extraTool: 'exec' }, 'tool inventory mismatch'],
     ['a hosted tool', { hostedTool: 'web_search' }, 'tool inventory mismatch'],
+    ['another sign-in', { sends: 'somebody-else' }, 'another sign-in reached the model'],
     ['a missing tool', { withoutTool: 'foreign_notice' }, 'tool inventory mismatch'],
     ['an instruction file', { extraText: 'file' }, 'private files reached the model'],
     ['text the bridge did not write', { extraText: 'Be nice.' }, 'unexpected text in the model request'],
@@ -148,6 +149,30 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     expect(calls().filter(entry => entry.start)).toHaveLength(starts);
     behave({ version: '0.181.0' });
     expect(await f.bridge.capability()).toBe(true);
+  });
+
+  // Codex gives some tools to a ChatGPT account only, and that is how people sign in.
+  it.each(['0.177.1', '0.180.0'])('refuses Codex %s when only a ChatGPT sign-in gets a tool too many', async version => {
+    behave({ version, chatgptTool: 'list_mcp_resources' });
+    const f = setup();
+    expect(await f.bridge.capability()).toBe(false);
+    expect(f.warnings()).toContain('tool inventory mismatch');
+  });
+
+  it.each(['0.177.1', '0.180.0'])('checks %s with a made-up key and a made-up ChatGPT sign-in, for every model', async version => {
+    behave({ version });
+    const f = setup();
+    expect(await f.bridge.capability()).toBe(true);
+    const logins = calls().filter(entry => entry.login);
+    expect(logins.map(entry => entry.login).sort()).toEqual(['apiKey', 'chatgptAuthTokens']);
+    const { accessToken, base: server } = logins.find(entry => entry.accessToken);
+    const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString());
+    expect(claims.email).toBe('self-check@example.com');
+    expect(claims.exp * 1000).toBeGreaterThan(Date.now());
+    // Its account requests stay on this computer too.
+    expect(server).toMatch(/^"http:\/\/127\.0\.0\.1:\d+\//);
+    expect(calls().filter(entry => entry.thread).map(entry => entry.thread.model)).toEqual(['model-a', 'model-b', 'model-a', 'model-b', 'model-a']);
+    expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe('{"fake":true}');
   });
 
   it.each(['0.177.0', '0.167.0', '0.177.1-alpha.1'])('refuses Codex %s before starting it', async version => {
