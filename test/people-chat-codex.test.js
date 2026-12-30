@@ -463,6 +463,102 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     expect(fs.existsSync(path.join(fixture.stateDir, 'people-chat-versions.json'))).toBe(false);
   });
 
+  describe('telling the person about the sign-in', () => {
+    const unsigned = () => fs.renameSync(path.join(home, 'auth.json'), path.join(base, 'old-auth.json'));
+    const signedIn = () => fs.writeFileSync(path.join(home, 'auth.json'), '{"fake":2}', { mode: 0o600 });
+
+    it('asks for one that was never made, with one log line', async () => {
+      unsigned();
+      const onSignIn = vi.fn();
+      const f = setup({ onSignIn });
+      expect(await f.bridge.capability()).toBe(false);
+      await f.bridge.capability();
+      expect(onSignIn).toHaveBeenCalledWith('first');
+      expect(f.warnings().match(/not signed in to Codex/g)).toHaveLength(1);
+      signedIn();
+      f.bridge.retryOnActivity();
+      await vi.waitFor(() => expect(onSignIn).toHaveBeenLastCalledWith(null), { timeout: 10_000 });
+    });
+
+    it('logs what else keeps the sign-in from being used', async () => {
+      fs.writeFileSync(path.join(home, 'config.toml'), '');
+      const onSignIn = vi.fn();
+      const f = setup({ onSignIn });
+      expect(await f.bridge.capability()).toBe(false);
+      expect(onSignIn).toHaveBeenCalledWith('first');
+      expect(f.warnings()).toContain('config.toml');
+    });
+
+    it.each([
+      ['a turn is refused', ['failed', false], () => { answer = () => ({ status: 401, body: {} }); }],
+      ['Codex says at its start that it is signed out', [false, 'failed'], () => behave({ signedOut: true })],
+    ])('stops offering the agent when %s, until a new sign-in passed the check', async (_name, wanted, die) => {
+      const onSignIn = vi.fn();
+      const changed = vi.fn();
+      const f = setup({ onSignIn, onCapabilityChange: changed, rows: [row(4, 'One'), row(8, 'Two')] });
+      expect(await f.bridge.capability()).toBe(true);
+      const order = [];
+      f.op.mockImplementation(async frame => { order.push(frame.outcome); return { seen_seq: frame.seen_seq }; });
+      changed.mockImplementation(value => order.push(value));
+      die();
+      await f.bridge.start(chat);
+      await f.bridge.frame(called());
+      await vi.waitFor(() => expect(onSignIn).toHaveBeenLastCalledWith('again'), { timeout: 10_000 });
+      // A call the sign-in broke is reported before the agent goes.
+      expect(order).toEqual(wanted);
+      expect(changed).toHaveBeenLastCalledWith(false);
+      expect(f.outcomes()).toEqual([[4, 'failed']]);
+      expect(f.bridge.cachedCapability()).toBe(false);
+      expect(await f.bridge.start(chat)).toBe(false);
+      expect(f.warnings()).toContain('no longer accepts');
+      // A restart does not forget it, and the same sign-in is not tried again.
+      await f.bridge.stop();
+      behave({});
+      answer = body => answered(body) ? [say('Done.')] : [post('Back')];
+      const again = vi.fn();
+      const g = setup({ onSignIn: again, rows: [row(4, 'One'), row(8, 'Two')] });
+      expect(g.bridge.cachedCapability()).toBe(false);
+      expect(await g.bridge.capability()).toBe(false);
+      expect(again).toHaveBeenLastCalledWith('again');
+      signedIn();
+      expect(await g.bridge.checkSignIn()).toEqual({ ok: true, problem: null });
+      expect(again).toHaveBeenLastCalledWith(null);
+      await g.bridge.start(chat);
+      await g.bridge.frame(called(8, 4));
+      expect(g.posts().map(frame => frame.body)).toEqual(['Back']);
+    });
+
+    it('leaves the agent on offer after any other failure', async () => {
+      const onSignIn = vi.fn();
+      const f = await started({ onSignIn });
+      answer = () => ({ status: 429, body: {} });
+      await f.bridge.frame(called());
+      expect(f.bridge.cachedCapability()).toBe(true);
+      expect(onSignIn.mock.calls.flat()).not.toContain('again');
+    });
+
+    it('looks at the agent itself after a sign-in, not at an older result', async () => {
+      const f = await started();
+      behave({ hooks: [{ eventName: 'preToolUse' }] });
+      expect(await f.bridge.checkSignIn()).toEqual({ ok: false, problem: 'Codex loaded a hook' });
+      expect(f.bridge.cachedCapability()).toBe(false);
+      behave({ signedOut: true });
+      expect(await f.bridge.checkSignIn()).toEqual({ ok: false, problem: 'the people chat agent is not signed in to Codex' });
+      behave({});
+      expect(await f.bridge.checkSignIn()).toEqual({ ok: true, problem: null });
+    });
+
+    it('answers with the new sign-in, not with a process that has the old one', async () => {
+      const f = await started();
+      const old = calls().filter(entry => entry.start).at(-1).start;
+      signedIn();
+      await f.bridge.checkSignIn();
+      await f.bridge.frame(called());
+      expect(f.outcomes()).toEqual([[4, 'ok']]);
+      expect(running(old)).toBe(false);
+    });
+  });
+
   it('offers people chats once the person has signed the agent in', async () => {
     fs.rmSync(home, { recursive: true });
     const changed = vi.fn();
@@ -678,7 +774,7 @@ it('lets a tool that acts in the chat run only for this chat, whatever its name'
 });
 
 describe('/login people-chat', () => {
-  function controls(signIn, onSignedIn = vi.fn()) {
+  function controls(signIn, onSignedIn = vi.fn(async () => ({ ok: true }))) {
     const session = { alive: true, busy: false, codex: { transport: 'app-server', rpc: vi.fn(async () => ({})) } };
     const reply = vi.fn(async () => {});
     const peopleChatSignIn = signIn && createPeopleChatSignIn({ signIn, onSignedIn });
@@ -699,6 +795,7 @@ describe('/login people-chat', () => {
     expect(h.onSignedIn).not.toHaveBeenCalled();
     attempt.settle(true);
     await vi.waitFor(() => expect(h.said()).toContain('is signed in'));
+    expect(h.said()).toContain('It can answer there now.');
     expect(h.onSignedIn).toHaveBeenCalledTimes(1);
     // The person's own Codex sign-in is not involved.
     expect(h.session.codex.rpc).not.toHaveBeenCalled();
@@ -719,6 +816,30 @@ describe('/login people-chat', () => {
     expect(h.said()).not.toContain('/private/path');
     expect(h.said()).not.toContain('did not finish');
     expect(h.onSignedIn).not.toHaveBeenCalled();
+  });
+
+  it('says that it works only after the check, or what is wrong', async () => {
+    let checked;
+    const attempt = login();
+    const h = controls(async () => attempt, vi.fn(() => new Promise(resolve => { checked = resolve; })));
+    await h.run('/login people-chat');
+    attempt.settle(true);
+    await vi.waitFor(() => expect(checked).toBeDefined());
+    expect(h.reply).toHaveBeenCalledTimes(2);
+    checked({ ok: false, problem: 'Codex loaded a hook' });
+    await vi.waitFor(() => expect(h.reply).toHaveBeenCalledTimes(3));
+    expect(h.reply.mock.calls[2][0]).toContain('Codex loaded a hook.');
+    expect(h.said()).not.toContain('can answer there now');
+  });
+
+  it.each([[async () => { throw new Error('/private/path'); }], [async () => ({ ok: false, problem: null })]])('never claims success when the check itself fails', async onSignedIn => {
+    const attempt = login();
+    const h = controls(async () => attempt, onSignedIn);
+    await h.run('/login people-chat');
+    attempt.settle(true);
+    await vi.waitFor(() => expect(h.reply).toHaveBeenCalledTimes(3));
+    expect(h.reply.mock.calls[2][0]).toContain('did not finish');
+    expect(h.said()).not.toMatch(/can answer there now|private/);
   });
 
   it('passes on what the person has to put right first', async () => {

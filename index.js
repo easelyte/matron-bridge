@@ -281,6 +281,7 @@ import { processShowFile } from './lib/show-file-handler.js';
 import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
 import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime } from './lib/people-chat-bridge.js';
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
+import { createPeopleChatSignInCard } from './lib/people-chat-sign-in.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
 import { createSessionStateLatch } from './lib/journal-session-state.js';
 import { createBackgroundScanner, backgroundScanEligible, BACKGROUND_SETTLE_MS } from './lib/background-scan.js';
@@ -380,7 +381,7 @@ import { createJournalReadProxy } from './lib/journal-read-proxy.js';
 import { loopbackRefusal } from './lib/loopback-guard.js';
 import { bridgeRestartResponse } from './lib/bridge-restart.js';
 import { createApiAuth, viewerApiKey, apiAuthRefusal, namedSessionRoom, operatorHeaderPath } from './lib/api-auth.js';
-import { createRunDir, headerRunRoot, healHeaderFile, writeHeaderFile } from './lib/header-files.js';
+import { bridgeStateDir, createRunDir, headerRunRoot, healHeaderFile, writeHeaderFile } from './lib/header-files.js';
 import { launchWithClaudePromptFile } from './lib/claude-prompt-file.js';
 import { trimChatHistory, compactIdleRecords } from './lib/chat-history-cap.js';
 import { codexBridgeInstructions, codexMcpPlan } from './lib/codex-mcp.js';
@@ -1828,6 +1829,14 @@ const peopleChats = createPeopleChatBridge({
     peopleChatCapability = enabled;
     journalPublisher.refreshFeatures();
   },
+  onSignIn: kind => { void peopleChatSignInCard?.need(kind); },
+});
+// Tells the user, and nobody else, that a Codex people chat agent waits for
+// its sign-in (lib/people-chat-sign-in.js).
+const peopleChatSignInCard = peopleChatAgent !== 'codex' ? null : createPeopleChatSignInCard({
+  client: itemsClient, convoId: JOURNAL_CONTROL_CONVO_ID, box: loginBoxName,
+  file: path.join(bridgeStateDir(), 'people-chat-sign-in-card.json'),
+  signIn: (...args) => peopleChatLogin(...args),
 });
 
 function peopleChatHelloFeatures() {
@@ -9433,7 +9442,7 @@ const CODEX_MODEL_FLAG_REFUSAL =
   '--model selects a Claude model alias and is Claude-only. Start Codex without --model, then use /model <model-id> in the new conversation (or /model default for your Codex config default).';
 
 const peopleChatLogin = createPeopleChatSignIn({
-  signIn: signInCodexPeopleChat, onSignedIn: () => peopleChats.retryOnActivity(),
+  signIn: signInCodexPeopleChat, onSignedIn: () => peopleChats.checkSignIn(),
 });
 
 function runCodexControl(session, text, reply) {
@@ -14689,6 +14698,11 @@ const journalInputConsumer = createJournalInputConsumer({
     journalHandleControlCommand(body).catch((e) => {
       try { console.warn(`[journal-input] control command failed: ${e.message}`); } catch { /* logging must never throw */ }
     });
+  },
+  routeControlItem: (payload) => {
+    if (!peopleChatSignInCard) return;
+    journalPublisher.flushCursor(); // no second code after a restart
+    peopleChatSignInCard.onItem(payload);
   },
   findSessionByConvoId: findSessionByClaudeSessionId,
   routeTextToSession: journalOnText,
