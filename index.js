@@ -366,6 +366,7 @@ import {
   otherAgent,
   prependHandoffPrompt,
   resolveNativeSessionIdForPersistence,
+  resumedSharedDocsRead,
   snapshotAgentState,
 } from './lib/agent-handoff.js';
 import { CodexExecSession, contentBlocksToCodexPrompt, normalizeCodexSandbox, normalizeCodexNetworkAccess } from './lib/codex-session.js';
@@ -3842,6 +3843,8 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     _sessionConfirmed: identity.resumed,
     journalConvoId: printJournalConvoId,
     lastUserZone: resumedZone(persistedMode, printJournalConvoId),
+    usedSharedDocsRead: resumedSharedDocsRead(options.agentSessions || persistedMode?.agentSessions,
+      AGENT_CLAUDE, identity.resumed ? identity.sessionId : null),
     _agentSessions: mergeAgentStates({}, options.agentSessions || persistedMode?.agentSessions),
     _agentHistoryCursor: 0,
     busy: false,
@@ -4259,6 +4262,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     claudeSessionId: resumeSessionId || null,
     journalConvoId: codexJournalConvoId,
     lastUserZone: resumedZone(persisted, codexJournalConvoId),
+    usedSharedDocsRead: resumedSharedDocsRead(options.agentSessions || persisted?.agentSessions, AGENT_CODEX, resumeSessionId),
     _agentSessions: mergeAgentStates({}, options.agentSessions || persisted?.agentSessions),
     _agentHistoryCursor: 0,
     busy: false,
@@ -4468,6 +4472,7 @@ function handleCodexEvent(session, event) {
       const nativeIdChanged = session.claudeSessionId !== event.thread_id;
       const journalIdMissing = !session.journalConvoId;
       if (nativeIdChanged || journalIdMissing) {
+        if (nativeIdChanged && previousThreadId) session.usedSharedDocsRead = false;
         session.claudeSessionId = event.thread_id;
         if (!session.journalConvoId) session.journalConvoId = event.thread_id;
         persistSession(session.roomId, event.thread_id, session.workdir, session.originRoomId, {
@@ -4970,6 +4975,8 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     claudeSessionId: sessionId,
     journalConvoId: ivJournalConvoId,
     lastUserZone: resumedZone(persistedForRoom, ivJournalConvoId),
+    usedSharedDocsRead: resumedSharedDocsRead(options.agentSessions || persistedForRoom?.agentSessions,
+      AGENT_CLAUDE, identity.resumed ? sessionId : null),
     _agentSessions: mergeAgentStates({}, options.agentSessions || persistedForRoom?.agentSessions),
     _agentHistoryCursor: 0,
     busy: false,
@@ -6846,7 +6853,7 @@ function handleClaudeEvent(session, event) {
           if (persisted?.agentSessions) {
             persisted.sessionId = null;
             persisted.agentSessions = mergeAgentStates(persisted.agentSessions, {
-              [session.agent]: { sessionId: null, historyCursor: 0, lastUsed: Date.now() },
+              [session.agent]: { sessionId: null, usedSharedDocsRead: false, historyCursor: 0, lastUsed: Date.now() },
             });
             data[String(session.roomId)] = persisted;
           } else {
@@ -15739,6 +15746,7 @@ const docsHandlers = createDocsHandlers({
   isRoom: (id) => id === JOURNAL_CONTROL_CONVO_ID || !!agentRooms.get(id),
   isCoordinator: (session, convoId) => session.coordinator === true || coordinatorLookup.snapshot().convoId === convoId,
   accountLocked: () => accountLock.isLocked(),
+  persistSession: (session) => persistSession(session.roomId, session.claudeSessionId, session.workdir, session.originRoomId),
 });
 
 // A journal `{kind:'unseen', event:'pending'}` frame (spec: matron-journal

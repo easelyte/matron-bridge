@@ -13,7 +13,7 @@ import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { notifyQueuedMessage } from '../lib/busy-queue.js';
 import { tagSentNote, isBridgeOrigin, markBridgeOrigin, markJournalOrigin } from '../lib/queue-flush.js';
-import { tagCauses, mergeCauses, plainCause } from '../lib/turn-cause.js';
+import { tagCauses, mergeCauses, plainCause, queueCauses, userMessageCause, isUsersOwn } from '../lib/turn-cause.js';
 import { hasQueuedCompact, isCompactCommand } from '../lib/compact-priority.js';
 import { createWakeHandler } from '../lib/wake-route.js';
 import { beginInflightInput } from '../lib/inflight-input.js';
@@ -28,7 +28,7 @@ function sourceOf(name) {
 }
 
 const LIFTED = [
-  'journalRouteTextToSession', 'fireTimer', 'carryOnConvo', 'fireAutoResume',
+  'journalOnText', 'journalRouteTextToSession', 'fireTimer', 'carryOnConvo', 'fireAutoResume',
   'drainPreReapCompact', 'requeueSteeredMessages', 'journalQueueMedia', 'deliverCoordinatorTurn',
   'queueSecretTurn', 'makeWakeHandler', 'applyControlSteps',
 ];
@@ -50,6 +50,7 @@ function setup({ busy = true } = {}) {
     randomUUID: undefined,
     sessions: new Map([['room', session]]),
     notifyQueuedMessage, createWakeHandler, beginInflightInput,
+    userMessageCause, userSettings: { timeZone: () => 'UTC' },
     attachQueuedCleanup: vi.fn(),
     sessionOccupiedForRoomDelivery: (s) => !!s.busy,
     markJournalOrigin, markBridgeOrigin, isBridgeOrigin, tagCauses, tagSentNote, mergeCauses, plainCause, hasQueuedCompact, isCompactCommand,
@@ -116,9 +117,12 @@ const texts = (session) => session.queuedMessages.map((blocks) => blocks.map((b)
 describe('user-typed text still raises the card', () => {
   it('queues a typed message on a busy session with a queued_release card', async () => {
     const h = setup();
-    await h.context.journalRouteTextToSession(h.session, 'please also check the logs');
+    h.context.journalOnText(h.session, 'please also check the logs', { convoId: 'convo', seq: 2 });
+    await vi.waitFor(() => expect(h.session.sendButtonMessage).toHaveBeenCalledTimes(1));
     expect(texts(h.session)).toEqual(['please also check the logs']);
-    expect(h.session.sendButtonMessage).toHaveBeenCalledTimes(1);
+    const causes = queueCauses(h.session.queuedMessages);
+    expect(isUsersOwn(causes)).toBe(true);
+    expect(causes).toEqual([expect.objectContaining({ kind: 'user_message', ref: 'convo:2' })]);
     const payload = h.session.sendButtonMessage.mock.calls[0][3];
     expect(payload.kind).toBe('queued_release');
     expect(payload.question).toBe('Send this queued message now, or cancel it?');

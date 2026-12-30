@@ -143,11 +143,14 @@ describe('asynchronous question answer delivery', () => {
     expect(h.session.queuedMessages).toBe(h.batch);
     expect(h.session.queueNotifications).toEqual([notification]);
   });
-  it('starts a normal user turn for an answer received after the assistant finishes', () => {
+  it('delivers an answer without a journal cause after the assistant finishes', () => {
     const h = setup(); h.session.busy = false;
     expect(question(h)()).toBe('Tokens');
     expect(h.session.codex.steer).not.toHaveBeenCalled();
-    expect(h.context.sendToSession).toHaveBeenCalledWith(h.session, [{ type: 'text', text: 'Which feature?\nTokens' }], { skipJournalMirror: true, causes: null, queuedEntries: [[{ type: 'text', text: 'Which feature?\nTokens' }]] });
+    const blocks = [{ type: 'text', text: 'Which feature?\nTokens' }];
+    expect(h.context.sendToSession).toHaveBeenCalledWith(h.session, blocks, {
+      skipJournalMirror: true, causes: [expect.objectContaining({ kind: 'other' })], queuedEntries: [blocks],
+    });
     expect(h.context.recordUserAnswer).not.toHaveBeenCalled();
   });
   it('retains rejected answers and keeps queue notification positions aligned', async () => {

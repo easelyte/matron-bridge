@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDocsClient, createDocsHandlers, createSharedDocsClient } from '../lib/docs-tools.js';
 import { createConsentHandlers } from '../lib/consent-tools.js';
-import { beginTurn, bridgeCause, mergeIntoTurn } from '../lib/turn-cause.js';
+import { beginTurn, bridgeCause, mergeIntoTurn, queueCauses } from '../lib/turn-cause.js';
+import { mergeAgentStates, resumedSharedDocsRead, snapshotAgentState } from '../lib/agent-handoff.js';
 import { apiBodyLimit } from '../lib/api-body-limit.js';
 
 const listPath = '/conversations/chat-a/shared-docs';
@@ -16,12 +17,14 @@ const document = { ...summary, base: '3-sample-hash', markdown: hostile };
 const selection = { doc_id: docId };
 const edit = { ...selection, base: document.base, markdown: hostile };
 const own = { kind: 'user_message' };
+const consentArgs = { roomId, kind: 'chat', id: 'room-test', decision: 'decline', reason: 'Ask the user' };
+const consentRefused = { status: 403, body: { error: 'Ask your user to decide this one.' } };
 const unconfirmed = { status: 503, body: { error: 'It may have been saved. Read the document before trying again.' } };
 const json = (body, status = 200) => Response.json(body, { status });
 const emptyPage = { docs: [], next_cursor: null };
 
 function setup({ session: overrides, isRoom = () => false, locked = () => false, discoveryStatus = 200 } = {}) {
-  const session = { alive: true, roomId, agent: 'claude', convoId: 'chat-a', ...overrides };
+  const session = { alive: true, roomId, agent: 'claude', convoId: 'chat-a', claudeSessionId: 'native-a', ...overrides };
   beginTurn(session, [own]);
   const sessions = new Map([[roomId, session]]);
   const fetchImpl = vi.fn((url) => {
@@ -31,13 +34,18 @@ function setup({ session: overrides, isRoom = () => false, locked = () => false,
   });
   const opts = { baseUrl: 'https://example.com', token: 'test-token', fetchImpl };
   const journalConvoIdFor = (s) => s.convoId;
+  const persistSession = vi.fn((live) => mergeAgentStates({}, { [live.agent]: snapshotAgentState(live) }));
   const handle = createDocsHandlers({
     sessions, client: createDocsClient(opts), sharedClient: createSharedDocsClient(opts),
     docsSupported: () => false, journalConvoIdFor, isRoom, isCoordinator: (s) => s.coordinator === true,
-    accountLocked: locked,
+    accountLocked: locked, persistSession,
   });
   const call = (op, args = {}, caller = sessionCaller) => handle(op, caller, args);
-  return { call, fetchImpl, session, sessions, journalConvoIdFor };
+  const answer = vi.fn(async () => ({ status: 200, data: { ok: true } }));
+  const consent = createConsentHandlers({
+    sessions, journalConvoIdFor, client: { answer, pending: async () => ({ status: 200, data: { pending: [] } }) },
+  });
+  return { call, fetchImpl, session, sessions, consent, answer, persistSession };
 }
 
 describe('shared Docs', () => {
@@ -133,6 +141,55 @@ describe('shared Docs', () => {
     expect(fetchImpl.mock.lastCall[0]).toBe(`https://example.com${docPath}`);
   });
 
+  it('refuses a shared edit when an unknown queue entry rides with the user message', async () => {
+    const { call, session, fetchImpl } = setup();
+    await call('available');
+    fetchImpl.mockClear();
+    beginTurn(session, queueCauses([{ cause: [own] }, { text: 'Comment from another session' }]));
+    expect(await call('shared-edit', edit)).toMatchObject({ status: 403 });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('splits reads on UTF-8 boundaries and only returns the base on the final part', async () => {
+    const { call, fetchImpl } = setup();
+    await call('available');
+    const prefix = 'a'.repeat(16 * 1024 - 1);
+    const markdown = prefix + '🪶' + 'b'.repeat(16 * 1024);
+    fetchImpl.mockClear().mockImplementation(() => json({ ...document, markdown }));
+    let args = selection;
+    let text = '';
+    for (let part = 0; part < 3; part += 1) {
+      const { status, body } = await call('shared-read', args);
+      expect(status).toBe(200);
+      expect(body.provenance).toBe('outside_text');
+      expect(Buffer.byteLength(body.text)).toBeLessThanOrEqual(16 * 1024);
+      if (part === 0) expect(body.text).toBe(prefix);
+      if (part === 2) {
+        expect(body).toMatchObject({ next_cursor: null, base: document.base });
+      } else {
+        expect(body).not.toHaveProperty('base');
+        expect(body.next_cursor).toEqual(expect.any(String));
+      }
+      args = { ...selection, cursor: body.next_cursor };
+      text += body.text;
+    }
+    expect(text).toBe(markdown);
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(Array(3).fill(`https://example.com${docPath}`));
+  });
+
+  it('requires a fresh read when the base changes between parts, even at the same version', async () => {
+    const { call, fetchImpl } = setup();
+    await call('available');
+    fetchImpl.mockReturnValueOnce(json({ ...document, markdown: 'a'.repeat(16385) }));
+    const first = await call('shared-read', selection);
+    const newer = { ...document, base: '3-new-hash' };
+    fetchImpl.mockReturnValueOnce(json(newer)).mockReturnValueOnce(json(newer));
+    expect(await call('shared-read', { ...selection, cursor: first.body.next_cursor })).toEqual({
+      status: 409, body: { error: 'This document changed between parts. Start again with doc_id and no cursor.' },
+    });
+    expect(await call('shared-read', selection)).toMatchObject({ status: 200, body: { base: newer.base } });
+  });
+
   it.each([{ incomplete: true }, { incomplete: true, error: 'rate_limited' }, { error: 'rate_limited' }])(
     'keeps the available entries and cursor on a partial list (%o)', async (flags) => {
       const { call, fetchImpl } = setup();
@@ -210,6 +267,27 @@ describe('shared Docs', () => {
     expect(await call('shared-edit', edit)).toEqual({ status: 404, body: { error: 'This document is no longer shared with you.' } });
   });
 
+  it('marks a session after a stale save returns the first part of the newest text', async () => {
+    const { call, session, fetchImpl, consent, answer, persistSession } = setup({ session: { coordinator: true } });
+    await call('available');
+    const markdown = 'a'.repeat(16385);
+    const newest = { ...document, version: 4, base: '4-new', markdown };
+    fetchImpl.mockReturnValueOnce(json({ error: 'stale_version' }, 409)).mockReturnValueOnce(json(newest));
+    const stale = await call('shared-edit', edit);
+    expect(stale).toMatchObject({ status: 409, body: { current: {
+      provenance: 'outside_text', version: 4, next_cursor: expect.any(String), text: markdown.slice(0, -1),
+    } } });
+    expect(stale.body.current).not.toHaveProperty('base');
+    expect(persistSession).toHaveBeenCalledExactlyOnceWith(session);
+    beginTurn(session, [{ kind: 'spawn_outcome' }]);
+    expect(await consent.decide(consentArgs)).toEqual(consentRefused);
+    expect(answer).not.toHaveBeenCalled();
+    fetchImpl.mockReturnValueOnce(json(newest));
+    expect(await call('shared-read', { ...selection, cursor: stale.body.current.next_cursor })).toMatchObject({
+      status: 200, body: { next_cursor: null, base: newest.base, text: 'a' },
+    });
+  });
+
   it.each([0, 502, 503, 504, 200])('retries an unconfirmed save (%s) with the same key', async (status) => {
     const { call, fetchImpl } = setup();
     await call('available');
@@ -249,24 +327,32 @@ describe('shared Docs', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it('blocks consent decisions after a shared read starts, until the next turn', async () => {
-    const { call, session, sessions, fetchImpl, journalConvoIdFor } = setup({ session: { coordinator: true } });
+  it('blocks consent on turns that are not wholly the user’s after a shared read, across a restart', async () => {
+    const { call, session, sessions, fetchImpl, consent, answer, persistSession } = setup({ session: { coordinator: true } });
     await call('available');
     const { promise, resolve } = Promise.withResolvers();
     fetchImpl.mockReturnValueOnce(promise);
-    const client = {
-      pending: vi.fn(async () => ({ status: 200, data: { pending: [] } })),
-      answer: vi.fn(async () => ({ status: 200, data: { ok: true } })),
-    };
-    const consent = createConsentHandlers({ sessions, journalConvoIdFor, client });
-    const args = { roomId, kind: 'chat', id: 'room-test', decision: 'decline', reason: 'Ask the user' };
+    beginTurn(session, [{ kind: 'reminder' }]);
     const reading = call('shared-read', selection);
-    expect(await consent.decide(args)).toEqual({ status: 403, body: { error: 'Ask your user to decide this one.' } });
+    expect(await consent.decide(consentArgs)).toEqual(consentRefused);
     expect(await consent.list({ roomId })).toMatchObject({ status: 200 });
-    expect(client.answer).not.toHaveBeenCalled();
+    expect(answer).not.toHaveBeenCalled();
     resolve(json(document));
     expect(await reading).toMatchObject({ status: 200 });
+    beginTurn(session, [own, bridgeCause('consent_nudge')]);
+    expect(await consent.decide(consentArgs)).toEqual(consentRefused);
     beginTurn(session, [own]);
-    expect(await consent.decide(args)).toMatchObject({ status: 200 });
+    expect(await consent.decide(consentArgs)).toMatchObject({ status: 200 });
+
+    expect(persistSession).toHaveBeenCalledExactlyOnceWith(session);
+    const state = JSON.parse(JSON.stringify(persistSession.mock.results[0].value));
+    const restarted = { ...session, usedSharedDocsRead: resumedSharedDocsRead(state, session.agent, session.claudeSessionId) };
+    sessions.set(roomId, restarted);
+    beginTurn(restarted, [bridgeCause('consent_nudge')]);
+    expect(await consent.decide(consentArgs)).toEqual(consentRefused);
+    const fresh = { ...restarted, claudeSessionId: 'native-b',
+      usedSharedDocsRead: resumedSharedDocsRead(state, session.agent, 'native-b') };
+    sessions.set(roomId, fresh);
+    expect(await consent.decide(consentArgs)).toMatchObject({ status: 200 });
   });
 });

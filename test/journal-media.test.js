@@ -1273,13 +1273,14 @@ describe('createJournalMediaRouter — turn causes', () => {
     expect(f.deps.queueMedia.mock.calls[0][1].cause).toEqual([said('jc-1', 6)]);
   });
 
-  it('a coalesced batch passes one cause per frame, in index order', async () => {
+  it.each([11, undefined])('a coalesced batch passes one cause per frame in index order (first seq %s)', async (seq) => {
     const { route, deps } = makeRouter({ fetchMedia: vi.fn(async () => ({ buffer: Buffer.from('img'), contentType: 'image/png' })) });
     const img = (index, name) => ({ type: 'image', blobRef: name, contentType: 'image/png', name, batch: { id: 'b1', index, total: 2 } });
     await route(session, img(2, 'two.png'), { username: 'alice', seq: 12, convoId: 'jc-1' });
-    await route(session, img(1, 'one.png'), { username: 'alice', seq: 11, convoId: 'jc-1' });
+    await route(session, img(1, 'one.png'), { username: 'alice', seq, convoId: 'jc-1' });
     expect(deps.injectBlocks).toHaveBeenCalledTimes(1);
-    expect(deps.injectBlocks.mock.calls[0][2]).toEqual({ causes: [said('jc-1', 11), said('jc-1', 12)] });
+    const first = seq ? said('jc-1', seq) : expect.objectContaining({ kind: 'other' });
+    expect(deps.injectBlocks.mock.calls[0][2]).toEqual({ causes: [first, said('jc-1', 12)] });
   });
 
   it('a frame without a seq (or a journal convo id) passes no cause at all', async () => {

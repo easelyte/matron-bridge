@@ -171,9 +171,9 @@ describe('createRoomDelivery', () => {
     const own = { kind: 'spawn_outcome', ref: 'spawn:req-1', at: 1 };
     delivery.deliver(session, 'k1', msg({ roomId: 'spawn', cause: own }));
     expect(injectTurn.mock.calls[1][2]).toEqual({ causes: [own] });
-    // A message that says it has no cause gets none, rather than its bucket's.
+    // A synthetic notice with no known cause gets 'other'.
     delivery.deliver(session, 'k1', msg({ roomId: 'spawn', cause: null }));
-    expect(injectTurn.mock.calls[2][2]).toEqual({ causes: null });
+    expect(injectTurn.mock.calls[2][2]).toEqual({ causes: [expect.objectContaining({ kind: 'other' })] });
   });
 
   it('flush names every room in the batch once, and keeps a stored message\'s own cause', () => {
