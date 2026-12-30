@@ -2057,7 +2057,7 @@ if (docsAvailability) {
       inputSchema: z.strictObject({ doc_id: docId, cursor: z.string().optional() }),
     }, (args) => callDocs('read-google-feedback', args));
     server.registerTool('docs_prepare_google_feedback', {
-      description: 'Save review decisions and reply drafts for your user. Use the current document version after any edits.',
+      description: 'Save review decisions and reply drafts for your user. Use the current document version after any edits. List a point as used only if you edited the document for it; otherwise list it as left or draft a reply.',
       inputSchema: z.strictObject({
         doc_id: docId,
         review_id: z.string(),

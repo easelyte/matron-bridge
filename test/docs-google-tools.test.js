@@ -267,3 +267,29 @@ it.each([true, false])('runs the loopback routes and review turn with journal fe
     await bridge.close();
   }
 }, 20000);
+
+it('delivers a review while an attachment is still downloading, even if that then fails', async () => {
+  let failDownload;
+  const bridge = await startBridge({
+    interactive: true, journalFeatures: { docs: true, google_docs_share_v1: true },
+    journalRequest(req, res) {
+      if (!req.url.includes('blob_sample')) return false;
+      failDownload = () => res.writeHead(404).end('{}');
+      return true;
+    },
+  });
+  try {
+    const { claudeSessionId: convoId } = await bridge.startSession();
+    await bridge.echo('hello');
+    bridge.sendFrame({ convo_id: convoId, type: 'file', blob_ref: 'blob_sample',
+      payload: { blob_ref: 'blob_sample', name: 'a.txt', content_type: 'text/plain', size: 3 } });
+    await expect.poll(() => typeof failDownload, { timeout: 5000 }).toBe('function');
+    bridge.sendFrame({ convo_id: convoId, type: 'text', payload: {
+      body: 'Fallback', docs_google_review: { doc_id: docId, base_version: 2, review_id: 'review_media' },
+    } });
+    await expect.poll(() => JSON.stringify(bridge.transcript(convoId)), { timeout: 5000 }).toContain('review_media');
+    failDownload();
+  } finally {
+    await bridge.close();
+  }
+}, 20000);

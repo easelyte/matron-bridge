@@ -11570,8 +11570,9 @@ function journalOnText(session, body, ctx) {
 
 async function deliverGoogleDocsReviewTurn(session, text, causes) {
   if (session.coordinator === true || !journalPublisher.googleDocsSupported()) return;
-  if (sessionOccupiedForForeignTurn(session) || session.codexPrompts?.active || mediaGateActive(session)) {
-    // The owner tapped Review. Queue behind any open prompt or running turn.
+  if (sessionOccupiedForForeignTurn(session) || session.codexPrompts?.active) {
+    // The owner tapped Review. Queue behind any open prompt or running turn, but not behind a
+    // download: nothing would flush the queue if that fails.
     await journalQueueMedia(session, {
       blocks: [{ type: 'text', text }], mirrorToJournal: false, bridgeOrigin: true, ownTurn: true,
       preview: 'Review requested', cause: causes, googleDocsReview: true,
