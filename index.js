@@ -1847,7 +1847,7 @@ const peopleChats = createPeopleChatBridge({
     peopleChatCapability = enabled;
     journalPublisher.refreshFeatures();
   },
-  onSignIn: kind => { void peopleChatSignInCard?.need(kind); },
+  onSignIn: (kind, reason) => { void peopleChatSignInCard?.need(kind, reason); },
 });
 // Tells the user, and nobody else, that a Codex people chat agent waits for
 // its sign-in (lib/people-chat-sign-in.js).

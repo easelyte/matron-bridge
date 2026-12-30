@@ -416,6 +416,34 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     expect(versions().results).toEqual([[`0.180.0 ${CODEX_PEOPLE_CHAT.build}`, 'pass']]);
   });
 
+  it('does not repeat a passed self-check while the start after it is refused', async () => {
+    let time = Date.now();
+    const f = setup({ now: () => time });
+    // Every check starts Codex with made-up sign-ins, then once with its own.
+    const checks = () => new Set(calls().filter(entry => entry.start && entry.env.CODEX_HOME !== home).map(entry => entry.start)).size;
+    const starts = () => calls().filter(entry => entry.start && entry.env.CODEX_HOME === home).length;
+    behave({ requirements: { additionalDeveloperInstructions: 'x' } });
+    expect(await f.bridge.capability()).toBe(false);
+    const [first, own] = [checks(), starts()];
+    expect(first).toBeGreaterThan(0);
+    for (let round = 0; round < 3; round++) {
+      time += 20 * 60_000;
+      expect(await f.bridge.capability()).toBe(false);
+    }
+    expect(checks()).toBe(first);
+    expect(starts()).toBeGreaterThan(own);
+    // Another file, or a new sign-in, is checked from the start.
+    fs.appendFileSync(cli, '# newer\n');
+    time += 20 * 60_000;
+    expect(await f.bridge.capability()).toBe(false);
+    expect(checks()).toBe(2 * first);
+    expect(await f.bridge.checkSignIn()).toMatchObject({ ok: false });
+    expect(checks()).toBe(3 * first);
+    behave({});
+    time += 20 * 60_000;
+    expect(await f.bridge.capability()).toBe(true);
+  });
+
   it('accepts only company rules that leave the agent as it is', () => {
     for (const rules of [null, {}, { hooks: null }, { allowedApprovalPolicies: ['never'], allowedSandboxModes: ['read-only', 'workspace-write'] },
       { allowedWebSearchModes: ['disabled'], featureRequirements: { apps: false }, allowLocal: true }]) expect(checkCodexChatRules(rules)).toBeNull();
@@ -454,6 +482,17 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     expect(fs.existsSync(path.join(dir, 'calls.jsonl'))).toBe(false);
   });
 
+  it.each([
+    ['leads nowhere', ordinary => fs.symlinkSync(path.join(base, 'not-there'), ordinary)],
+    ['leads to itself', ordinary => fs.symlinkSync(ordinary, ordinary)],
+  ])('works when the link to the ordinary Codex folder %s', async (_name, link) => {
+    const ordinary = path.join(fixture.baseEnv.HOME, '.codex');
+    fs.renameSync(ordinary, path.join(base, 'old-ordinary'));
+    link(ordinary);
+    const f = setup();
+    expect(await f.bridge.capability()).toBe(true);
+  });
+
   it('does not start when Codex says it is signed out', async () => {
     behave({ signedOut: true });
     const f = setup();
@@ -473,11 +512,11 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
       const f = setup({ onSignIn });
       expect(await f.bridge.capability()).toBe(false);
       await f.bridge.capability();
-      expect(onSignIn).toHaveBeenCalledWith('first');
+      expect(onSignIn).toHaveBeenCalledWith('first', null);
       expect(f.warnings().match(/not signed in to Codex/g)).toHaveLength(1);
       signedIn();
       f.bridge.retryOnActivity();
-      await vi.waitFor(() => expect(onSignIn).toHaveBeenLastCalledWith(null), { timeout: 10_000 });
+      await vi.waitFor(() => expect(onSignIn).toHaveBeenLastCalledWith(null, null), { timeout: 10_000 });
     });
 
     it('logs what else keeps the sign-in from being used', async () => {
@@ -485,8 +524,20 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
       const onSignIn = vi.fn();
       const f = setup({ onSignIn });
       expect(await f.bridge.capability()).toBe(false);
-      expect(onSignIn).toHaveBeenCalledWith('first');
+      expect(onSignIn).toHaveBeenCalledWith('first', expect.stringContaining('config.toml'));
       expect(f.warnings()).toContain('config.toml');
+    });
+
+    it('says so when the sign-in cannot be looked at', async () => {
+      const broken = vi.spyOn(CODEX_PEOPLE_CHAT, 'signInProblem').mockImplementation(() => { throw Object.assign(new Error('no'), { code: 'EIO' }); });
+      unsigned();
+      try {
+        const onSignIn = vi.fn();
+        const f = setup({ onSignIn });
+        expect(await f.bridge.capability()).toBe(false);
+        expect(onSignIn).toHaveBeenCalledWith('first', expect.stringContaining('could not be checked (EIO)'));
+        expect(f.warnings()).toContain('could not be checked (EIO)');
+      } finally { broken.mockRestore(); }
     });
 
     it.each([
@@ -503,7 +554,7 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
       die();
       await f.bridge.start(chat);
       await f.bridge.frame(called());
-      await vi.waitFor(() => expect(onSignIn).toHaveBeenLastCalledWith('again'), { timeout: 10_000 });
+      await vi.waitFor(() => expect(onSignIn).toHaveBeenLastCalledWith('again', null), { timeout: 10_000 });
       // A call the sign-in broke is reported before the agent goes.
       expect(order).toEqual(wanted);
       expect(changed).toHaveBeenLastCalledWith(false);
@@ -519,13 +570,40 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
       const g = setup({ onSignIn: again, rows: [row(4, 'One'), row(8, 'Two')] });
       expect(g.bridge.cachedCapability()).toBe(false);
       expect(await g.bridge.capability()).toBe(false);
-      expect(again).toHaveBeenLastCalledWith('again');
+      expect(again).toHaveBeenLastCalledWith('again', null);
       signedIn();
       expect(await g.bridge.checkSignIn()).toEqual({ ok: true, problem: null });
-      expect(again).toHaveBeenLastCalledWith(null);
+      expect(again).toHaveBeenLastCalledWith(null, null);
       await g.bridge.start(chat);
       await g.bridge.frame(called(8, 4));
       expect(g.posts().map(frame => frame.body)).toEqual(['Back']);
+    });
+
+    it('tries a refused turn once more with a new process before it asks for a sign-in', async () => {
+      const onSignIn = vi.fn();
+      const f = await started({ onSignIn });
+      const old = calls().filter(entry => entry.start).at(-1).start;
+      answer = body => {
+        const from = calls().filter(entry => entry.start).at(-1).start;
+        if (from === old) return { status: 401, body: {} };
+        return answered(body) ? [say('Done.')] : [post('Hello')];
+      };
+      await f.bridge.frame(called());
+      expect(f.outcomes()).toEqual([[4, 'ok']]);
+      expect(f.posts()).toHaveLength(1);
+      expect(running(old)).toBe(false);
+      expect(f.bridge.cachedCapability()).toBe(true);
+      expect(onSignIn.mock.calls.flat()).not.toContain('again');
+    });
+
+    it('never repeats a refused turn that has already posted', async () => {
+      const onSignIn = vi.fn();
+      const f = await started({ onSignIn });
+      answer = body => answered(body) ? { status: 401, body: {} } : [post('Hello')];
+      await f.bridge.frame(called());
+      await vi.waitFor(() => expect(onSignIn).toHaveBeenLastCalledWith('again', null), { timeout: 10_000 });
+      expect(f.posts()).toHaveLength(1);
+      expect(f.outcomes()).toHaveLength(1);
     });
 
     it('leaves the agent on offer after any other failure', async () => {
@@ -608,6 +686,14 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
       fs.symlinkSync(path.dirname(ordinary()), home);
       await expect(attempt()).rejects.toMatchObject({ forPerson: expect.stringContaining(`Remove ${home}`) });
       expect(fs.readFileSync(ordinary(), 'utf8')).toBe('{"ordinary":true}');
+      expect(fs.existsSync(path.join(dir, 'calls.jsonl'))).toBe(false);
+    });
+
+    it('refuses an ordinary folder that is a link to the one it is about to make', async () => {
+      fs.renameSync(home, path.join(base, 'elsewhere'));
+      const link = path.join(base, 'ordinary-link');
+      fs.symlinkSync(home, link);
+      await expect(attempt({ ...fixture.baseEnv, CODEX_HOME: link })).rejects.toThrow(/ordinary Codex/);
       expect(fs.existsSync(path.join(dir, 'calls.jsonl'))).toBe(false);
     });
 
