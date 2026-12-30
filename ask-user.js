@@ -14,7 +14,7 @@ import { itemLine, formatItemList, formatItemDetail, formatCommentAck, formatHan
 import { formatStartAck, formatCreateAck, formatMilestoneAck, formatMissionDetail, missionLine, formatBlocked, formatJournalError, formatStatusAck, formatMissionList, formatJoinAck, formatLeaveAck, formatUpdateAck } from './lib/missions-format.js';
 import { formatSearchAll } from './lib/search-format.js';
 import { missionIdemKey, itemIdemKey } from './lib/missions-idem.js';
-import { projectLine, formatProjectList, formatProjectDetail, formatProjectCreateAck, formatProjectStatusAck, formatProjectMergeAck, formatProjectBlocked, formatProjectJournalError } from './lib/projects-format.js';
+import { projectLine, formatProjectList, formatProjectDetail, formatProjectCreateAck, formatProjectUpdateAck, formatProjectStatusAck, formatProjectMergeAck, formatProjectBlocked, formatProjectJournalError } from './lib/projects-format.js';
 import { formatMemoryList, formatMemoryDetail, formatSaveAck, formatDeleteAck, formatRecall } from './lib/memory-format.js';
 import { formatReminderLine, REMINDER_ID_STRING } from './lib/reminder-tools.js';
 import { rosterLine } from './lib/roster-format.js';
@@ -1583,12 +1583,14 @@ server.tool(
 
 server.tool(
   'mission_update',
-  "Rename a mission (its title or its short name), rewrite its standing description, or move it to another project (project: N — every mission is in exactly one project, so it can move but never be taken out). Default: this conversation's current mission. Pass `mission` to change another mission — e.g. the Coordinator filing a mission into the goal it serves.",
+  "Rename a mission (its title or its short name), rewrite its standing description, move it to another project (project: N — every mission is in exactly one project, so it can move but never be taken out), or set its health or due date. Default: this conversation's current mission. Pass `mission` to change another mission — e.g. the Coordinator filing a mission into the goal it serves.",
   {
     title: z.string().optional().describe('≤200 chars'),
     name: z.string().optional().describe("A name of at most 80 characters that becomes the conversation's name in the apps. Chat lists show its first 20, so lead with the words that identify the work; the title stays the full description"),
     body: z.string().optional().describe('Markdown ≤32 KiB'),
     project: z.number().int().min(1).optional().describe('A project number from project_list to move the mission to'),
+    health: z.enum(['on', 'risk', 'off', 'none']).optional().describe('on = on track, risk = at risk, off = off track, none = clear'),
+    due: z.union([z.iso.date(), z.literal('none')]).optional().describe('A calendar date (YYYY-MM-DD) or none to clear'),
     mission: z.number().int().min(1).optional().describe("Another mission's number; omit for this conversation's current mission"),
   },
   async (args) => callMissions('update', args, formatUpdateAck),
@@ -1840,13 +1842,15 @@ server.tool(
 
 server.tool(
   'project_update',
-  'Rename a project or rewrite its description (the goal it groups missions under).',
+  'Rename a project, rewrite its description, or set its health or due date.',
   {
     num: z.number().int().min(1).describe('The project number'),
     title: z.string().optional().describe('≤200 chars'),
     body: z.string().optional().describe('Markdown ≤32 KiB'),
+    health: z.enum(['on', 'risk', 'off', 'none']).optional().describe('on = on track, risk = at risk, off = off track, none = clear'),
+    due: z.union([z.iso.date(), z.literal('none')]).optional().describe('A calendar date (YYYY-MM-DD) or none to clear'),
   },
-  async (args) => callProjects('update', args, (d) => projectLine(d.project)),
+  async (args) => callProjects('update', args, formatProjectUpdateAck),
 );
 
 server.tool(

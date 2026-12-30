@@ -25,6 +25,65 @@ function fixture(clientOverrides = {}, handlerOptions = {}) {
 }
 
 describe('missions handlers', () => {
+  it('updates health and due separately or together and sends none as null', async () => {
+    const update = vi.fn(async (_id, patch) => ({ status: 200, data: { mission: { health: null, due: null, ...patch } } }));
+    const { h, session } = fixture({ update });
+    session.missionId = 'ms_1';
+    const base = { roomId: '!r:s' };
+    for (const fields of [{ health: 'on' }, { due: '2028-02-29' }, { mission: 1, health: 'risk', due: '0001-01-01' }, { health: 'off' }, { health: 'none', due: 'none' }]) {
+      const response = await h.update({ ...base, ...fields });
+      expect(response.status).toBe(200);
+      expect(response.body).not.toHaveProperty('health_due_ignored');
+    }
+    expect(update.mock.calls).toEqual([
+      ['ms_1', { health: 'on' }],
+      ['ms_1', { due: '2028-02-29' }],
+      [1, { health: 'risk', due: '0001-01-01' }],
+      ['ms_1', { health: 'off' }],
+      ['ms_1', { health: null, due: null }],
+    ]);
+  });
+
+  it('rejects invalid health and due locally, even with a valid title', async () => {
+    const { h, client } = fixture();
+    const base = { roomId: '!r:s', mission: 1, title: 'Garden' };
+    for (const health of ['good', null, 1]) {
+      expect(await h.update({ ...base, health })).toMatchObject({ status: 400, body: { error: expect.stringMatching(/^health /) } });
+    }
+    for (const due of ['2026-02-30', '2026-02-29', '0000-01-01', '2026-6-12', '2026-06-12Z', '2026-06-12\n', null]) {
+      expect(await h.update({ ...base, due })).toMatchObject({ status: 400, body: { error: expect.stringMatching(/^due /) } });
+    }
+    expect(client.update).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes an old journal 400 from an accepted patch with ignored fields and preserves other errors', async () => {
+    const update = vi.fn()
+      .mockResolvedValueOnce({ status: 400, data: { error: 'bad_request' } })
+      .mockResolvedValueOnce({ status: 200, data: { mission: { title: 'Garden', project_id: null } } })
+      .mockResolvedValueOnce({ status: 200, data: { mission: { title: 'Garden' } } })
+      .mockResolvedValueOnce({ status: 400, data: { error: 'bad_request' } })
+      .mockResolvedValueOnce({ status: 409, data: { error: 'conflict', blocked_by: 'closed' } });
+    const { h } = fixture({ update });
+    const base = { roomId: '!r:s', mission: 1 };
+    expect(await h.update({ ...base, due: 'none' })).toEqual({
+      status: 400, body: { error: 'this journal does not store health and due dates yet; deploy the journal update. Nothing was saved.' },
+    });
+    expect(await h.update({ ...base, title: 'Garden', health: 'risk' })).toMatchObject({
+      status: 200, body: { mission: { title: 'Garden' }, health_due_ignored: true, saved_fields: ['title'] },
+    });
+    expect(await h.update({ ...base, project: 2, health: 'risk' })).toMatchObject({
+      status: 200, body: { project_ignored: true, health_due_ignored: true, saved_fields: [] },
+    });
+    expect(await h.update({ ...base, title: 'Garden', health: 'risk' })).toEqual({ status: 400, body: { error: 'bad_request' } });
+    expect(await h.update({ ...base, health: 'off' })).toMatchObject({ status: 409, body: { blocked_by: 'closed' } });
+  });
+
+  it('preserves the user-set fields notice alongside a saved edit', async () => {
+    const data = { mission: { title: 'Garden', health: 'risk', health_by: 'user' }, kept_by_user: ['health'] };
+    const { h } = fixture({ update: vi.fn(async () => ({ status: 200, data })) });
+    expect(await h.update({ roomId: '!r:s', mission: 1, title: 'Garden', health: 'off' })).toEqual({ status: 200, body: data });
+  });
+
   it('start: validates title/body, fills convo_id, passes idem key, caches the mission on the session', async () => {
     const { h, client, session } = fixture();
     const emptyTitle = await h.start({ roomId: '!r:s', title: '' });
@@ -813,7 +872,7 @@ describe('missions handlers', () => {
       session.missionId = 'ms_1';
       const none = await h.update({ roomId: '!r:s' });
       expect(none.status).toBe(400);
-      expect(none.body.error).toBe('title, name, body or project is required');
+      expect(none.body.error).toBe('title, name, body, project, health or due is required');
       expect((await h.update({ roomId: '!r:s', project: 0 })).status).toBe(400);
       expect((await h.update({ roomId: '!r:s', project: '#7' })).status).toBe(400);
       expect((await h.update({ roomId: '!r:s', project: 7 })).status).toBe(200);

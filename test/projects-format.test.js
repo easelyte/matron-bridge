@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { projectLine, formatProjectList, formatProjectDetail, formatProjectCreateAck, formatProjectStatusAck, formatProjectMergeAck, formatProjectBlocked, formatProjectJournalError } from '../lib/projects-format.js';
+import { projectLine, formatProjectList, formatProjectDetail, formatProjectCreateAck, formatProjectUpdateAck, formatProjectStatusAck, formatProjectMergeAck, formatProjectBlocked, formatProjectJournalError } from '../lib/projects-format.js';
 
 // Spec 2026-09-30 §4.2 shapes. Replace with real journal bodies (a
 // fixtures/projects-journal-shapes.json like the missions one) once the
@@ -11,6 +11,35 @@ const row = {
 };
 
 describe('projects-format', () => {
+  it('shows health and due in detail and in both list modes only when set', () => {
+    const project = { ...row, health: 'risk', health_by: 'user', due: '2026-06-12', due_by: 'agent' };
+    const line = 'Health: at risk (set by the user). Due 2026-06-12.';
+    const missions = [{ title: 'Garden', health: 'on' }];
+    const detailLines = formatProjectDetail({ project, missions }).split('\n');
+    expect(detailLines).toContain(line);
+    expect(detailLines).toContain('    Health: on track.');
+    expect(formatProjectList({ projects: [project] }).split('\n')).toContain(`  ${line}`);
+    const brief = formatProjectList({ projects: [project], brief: true });
+    expect(brief.split('\n')).toHaveLength(1);
+    expect(brief).toContain(line);
+    const unset = { ...row, health: null, due: null };
+    expect(formatProjectDetail({ project: unset })).toBe(formatProjectDetail({ project: row }));
+    for (const brief of [true, false]) {
+      expect(formatProjectList({ projects: [unset], brief })).toBe(formatProjectList({ projects: [row], brief }));
+    }
+  });
+
+  it('reports the values the user set and what an old journal saved', () => {
+    const kept = formatProjectUpdateAck({ project: row, kept_by_user: ['health', 'due'] });
+    expect(kept.split('\n')).toEqual([
+      projectLine(row),
+      'The user set health themselves, so it was left as it is.',
+      'The user set the due date themselves, so it was left as it is.',
+    ]);
+    expect(formatProjectUpdateAck({ project: row, health_due_ignored: true, saved_fields: ['body'] }))
+      .toContain('this journal does not store health and due dates yet; deploy the journal update. Saved body.');
+  });
+
   it('projectLine: number, title, state, mission activity, items, last activity, id', () => {
     expect(projectLine(row)).toBe('#70 Promo launch — open, 4 open missions (1 running, 2 waiting, 1 quiet), 3 closed, 5 open items (2 need you), last activity 2023-11-14T22:13:20.000Z (id pj_1)');
     expect(projectLine({ id: 'pj_2', num: 71, title: 'Old', state: 'closed', merged_into: 'pj_1', merged_into_num: 70 })).toBe('#71 Old — closed (merged into #70) (id pj_2)');

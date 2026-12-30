@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createItemsHandlers } from '../lib/items-tools.js';
+import { createItemsClient } from '../lib/items-client.js';
 
 function fixture(clientOverrides = {}, extra = {}) {
   const session = { roomId: '!r:s', workdir: '/w', journalConvoId: 'c1' };
@@ -23,6 +24,19 @@ function fixture(clientOverrides = {}, extra = {}) {
 }
 
 describe('items handlers', () => {
+  it('sends a suggested task with an explicit null awaiting to the journal', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ item: { id: 'it_1' } }), { status: 201 }));
+    const { create } = createItemsClient({ baseUrl: 'https://example.com', token: 'fixture', fetchImpl });
+    const { h } = fixture({ create });
+    const suggestion = { kind: 'task', title: 'Add a garden bench', body: 'Give visitors a place to sit.', labels: ['suggested'], awaiting: null };
+    expect((await h.create({ roomId: '!r:s', ...suggestion })).status).toBe(201);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const [url, request] = fetchImpl.mock.calls[0];
+    expect(url).toBe('https://example.com/items');
+    expect(request.method).toBe('POST');
+    expect(JSON.parse(request.body)).toEqual({ ...suggestion, convo_id: 'c1' });
+  });
+
   it('create: uploads local attachments, fills convo_id, passes the body through', async () => {
     const { h, client } = fixture();
     const r = await h.create({ roomId: '!r:s', kind: 'question', title: 'Which?', body: 'A or B', attachments: ['shot.png'], labels: ['ui'] });
