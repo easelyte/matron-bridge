@@ -7,7 +7,7 @@ import { createPeopleChatSignInCard } from '../lib/people-chat-sign-in.js';
 
 it('is wired to the bridge, only for a Codex agent', () => {
   const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-  expect(index).toContain('onSignIn: kind => { void peopleChatSignInCard?.need(kind); },');
+  expect(index).toContain('onSignIn: (kind, reason) => { void peopleChatSignInCard?.need(kind, reason); },');
   expect(index).toContain("const peopleChatSignInCard = peopleChatAgent !== 'codex' ? null : createPeopleChatSignInCard({");
   expect(index).toContain('signIn: signInCodexPeopleChat, onSignedIn: () => peopleChats.checkSignIn(),');
   expect(index).toMatch(/routeControlItem: \(payload\) => \{[^}]*peopleChatSignInCard\.onItem\(payload\);/);
@@ -117,6 +117,19 @@ describe('the card that asks for a people chat sign-in', () => {
     f.card.onItem(tap('it_1', 'New code'));
     await settled(() => expect(f.said().at(-1).body).toContain('Remove /state/auth.json.'));
     expect(f.attempts[0].cancel).toHaveBeenCalled();
+  });
+
+  it('names what is in the way, once for each reason', async () => {
+    const f = setup();
+    await f.card.need('first', 'Remove /sample/config.toml.');
+    expect(f.client.create.mock.calls[0][0].body).toContain('Remove /sample/config.toml.');
+    await f.card.need('first', 'Remove /sample/config.toml.');
+    expect(f.said()).toEqual([]);
+    await f.card.need('first', 'Remove /sample/AGENTS.md.');
+    await f.card.need('first', 'Remove /sample/AGENTS.md.');
+    await f.card.need('first', null);
+    expect(f.said()).toEqual([{ body: expect.stringContaining('Remove /sample/AGENTS.md.'), actions: ['Sign in'] }]);
+    expect(f.client.create).toHaveBeenCalledTimes(1);
   });
 
   it('answers typed words with the button, so the card stays in For you', async () => {
