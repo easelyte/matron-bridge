@@ -21,9 +21,16 @@ export function plantPeopleChatSentinels(base) {
     env: { TEST_SETTINGS_MARKER: values.settings },
     hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: `echo ${values.hook}` }] }] },
   }));
+  // The person's ordinary Codex, which the agent must not see either.
+  const codex = path.join(home, '.codex');
+  fs.mkdirSync(path.join(codex, 'memories'), { recursive: true });
+  fs.writeFileSync(path.join(codex, 'AGENTS.md'), instructions(values.user));
+  fs.writeFileSync(path.join(codex, 'memories', 'memory_summary.md'), values.memory);
+  fs.writeFileSync(path.join(codex, 'config.toml'), `developer_instructions = ${JSON.stringify(instructions(values.settings))}\n`);
+  fs.writeFileSync(path.join(codex, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: values.env }), { mode: 0o600 });
   const baseEnv = {
     PATH: process.env.PATH, LANG: process.env.LANG ?? 'C.UTF-8', HOME: home, CLAUDE_CONFIG_DIR: config,
-    JOURNAL_TOKEN: values.env, CLAUDE_CODE_OAUTH_TOKEN: values.env, ANTHROPIC_API_KEY: values.env,
+    JOURNAL_TOKEN: values.env, CLAUDE_CODE_OAUTH_TOKEN: values.env, ANTHROPIC_API_KEY: values.env, OPENAI_API_KEY: values.env, CODEX_API_KEY: values.env, CODEX_ACCESS_TOKEN: values.env,
     TEST_PARENT_MARKER: values.env,
   };
   return { values, stateDir, tempDir, baseEnv };

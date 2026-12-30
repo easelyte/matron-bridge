@@ -213,6 +213,24 @@ Limits: Linux and macOS only (the hook is a `node` command run by a POSIX shell)
 
 The checks above gate the tools. A second boundary would be to run Codex for these turns as an operating-system user that owns nothing: an account with an empty home directory, no group that reaches your projects, and no credentials. This is **not built in and not a drop-in setup**: a wrapper that drops to another account (for example with `sudo -u`, given the Codex binary the bridge launches) is not enough. The gate hook and the bridge's `ask-user` tools authenticate to the bridge with a per-session token file that is mode `0600` in a directory only the bridge's own user can read, so a guest account cannot read it and every bridge call, including the hook's, would fail (the hook then denies). An install would also have to hand that account a scoped credential, give it its own Codex login, and check with a real bridge tool call (for example a reply in a test room) that the turn still works. Treat it as defence in depth you build yourself, not as a replacement for the gate checks.
 
+## People chat agent
+
+In a chat between two people, each person can have an agent of their own. `MATRON_PEOPLE_CHAT_AGENT=codex` in `.env` makes that agent Codex (`1` is Claude). Linux with `flock`, Codex **0.179.0 or newer**. `MATRON_CODEX_FOREIGN_TURNS` has nothing to do with it.
+
+**Sign in once.** The agent has a Codex sign-in of its own, in `people-chat-codex` in the bridge state directory. It never uses, reads or copies your ordinary one, and refuses a link to it. In any Codex chat on that computer, send `/login people-chat`, open the page and enter the code. ChatGPT asks for device-code login to be enabled in its security settings, or by the workspace admin.
+
+**What the agent can reach.** Each chat runs its own `codex app-server`, with empty folders and few environment variables, and one thread started with `isolatedDynamicTools`. Such a thread has no built-in tools, code mode, MCP servers, hooks, skills, memories or instruction files. The model gets four tools (post, read this chat, notify its person, send its person a request); Codex asks the bridge to run each call, which makes the same decision as for Claude. No bridge token is written for it. Threads are never saved, so a new process gets the chat's messages again.
+
+**What is checked, and refused if it differs:**
+
+- once for each installed Codex: the bridge runs it against a model server of its own, without an account, and reads the requests for every listed model. They must offer exactly the four tools and hold only the bridge's own texts, while instruction files and a private file lie next to it and the pretend model tries to read them;
+- at every start: the version, the sign-in, that no settings come from elsewhere on the computer, that managed Codex settings leave the agent as it is, that Codex confirms the isolation, and that it lists no hook, MCP server or instruction file for the thread;
+- during a turn: any other kind of action or request from Codex ends the process and the turn.
+
+The Codex process itself runs as the bridge's user and reaches the network, as the Claude one does; the model has no tool to use either. A model Codex learns about after the self-check is covered by the checks at start and during turns, not by the self-check.
+
+`node scripts/probe-people-chat.mjs --codex --init-only` runs all of this against the installed Codex with private markers planted, without an account. Leave out `--init-only` for one real answer with the agent's sign-in.
+
 ## Sandbox and approvals
 
 Matron defaults to YOLO: `danger-full-access` with `approval_policy="never"`, disabling Codex sandbox restrictions and approval prompts. An explicit `CODEX_SANDBOX_MODE=workspace-write` or `read-only` enables sandboxing and native `approval_policy="on-request"` with `approvals_reviewer="user"`. Existing explicit sandbox settings remain effective.

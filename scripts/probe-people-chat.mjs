@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// --codex checks the Codex agent instead (scripts/lib/probe-people-chat-codex.mjs).
 // Run with a dedicated setup-token via CLAUDE_CODE_OAUTH_TOKEN or
 // MATRON_PEOPLE_CHAT_TOKEN_FILE. --init-only uses a synthetic credential.
 import fs from 'node:fs';
@@ -15,6 +16,10 @@ import { decideForeignCall, foreignHookOutput } from '../lib/foreign-turn.js';
 import { resolveClaudeOnPath } from '../lib/spawn-env.js';
 import { assertNoSentinels, plantPeopleChatSentinels, sentinelPrompt } from './lib/people-chat-sentinels.mjs';
 
+if (process.argv.includes('--codex')) {
+  await (await import('./lib/probe-people-chat-codex.mjs')).probeCodex({ initOnly: process.argv.includes('--init-only') });
+  process.exit(0);
+}
 const initOnly = process.argv.includes('--init-only');
 const probeToken = initOnly ? `sk-ant-oat01-invalid-probe-${randomUUID()}` : process.env.CLAUDE_CODE_OAUTH_TOKEN;
 const oauth = probeToken?.trim() || readPeopleChatOAuthToken();

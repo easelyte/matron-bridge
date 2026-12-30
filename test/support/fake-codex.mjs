@@ -76,7 +76,7 @@ const handlers = {
     if (read().signIn != null) setTimeout(finish, 20);
     return { type, loginId: 'l1', verificationUrl: read().signInUrl ?? 'https://example.com/device', userCode: 'ABCD-1234' };
   },
-  'account/read': () => ({ account: fs.existsSync(signIn) ? { type: 'chatgpt', email: 'alice@example.com', planType: 'plus' } : null }),
+  'account/read': () => ({ account: !read().signedOut && fs.existsSync(signIn) ? { type: 'chatgpt', email: 'alice@example.com', planType: 'plus' } : null }),
   'config/read': () => ({ config: {}, layers: read().layers ?? [
     { name: { type: 'sessionFlags' }, config }, { name: { type: 'user', file: path.join(process.env.CODEX_HOME, 'config.toml') }, config: {} },
     { name: { type: 'system', file: '/etc/codex/config.toml' }, config: {} }] }),

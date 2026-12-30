@@ -21,3 +21,7 @@ independently scopes the bound device to its own chat. Posts require an open
 call and are capped at five per call. The journal decides whether a post may
 notify the other person, and how often. Those limits still apply if a local
 process gets the token.
+
+With Codex as the agent there is no session token: Codex asks the bridge over
+its own pipe to run each call. Its sign-in is a separate one, in a mode-0600
+file in the bridge state directory that the same user's sessions can read.

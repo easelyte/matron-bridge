@@ -200,7 +200,7 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
       expect(CODEX_PEOPLE_CHAT.eligible(options)).toBe(true);
     };
     const ordinary = path.join(fixture.baseEnv.HOME, '.codex');
-    fs.mkdirSync(ordinary);
+    fs.mkdirSync(ordinary, { recursive: true });
     fs.writeFileSync(path.join(ordinary, 'auth.json'), '{}', { mode: 0o600 });
     refuse(() => {});
     refuse(() => fs.symlinkSync(path.join(ordinary, 'auth.json'), auth));
@@ -216,6 +216,15 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     const f = setup();
     expect(await f.bridge.capability()).toBe(false);
     expect(fs.existsSync(path.join(dir, 'calls.jsonl'))).toBe(false);
+  });
+
+  it('does not start when Codex says it is signed out', async () => {
+    behave({ signedOut: true });
+    const f = setup();
+    expect(await f.bridge.capability()).toBe(false);
+    expect(f.warnings()).toContain('not signed in to Codex');
+    // The version is fine: signing in is all that is missing.
+    expect(fs.existsSync(path.join(fixture.stateDir, 'people-chat-versions.json'))).toBe(false);
   });
 
   it('offers people chats once the person has signed the agent in', async () => {
