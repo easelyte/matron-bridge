@@ -43,6 +43,15 @@ it.skipIf(process.platform !== 'linux')('asks for the sign-in in For you, and of
   expect(features()).toContain('people_chat_signed_out');
   expect(features()).not.toContain('people_chat');
 
+  // The journal's start for a chat is refused with the same reason.
+  const start = id => bridge.sendFrame({ kind: 'rpc', request: { request_id: id, from_device_id: 0, method: 'start', params: { people_chat: {
+    link_id: 'pr_sample', agent_ref: 'a_sample', convo_id: 'pchat_sample', person: 'harness', peer_label: 'priya',
+  } } } });
+  const response = id => bridge.frames.find(frame => frame.op === 'agent_response' && frame.request_id === id);
+  start('unsigned');
+  await vi.waitFor(() => expect(response('unsigned')).toBeTruthy(), 5000);
+  expect(response('unsigned')).toMatchObject({ ok: false, error: { code: 'signed_out' } });
+
   // The bridge has to have read the answer that names the card.
   await vi.waitFor(() => expect(bridge.output).toContain('people chat sign-in with a card'), 5000);
   const tap = { item_id: 'it_sign_in', num: 1, kind: 'question', title: 'Sign in the agent for your chats with people', action: 'commented', by: 'user', awaiting: 'agent', comment: { id: 'c1', body: 'Sign in', action: 'Sign in', attachments: [] } };
