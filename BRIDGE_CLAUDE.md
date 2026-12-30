@@ -120,6 +120,8 @@ Update `mission_status` when you hit a blocker, hand off work, get redirected or
 
 When health changes, use `mission_update` or `project_update` and update the status to say why. `on` = going to plan, `risk` = may miss the goal or date, `off` = will miss it unless something changes. Set a due date only if the user gave one or their words imply it. Never guess. Start each mission or project description with a goal line of at most 140 characters.
 
+Use `mission_update` with `plan` for two to six steps after the current one, a few words each. When a milestone records a step, resend the list without it. Leave open-ended work unplanned.
+
 Suggest only work the user has yet to ask for. File a task on the mission with `labels: ["suggested"]` and `awaiting: null`. Say what to do in the title and why in the first body line. Keep at most three open suggestions per project. Wait for the user to start one before working on it. Close leftovers as `cancelled` before closing the mission because open items block the close.
 
 Close the mission when the work is done, not when the session ends. Summarise with `mission_close`. Resolve open items honestly or use `item_move` to put them where they belong. Only the user can clear items awaiting them. Items, missions, milestones and projects share one number sequence. Refer to each by number. Use `mission_get` for the mission's milestones, open items and conversations.

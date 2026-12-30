@@ -1583,7 +1583,7 @@ server.tool(
 
 server.tool(
   'mission_update',
-  "Rename a mission (its title or its short name), rewrite its standing description, move it to another project (project: N — every mission is in exactly one project, so it can move but never be taken out), or set its health or due date. Default: this conversation's current mission. Pass `mission` to change another mission — e.g. the Coordinator filing a mission into the goal it serves.",
+  "Rename a mission (its title or its short name), rewrite its standing description, move it to another project (project: N — every mission is in exactly one project, so it can move but never be taken out), or set its health, due date or plan. Default: this conversation's current mission. Pass `mission` to change another mission — e.g. the Coordinator filing a mission into the goal it serves.",
   {
     title: z.string().optional().describe('≤200 chars'),
     name: z.string().optional().describe("A name of at most 80 characters that becomes the conversation's name in the apps. Chat lists show its first 20, so lead with the words that identify the work; the title stays the full description"),
@@ -1592,6 +1592,10 @@ server.tool(
     kept_out: z.boolean().optional().describe('Set true to keep this mission out of project sharing. Only your user can let it back in, in the app.'),
     health: z.enum(['on', 'risk', 'off', 'none']).optional().describe('on = on track, risk = at risk, off = off track, none = clear'),
     due: z.union([z.iso.date(), z.literal('none')]).optional().describe('A calendar date (YYYY-MM-DD) or none to clear'),
+    plan: z.array(z.object({
+      title: z.string().min(1).describe('One line, 1–80 characters after trimming'),
+      due: z.iso.date().nullish(),
+    })).max(8).optional().describe('Replace the ordered list of upcoming steps. Each has a short title and an optional calendar due date (YYYY-MM-DD). Send [] to clear'),
     mission: z.number().int().min(1).optional().describe("Another mission's number; omit for this conversation's current mission"),
   },
   async (args) => callMissions('update', args, formatUpdateAck),
@@ -1670,7 +1674,7 @@ server.tool(
 
 server.tool(
   'mission_get',
-  "Read a mission: its milestones newest first, open items (awaiting the user first) and conversations. Default: this conversation's current mission, plus every mission this conversation is on (current, also on, earlier). On a handed-over mission the lowest-numbered milestone is the brief, shown in full.",
+  "Read a mission: its upcoming steps, milestones newest first, open items (awaiting the user first) and conversations. Default: this conversation's current mission, plus every mission this conversation is on (current, also on, earlier). On a handed-over mission the lowest-numbered milestone is the brief, shown in full.",
   {
     num: z.number().int().min(1).optional().describe('A mission number; omit for this conversation\'s mission'),
     shared_by: z.string().max(PERSON_MAX).optional().describe('To read a mission another person shares with the user: their user name (name@host for someone on another journal), with num = THEIR mission number (mission_list shared: true lists both).'),

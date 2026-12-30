@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createMissionsHandlers } from '../lib/missions-tools.js';
 import { formatStartAck, formatCreateAck, formatUpdateAck } from '../lib/missions-format.js';
+import { createOutboundRedactor, OUTBOUND_BLOCKED, OUTBOUND_MASKED } from '../lib/outbound-redaction.js';
 
 function fixture(clientOverrides = {}, handlerOptions = {}) {
   const session = { roomId: '!r:s', workdir: '/w', journalConvoId: 'c1' };
@@ -57,6 +58,83 @@ describe('missions handlers', () => {
     );
     expect(update).toHaveBeenCalledWith(3, { kept_out: true });
   });
+
+  it('sends steps in order, trims titles and clears with an empty list', async () => {
+    const update = vi.fn(async (_id, { plan }) => ({ status: 200, data: { mission: { plan: plan.length ? plan : null } } }));
+    const { h, session } = fixture({ update });
+    session.missionId = 'ms_1';
+    const base = { roomId: session.roomId };
+    const plan = Array.from({ length: 8 }, (_, index) => ({ title: ` Step ${index + 1} ` }));
+    plan[0] = { title: ` ${'x'.repeat(80)} `, due: '2028-02-29' };
+    plan[1].due = null;
+    const ordered = plan.map((step) => ({ ...step, title: step.title.trim() }));
+    expect(await h.update({ ...base, plan })).toEqual({ status: 200, body: { mission: { plan: ordered } } });
+    expect(await h.update({ ...base, plan: [] })).toEqual({ status: 200, body: { mission: { plan: null } } });
+    expect(update.mock.calls).toEqual([['ms_1', { plan: ordered }], ['ms_1', { plan: [] }]]);
+  });
+
+  it('rejects invalid plans before sending any changes', async () => {
+    const { h, client, session } = fixture();
+    const base = { roomId: session.roomId, mission: 1, title: 'Garden' };
+    for (const plan of [
+      null, {}, Array(9).fill({ title: 'Plant' }), [null], ['Plant'], [{}],
+      [{ title: '  ' }], [{ title: 'x'.repeat(81) }], [{ title: '\tPlant' }], [{ title: 'Plant\u0085' }],
+      [{ title: 'Plant\u2028seeds' }], [{ title: 'Plant', due: '2026-02-29' }],
+      [{ title: 'Plant', due: '0000-01-01' }], [{ title: 'Plant', due: 'none' }],
+    ]) {
+      expect(await h.update({ ...base, plan })).toMatchObject({ status: 400, body: { error: expect.stringMatching(/plan/) } });
+    }
+    expect(client.update).not.toHaveBeenCalled();
+  });
+
+  it('masks secrets in multiple step titles before sending the patch', async () => {
+    const update = vi.fn(async (_id, patch) => ({ status: 200, data: { mission: patch } }));
+    const { h, session } = fixture({ update }, { redact: createOutboundRedactor({ env: {} }) });
+    const plan = [
+      { title: 'password=fixture-first-value', due: '2028-02-29' },
+      { title: 'Plant seeds' },
+      { title: 'password=fixture-last-value' },
+    ];
+    const result = await h.update({ roomId: session.roomId, mission: 1, plan });
+    expect(update).toHaveBeenCalledWith(1, { plan: [
+      { title: expect.stringContaining('[REDACTED:'), due: '2028-02-29' },
+      { title: 'Plant seeds' },
+      { title: expect.stringContaining('[REDACTED:') },
+    ] });
+    expect(JSON.stringify(update.mock.calls)).not.toMatch(/fixture-(first|last)-value/);
+    expect(result).toMatchObject({ status: 200, body: { redacted: true, note: OUTBOUND_MASKED } });
+  });
+
+  it('blocks the whole patch if a nested title cannot be redacted', async () => {
+    const { h, client, session } = fixture({}, { redact: (text) => {
+      if (text === 'Plant seeds') throw new Error(text);
+      return text;
+    } });
+    const result = await h.update({ roomId: session.roomId, mission: 1, title: 'Garden', plan: [{ title: 'Plant seeds' }] });
+    expect(result).toEqual({ status: 503, body: { error: OUTBOUND_BLOCKED } });
+    expect(client.update).not.toHaveBeenCalled();
+  });
+
+  it('detects an older journal and reports only the fields it saved', async () => {
+    const update = vi.fn()
+      .mockResolvedValueOnce({ status: 400, data: { error: 'bad_request' } })
+      .mockResolvedValueOnce({ status: 200, data: { mission: { title: 'Garden', health: 'on', health_by: 'user' }, kept_by_user: ['health'] } })
+      .mockResolvedValueOnce({ status: 200, data: { mission: { title: 'Garden' } } })
+      .mockResolvedValueOnce({ status: 409, data: { blocked_by: 'closed' } });
+    const { h, session } = fixture({ update });
+    const base = { roomId: session.roomId, mission: 1, plan: [{ title: 'Plant seeds' }] };
+    expect(await h.update(base)).toEqual({
+      status: 400, body: { error: 'this journal does not store mission plans yet; deploy the journal update. Nothing was saved.' },
+    });
+    expect(await h.update({ ...base, title: 'Garden', health: 'risk' })).toMatchObject({
+      status: 200, body: { plan_ignored: true, kept_by_user: ['health'], saved_fields: ['title'] },
+    });
+    expect(await h.update({ ...base, plan: [], title: 'Garden', project: 2, due: '2028-02-29' })).toMatchObject({
+      status: 200, body: { plan_ignored: true, project_ignored: true, health_due_ignored: true, saved_fields: ['title'] },
+    });
+    expect(await h.update(base)).toMatchObject({ status: 409, body: { blocked_by: 'closed' } });
+  });
+
   it('updates health and due separately or together and sends none as null', async () => {
     const update = vi.fn(async (_id, patch) => ({ status: 200, data: { mission: { health: null, due: null, ...patch } } }));
     const { h, session } = fixture({ update });
@@ -904,7 +982,7 @@ describe('missions handlers', () => {
       session.missionId = 'ms_1';
       const none = await h.update({ roomId: '!r:s' });
       expect(none.status).toBe(400);
-      expect(none.body.error).toBe('title, name, body, project, health, due or kept_out is required');
+      expect(none.body.error).toBe('title, name, body, project, health, due, plan or kept_out is required');
       expect((await h.update({ roomId: '!r:s', project: 0 })).status).toBe(400);
       expect((await h.update({ roomId: '!r:s', project: '#7' })).status).toBe(400);
       expect((await h.update({ roomId: '!r:s', project: 7 })).status).toBe(200);
