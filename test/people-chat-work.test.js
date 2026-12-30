@@ -107,9 +107,9 @@ describe('people chat work: tools and limits', () => {
 
   it('announces people_chat_work only with people_chat and the switch', () => {
     expect(peopleChatFeatures(true, 'claude')).toEqual(['people_chat', 'people_chat_to']);
-    expect(peopleChatFeatures(true, 'claude', true)).toEqual(['people_chat', 'people_chat_to', 'people_chat_work']);
-    expect(peopleChatFeatures(true, 'codex', true)).toEqual(['people_chat', 'people_chat_to', 'people_chat_codex', 'people_chat_work']);
-    expect(peopleChatFeatures(false, 'codex', true)).toEqual([]);
+    expect(peopleChatFeatures(true, 'claude', { work: true })).toEqual(['people_chat', 'people_chat_to', 'people_chat_work']);
+    expect(peopleChatFeatures(true, 'codex', { work: true })).toEqual(['people_chat', 'people_chat_to', 'people_chat_codex', 'people_chat_work']);
+    expect(peopleChatFeatures(false, 'codex', { work: true })).toEqual([]);
   });
 
   it('lets the agent’s token reach the two routes', () => {

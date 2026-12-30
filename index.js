@@ -1850,7 +1850,7 @@ const peopleChats = createPeopleChatBridge({
 
 function peopleChatHelloFeatures() {
   peopleChatCapability = peopleChats.cachedCapability();
-  return peopleChatFeatures(peopleChatCapability, peopleChatAgent, PEOPLE_CHAT_WORK);
+  return peopleChatFeatures(peopleChatCapability, peopleChatAgent, { work: PEOPLE_CHAT_WORK });
 }
 
 function onPeopleChatFrame(frame) {

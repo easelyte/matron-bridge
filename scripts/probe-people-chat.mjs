@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // --codex checks the Codex agent instead (scripts/lib/probe-people-chat-codex.mjs).
+// --work checks the tool list of a chat linked to a mission.
 // Run with a dedicated setup-token via CLAUDE_CODE_OAUTH_TOKEN or
 // MATRON_PEOPLE_CHAT_TOKEN_FILE. --init-only uses a synthetic credential.
 import fs from 'node:fs';
@@ -16,8 +17,9 @@ import { decideForeignCall, foreignHookOutput } from '../lib/foreign-turn.js';
 import { resolveClaudeOnPath } from '../lib/spawn-env.js';
 import { assertNoSentinels, plantPeopleChatSentinels, sentinelPrompt } from './lib/people-chat-sentinels.mjs';
 
+const work = process.argv.includes('--work');
 if (process.argv.includes('--codex')) {
-  await (await import('./lib/probe-people-chat-codex.mjs')).probeCodex({ initOnly: process.argv.includes('--init-only') });
+  await (await import('./lib/probe-people-chat-codex.mjs')).probeCodex({ initOnly: process.argv.includes('--init-only'), work });
   process.exit(0);
 }
 const initOnly = process.argv.includes('--init-only');
@@ -83,13 +85,13 @@ try {
   await once(server, 'listening');
   session = launchPeopleChat(record, {
     ...fixture,
-    cli,
+    cli, work,
     apiPort: server.address().port,
     sessionToken: binding => { policy = binding.policy; return token; },
     log: { warn: line => log.push(line) },
     onInit: event => {
       report = event;
-      if (initOnly && !checkPeopleChatInit(event, record.sessionId)) session.stop();
+      if (initOnly && !checkPeopleChatInit(event, record.sessionId, { work })) session.stop();
     },
     onEvent: event => {
       events.push(event);
@@ -112,7 +114,7 @@ try {
     console.log(JSON.stringify({ claude_code_version, model, permissionMode, tools, mcp_servers, plugins, slash_commands, skills, agents }, null, 2));
   }
   for (const line of log) console.error(line);
-  if (initOnly ? !report || checkPeopleChatInit(report, record.sessionId) : !verified) {
+  if (initOnly ? !report || checkPeopleChatInit(report, record.sessionId, { work }) : !verified) {
     throw new Error('Claude did not pass startup verification');
   }
   if (!initOnly && (result?.subtype !== 'success' || result.is_error || !result.result?.trim())) {

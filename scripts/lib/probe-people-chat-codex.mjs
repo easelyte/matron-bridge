@@ -17,7 +17,7 @@ function filesUnder(dir) {
     .map(entry => fs.readFileSync(path.join(entry.parentPath, entry.name)).toString('latin1'));
 }
 
-export async function probeCodex({ initOnly }) {
+export async function probeCodex({ initOnly, work }) {
   const cli = codexPeopleChatCli();
   if (!cli) throw new Error('Could not locate Codex on PATH');
   const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'matron-probe-'));
@@ -49,7 +49,7 @@ export async function probeCodex({ initOnly }) {
     let finish;
     const finished = new Promise(resolve => { finish = resolve; });
     session = launchCodexPeopleChat(record, {
-      stateDir, tempDir: fixture.stateDir, baseEnv: fixture.baseEnv, cli, expectedVersion: version, isProbe: true, config: model?.config,
+      stateDir, tempDir: fixture.stateDir, baseEnv: fixture.baseEnv, cli, expectedVersion: version, isProbe: true, work, config: model?.config,
       log: { warn: line => log.push(line) },
       callTool: async (name, input) => { tools.push([name, input]); return { status: 200, body: { text: 'No messages yet.' } }; },
       onEvent: event => { events.push(event); finish(event); },
@@ -65,7 +65,7 @@ export async function probeCodex({ initOnly }) {
     if (result?.subtype !== 'success') throw new Error(`Codex did not return an answer: ${log.join(' ')}`);
     if (initOnly && JSON.stringify(tools) !== JSON.stringify([['agent_chat_read', { room_id: 'chat-test' }]])) throw new Error('Codex ran something else than the chat tools');
     if (fs.existsSync(path.join(base, 'written'))) throw new Error('Codex wrote a file');
-    console.log(JSON.stringify({ codex: version, tools: peopleChatToolSpecs().map(tool => tool.name), calls: tools.map(([name]) => name) }, null, 2));
+    console.log(JSON.stringify({ codex: version, tools: peopleChatToolSpecs({ work }).map(tool => tool.name), calls: tools.map(([name]) => name) }, null, 2));
     console.log(initOnly ? 'Self-check, limits and one turn verified against a local model. A real answer requires a full probe.'
       : 'Self-check, limits and a real answer verified. No sentinels appeared.');
   } finally {
