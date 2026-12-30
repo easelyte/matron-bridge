@@ -2142,6 +2142,31 @@ if (docsAvailability?.canUseShared) {
   }, (args) => callDocs('shared-edit', args));
 }
 
+// A request from the user's people chat (lib/chat-work.js).
+if (process.env.BRIDGE_CHAT_WORK === '1') {
+  server.registerTool('chat_work_answer', {
+    description: "Answer a request that came from your user's people chat: a message that starts with \"[Matron: … asked for this in a people chat\". Only your user sees what you write here; the other person in that chat gets a fixed sentence without your words. Send done with the whole answer once the work is finished, question when you need something from your user (their reply comes here as a message), failed when it can't be done, and progress only for news in long work. Say nothing here about work nobody asked for in that chat. If a file belongs to the answer, attach it to the item of the shared mission with item_comment before you send done, and attach only the file that was asked for: the other person can open everything on that item.",
+    inputSchema: z.strictObject({
+      state: z.enum(['progress', 'question', 'done', 'failed']),
+      text: z.string().optional().describe('Plain words for your user. Needed for question and done.'),
+      item: z.union([z.number().int().positive(), z.string()]).optional().describe('Number or ID of the shared item the result is on, if it differs from the request'),
+      work_id: z.string().optional().describe('The work ID in the request. Needed only when more than one is open here.'),
+    }),
+  }, async (args) => {
+    try {
+      const response = await bridgeFetch(`${BRIDGE_API}/chat-work-answer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...args, roomId: ROOM_ID }),
+      });
+      const data = await response.json();
+      return response.ok ? sentText(data, data.message ?? 'Sent.') : sentText({}, data.error || 'The bridge did not confirm the answer.', true);
+    } catch {
+      return sentText({}, 'The bridge did not confirm the answer. Send the same answer again.', true);
+    }
+  });
+}
+
 async function callPeopleChatTool(name, input, signal) {
   try {
     const response = await bridgeFetch(`${BRIDGE_API}/${name.replaceAll('_', '-')}`, {

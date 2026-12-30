@@ -279,7 +279,8 @@ import {
 } from './lib/show-file.js';
 import { processShowFile } from './lib/show-file-handler.js';
 import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
-import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime } from './lib/people-chat-bridge.js';
+import { chatWorkFeatures, createChatWork } from './lib/chat-work.js';
+import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime, peopleChatWorkEnabled } from './lib/people-chat-bridge.js';
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
 import { createSessionStateLatch } from './lib/journal-session-state.js';
@@ -375,7 +376,7 @@ import { CodexAppServerSession, codexInput } from './lib/codex-app-session.js';
 import { codexForeignEnabled, codexForeignStaticBlock, createGuest } from './lib/codex-foreign-gate.js';
 import { wireCodexAppSession } from './lib/codex-app-wiring.js';
 import { stripJournalCreds, setBridgeConfigKeys } from './lib/journal-cred-scope.js';
-import { buildClaudeSpawnEnv, buildCodexSpawnEnv, readClaudeVersion } from './lib/spawn-env.js';
+import { buildClaudeSpawnEnv, buildCodexSpawnEnv, claudeSessionPath, readClaudeVersion, resolveClaudeOnPath } from './lib/spawn-env.js';
 import { createJournalReadProxy } from './lib/journal-read-proxy.js';
 import { loopbackRefusal } from './lib/loopback-guard.js';
 import { bridgeRestartResponse } from './lib/bridge-restart.js';
@@ -1817,6 +1818,23 @@ const bridgePlugins = await loadBridgePlugins({
 
 const peopleChatAgent = peopleChatRuntime();
 const peopleChatEnabled = peopleChatAgent !== null;
+// Work handed over from people chats linked to a mission (off by default):
+// the chat agent's half is in lib/people-chat-bridge.js, the work session's
+// half here (lib/chat-work.js).
+const PEOPLE_CHAT_WORK = peopleChatWorkEnabled();
+const chatWork = createChatWork({
+  enabled: PEOPLE_CHAT_WORK,
+  file: path.join(os.homedir(), '.matron-bridge-chat-work.json'),
+  request: createJournalRequester({ baseUrl: journalHttpBase, token: _journalToken }),
+  convoIdFor: (session) => journalConvoIdFor(session),
+});
+const chatWorkHelloFeatures = () => chatWorkFeatures({
+  enabled: PEOPLE_CHAT_WORK,
+  askUser: !!RAW_MCP_CONFIG.mcpServers?.['ask-user']?.command,
+  claude: PEOPLE_CHAT_WORK && !!resolveClaudeOnPath(claudeSessionPath()),
+  codex: PEOPLE_CHAT_WORK && codexSpawnable(),
+  appServer: CODEX_APP_SERVER,
+});
 let peopleChatCapability = false;
 const peopleChats = createPeopleChatBridge({
   apiPort: API_PORT,
@@ -1832,7 +1850,7 @@ const peopleChats = createPeopleChatBridge({
 
 function peopleChatHelloFeatures() {
   peopleChatCapability = peopleChats.cachedCapability();
-  return peopleChatFeatures(peopleChatCapability, peopleChatAgent);
+  return peopleChatFeatures(peopleChatCapability, peopleChatAgent, PEOPLE_CHAT_WORK);
 }
 
 function onPeopleChatFrame(frame) {
@@ -1885,7 +1903,7 @@ const journalPublisher = createJournalPublisher({
   // approval_kinds: said only by a box whose keys file pins at least one
   // browser passkey. The journal then hands this box a passkey's signed tap
   // to check (lib/approval-gate.js); to every other box it never does.
-  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE, ...peopleChatHelloFeatures()], ...approvalKindsReport(approvalGate) }),
+  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE, ...peopleChatHelloFeatures(), ...chatWorkHelloFeatures()], ...approvalKindsReport(approvalGate) }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
   // The display mode in them can pick the silent notice kinds (noticeSilent).
@@ -4192,7 +4210,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   const Adapter = CODEX_APP_SERVER ? CodexAppServerSession : CodexExecSession;
   const codexMcp = CODEX_APP_SERVER
     ? codexMcpPlan({ baseConfig: RAW_MCP_CONFIG, extras, secrets: MCP_SECRET_STORE,
-      bridgeDir: __dirname, roomId, apiPort: API_PORT, showFileToken, apiHeaderFile: apiHeaderFileFor(roomId),
+      bridgeDir: __dirname, roomId, apiPort: API_PORT, showFileToken, apiHeaderFile: apiHeaderFileFor(roomId), chatWork: PEOPLE_CHAT_WORK,
       toolRole: toolRoleFor({ coordinator: options.coordinator === true, roleKnown: options.roleKnown === true }) })
     : { config: {}, skipped: [] };
   const codex = new Adapter({
@@ -7720,6 +7738,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
     const sent = (nativeCompact ? session.codex.compact() : session.codex?.send(contentBlocks, guest ? { guest } : undefined)) === true;
     if (sent) {
       commitDispatchedUserTurn(session, historyText, preparedHandoff.pending);
+      chatWork.begun(session, causes, queuedEntries);
       if (!skipJournalMirror && journalText) {
         journalPublishUserItem(session, 'publishText', { body: journalText, from: 'user' });
       }
@@ -7751,6 +7770,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
           { restoreJournalState: true, beganTurn });
       }
       commitDispatchedUserTurn(session, historyText, preparedHandoff.pending);
+      chatWork.begun(session, causes, queuedEntries);
       return true;
     }
     // Defensive fallback: validation above should make this unreachable, but
@@ -7802,6 +7822,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   // The handoff went into stdin with this message; consume it now so another
   // write cannot prepend it again. User history still waits for CLI start.
   else if (preparedHandoff.pending) commitDispatchedUserTurn(session, '', preparedHandoff.pending);
+  if (!steering) chatWork.begun(session, causes, queuedEntries);
   return true;
 }
 
@@ -7819,6 +7840,7 @@ function commitSteeredMessage(session, entry, { started = true } = {}) {
   // start: a message settled without one (a backstop, an interrupt wedge)
   // goes into history but is not acknowledged.
   if (!started) return;
+  chatWork.begun(session, entry?.causes, entry?.queuedEntries);
   const convoId = journalConvoIdFor(session);
   if (!convoId) return;
   for (const queued of entry?.queuedEntries || []) {
@@ -8742,6 +8764,7 @@ function flushQueue(session, queued, releaseSnapshot = null) {
         commitDispatchedUserTurn(session, plainBlocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n'), null);
         if (mirrorText) journalPublishUserItem(session, 'publishText', { body: mirrorText, from: 'user' });
         for (const entry of queued) for (const payload of pendingMediaMirror(entry)) journalMirrorUserMedia(session, payload);
+        chatWork.begun(session, steerCauses, queued);
         finalizeSentQueue(snapshot.convoId, snapshot.entries);
         session.queueNotifications = (session.queueNotifications || []).filter(n => !notifications.includes(n));
         // An item reply that went straight in never had a queued card: tell
@@ -11589,11 +11612,28 @@ function journalOnText(session, body, ctx) {
   const finishInput = beginInflightInput(session);
   const delivery = ctx.googleDocsReview
     ? deliverGoogleDocsReviewTurn(session, body, causes)
+    : ctx.peopleChatWork && chatWork.note(convoId, seq, ctx.peopleChatWork)
+      ? deliverChatWorkTurn(session, body, { causes, note: sentNote(ctx, userSettings.timeZone()), convoId, seq })
     : journalRouteTextToSession(session, body, { causes, note: sentNote(ctx, userSettings.timeZone()) });
   delivery.catch((e) => {
     console.warn(`[journal-input] routing text to session failed: ${e.message}`);
     journalPublishNotice(journalConvoIdFor(session), plain('messageNotSent', { error: e.message }) ?? `⚠️ Could not deliver your message: ${e.message}`);
   }).finally(finishInput);
+}
+
+// A request from a people chat (lib/chat-work.js) starts a turn. It is no
+// command and never the answer to a prompt that happens to be open here: it
+// waits for the prompt, or the running turn, to end.
+async function deliverChatWorkTurn(session, text, { causes, note, convoId, seq }) {
+  session._agentRestartCount = 0;
+  if (sessionOccupiedForForeignTurn(session) || session.codexPrompts?.active || session._codexSteerPending) {
+    await journalQueueMedia(session, {
+      blocks: [{ type: 'text', text }], mirrorToJournal: false, bridgeOrigin: true, ownTurn: true,
+      preview: 'Request from a people chat', cause: causes, note,
+    });
+    return;
+  }
+  if (sendTextToSession(session, text, { skipJournalMirror: true, causes, note }) === false) await chatWork.refused(convoId, seq);
 }
 
 async function deliverGoogleDocsReviewTurn(session, text, causes) {
@@ -16378,6 +16418,14 @@ const apiServer = createServer(async (req, res) => {
         const fnSession = sessions.get(data.roomId);
         if (!fnSession) { res.writeHead(404); res.end(JSON.stringify({ error: 'No session for roomId' })); return; }
         const out = await foreignSessions.raiseNotice(fnSession, data);
+        res.writeHead(out.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(out.body));
+        return;
+      }
+      if (url.pathname === '/chat-work-answer') {
+        const cwSession = sessions.get(data.roomId);
+        if (!cwSession) { res.writeHead(404); res.end(JSON.stringify({ error: 'No session for roomId' })); return; }
+        const out = await chatWork.answer(cwSession, data);
         res.writeHead(out.status, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(out.body));
         return;
