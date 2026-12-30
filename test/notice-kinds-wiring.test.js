@@ -95,7 +95,7 @@ describe('extra notice kinds are set where the events already happen', () => {
     // The web app collapses payload.notice rows, so these stay untagged to
     // keep their full-width warning.
     expect(index).toContain("journalPublishNotice(journalConvoIdFor(session), flushLine, flushed ? noticeMeta('queue', flushLine, { queueEvent: 'delivered', queueCount: sent }) : null);");
-    expect(index).toContain('journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages));');
+    expect(index).toContain('journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages + droppedRefusals, strandedRefusals + droppedRefusals));');
     expect(index).not.toContain('delivery_failed');
     expect(index).not.toContain('crash_' + 'restart');
   });

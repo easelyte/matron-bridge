@@ -118,12 +118,12 @@ describe('room-text redaction', () => {
     expect(result).toContain('[REDACTED:');
     expect(result).not.toMatch(/fixture-password|made,up|pass\}word/);
   });
-  it('does not change session chat handling of URI userinfo or comma-containing passwords', () => {
+  it('protects URI userinfo and comma-containing passwords in chat and rooms', () => {
     const chat = createPublishRedactor({ env: {} });
     const uri = 'postgres://user:password@example.com/db';
-    expect(chat(uri)).toBe(uri);
+    expect(chat(uri)).toMatch(/^postgres:\/\/\[REDACTED:[^\]]+\]@example\.com\/db$/);
     expect(room()(uri)).toMatch(/^postgres:\/\/\[REDACTED:[^\]]+\]@example\.com\/db$/);
-    expect(chat('password: made,up;pass}word')).toMatch(/^password: \[REDACTED:[^\]]+\],up;pass\}word$/);
+    expect(chat('password: made,up;pass}word')).toMatch(/^password: \[REDACTED:[^\]]+\]$/);
     expect(room()('password: made,up;pass}word')).toMatch(/^password: \[REDACTED:[^\]]+\]$/);
   });
   it.each(['[fixture](value)', 'made,up [fixture](value)'])('masks Markdown-shaped password values: %s', (value) => {
