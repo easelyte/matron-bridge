@@ -373,11 +373,13 @@ describe('createItemTurnRouter', () => {
       ...base,
       action: 'updated',
       handover: { stage, from_convo_id: 'source', to_convo_id: 'target' },
+      comment: { id: 'notice', created_at: 1700000000000, body: 'Handover notice' },
     };
     await route(session, { payload });
     expect(deps.queueText).toHaveBeenCalledExactlyOnceWith(session, expect.objectContaining({
       text: expect.stringContaining(prefix),
       bridgeOrigin: true,
+      cause: expect.objectContaining({ kind: 'other', ref: 'bridge:item_handover' }),
     }));
     expect(deps.injectBlocks).not.toHaveBeenCalled();
   });

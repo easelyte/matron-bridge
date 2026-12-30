@@ -190,6 +190,16 @@ describe('asynchronous Codex question cards', () => {
     expect(h.queue.answer({ text: 'All of them', causes: [second] })).toBe('All of them');
     expect(h.submitAsync).toHaveBeenCalledWith('Which feature?\nModels\n\nAny details?\nAll of them', [first, second], null);
   });
+
+  it('keeps an unknown reply alongside a reply with a journal cause', () => {
+    const h = setup();
+    h.queue.addAsync('message-1', [{ title: 'Which feature?' }, { title: 'Any details?' }]);
+    const cause = { kind: 'user_message', ref: 'c1:12', at: 2 };
+    expect(h.queue.answer({ text: 'Models' })).toBe('Models');
+    expect(h.queue.answer({ text: 'All of them', causes: [cause] })).toBe('All of them');
+    expect(h.submitAsync).toHaveBeenCalledWith('Which feature?\nModels\n\nAny details?\nAll of them',
+      [expect.objectContaining({ kind: 'other' }), cause], null);
+  });
   it('carries timing separately for typed answers sent as new turns', () => {
     const h = setup();
     h.queue.addAsync('message-1', [{ title: 'Name?' }]);

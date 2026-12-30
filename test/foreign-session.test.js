@@ -89,7 +89,7 @@ describe('Allow once', () => {
     expect((await r.fs.requestAction(session(), { tool_name: 'Bash', tool_input: {} })).status).toBe(409);
   });
 
-  it.each(['docs_edit', 'docs_ask_share'])('refuses to file an approval request for %s in a foreign turn', async (tool) => {
+  it.each(['docs_edit', 'docs_ask_share', 'docs_shared_read', 'docs_shared_edit'])('refuses to file an approval request for %s in a foreign turn', async (tool) => {
     const r = rig();
     const s = session();
     r.fs.begin(s, { roomId: 'room-1', person: 'alice', role: 'owner', mission: null });

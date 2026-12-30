@@ -121,7 +121,7 @@ import { createBriefingsClient } from './lib/briefings-client.js';
 import { createBriefingHandlers } from './lib/briefings-tools.js';
 import { createTimelineClient } from './lib/timeline-client.js';
 import { createTimelineHandlers } from './lib/timeline-tools.js';
-import { createDocsClient, createDocsHandlers, googleReviewPrompt, isDocsTool } from './lib/docs-tools.js';
+import { createDocsClient, createDocsHandlers, createSharedDocsClient, googleReviewPrompt, isDocsTool } from './lib/docs-tools.js';
 import { createMemoryClient } from './lib/memory-client.js';
 import { createMemoryHandlers } from './lib/memory-tools.js';
 import { memoryRecallEntry } from './lib/memory-recall-hook.js';
@@ -366,6 +366,7 @@ import {
   otherAgent,
   prependHandoffPrompt,
   resolveNativeSessionIdForPersistence,
+  resumedSharedDocsRead,
   snapshotAgentState,
 } from './lib/agent-handoff.js';
 import { CodexExecSession, contentBlocksToCodexPrompt, normalizeCodexSandbox, normalizeCodexNetworkAccess } from './lib/codex-session.js';
@@ -3842,6 +3843,8 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     _sessionConfirmed: identity.resumed,
     journalConvoId: printJournalConvoId,
     lastUserZone: resumedZone(persistedMode, printJournalConvoId),
+    usedSharedDocsRead: resumedSharedDocsRead(options.agentSessions || persistedMode?.agentSessions,
+      AGENT_CLAUDE, identity.resumed ? identity.sessionId : null),
     _agentSessions: mergeAgentStates({}, options.agentSessions || persistedMode?.agentSessions),
     _agentHistoryCursor: 0,
     busy: false,
@@ -4259,6 +4262,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     claudeSessionId: resumeSessionId || null,
     journalConvoId: codexJournalConvoId,
     lastUserZone: resumedZone(persisted, codexJournalConvoId),
+    usedSharedDocsRead: resumedSharedDocsRead(options.agentSessions || persisted?.agentSessions, AGENT_CODEX, resumeSessionId),
     _agentSessions: mergeAgentStates({}, options.agentSessions || persisted?.agentSessions),
     _agentHistoryCursor: 0,
     busy: false,
@@ -4468,6 +4472,7 @@ function handleCodexEvent(session, event) {
       const nativeIdChanged = session.claudeSessionId !== event.thread_id;
       const journalIdMissing = !session.journalConvoId;
       if (nativeIdChanged || journalIdMissing) {
+        if (nativeIdChanged && previousThreadId) session.usedSharedDocsRead = false;
         session.claudeSessionId = event.thread_id;
         if (!session.journalConvoId) session.journalConvoId = event.thread_id;
         persistSession(session.roomId, event.thread_id, session.workdir, session.originRoomId, {
@@ -4970,6 +4975,8 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     claudeSessionId: sessionId,
     journalConvoId: ivJournalConvoId,
     lastUserZone: resumedZone(persistedForRoom, ivJournalConvoId),
+    usedSharedDocsRead: resumedSharedDocsRead(options.agentSessions || persistedForRoom?.agentSessions,
+      AGENT_CLAUDE, identity.resumed ? sessionId : null),
     _agentSessions: mergeAgentStates({}, options.agentSessions || persistedForRoom?.agentSessions),
     _agentHistoryCursor: 0,
     busy: false,
@@ -6846,7 +6853,7 @@ function handleClaudeEvent(session, event) {
           if (persisted?.agentSessions) {
             persisted.sessionId = null;
             persisted.agentSessions = mergeAgentStates(persisted.agentSessions, {
-              [session.agent]: { sessionId: null, historyCursor: 0, lastUsed: Date.now() },
+              [session.agent]: { sessionId: null, usedSharedDocsRead: false, historyCursor: 0, lastUsed: Date.now() },
             });
             data[String(session.roomId)] = persisted;
           } else {
@@ -15733,11 +15740,13 @@ const docsHandlers = createDocsHandlers({
   sessions,
   journalConvoIdFor,
   client: createDocsClient({ baseUrl: journalHttpBase, token: _journalToken }),
+  sharedClient: createSharedDocsClient({ baseUrl: journalHttpBase, token: _journalToken }),
   docsSupported: () => journalPublisher.docsSupported(),
   googleDocsSupported: () => journalPublisher.googleDocsSupported(),
   isRoom: (id) => id === JOURNAL_CONTROL_CONVO_ID || !!agentRooms.get(id),
   isCoordinator: (session, convoId) => session.coordinator === true || coordinatorLookup.snapshot().convoId === convoId,
   accountLocked: () => accountLock.isLocked(),
+  persistSession: (session) => persistSession(session.roomId, session.claudeSessionId, session.workdir, session.originRoomId),
 });
 
 // A journal `{kind:'unseen', event:'pending'}` frame (spec: matron-journal
@@ -16274,7 +16283,7 @@ const apiServer = createServer(async (req, res) => {
       return;
     }
     try {
-      const docsRoute = url.pathname.match(/^\/docs\/(available|create|read|edit|ask-share|ask-google-share|read-google-feedback|prepare-google-feedback)$/);
+      const docsRoute = url.pathname.match(/^\/docs\/(available|create|read|edit|shared-read|shared-edit|ask-share|ask-google-share|read-google-feedback|prepare-google-feedback)$/);
       if (docsRoute) {
         // Use the authenticated caller alone, including when legacy loopback
         // auth is disabled. A foreign Allow once cannot open these routes.
@@ -17226,6 +17235,8 @@ function hydrateAgentState(session, persisted, fromAgent = otherAgent(session.ag
       summary: session.pinnedSummaryText,
       workdir: session.workdir,
     });
+    // The handoff can quote a shared document the other agent read.
+    if (getPersistedAgentState(persisted, fromAgent, history.length).usedSharedDocsRead) session.usedSharedDocsRead = true;
   }
   return state;
 }

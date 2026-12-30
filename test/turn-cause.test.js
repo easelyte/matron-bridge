@@ -237,17 +237,17 @@ describe('mergeCauses', () => {
 });
 
 describe('queueCauses', () => {
-  it('collects the causes of queued entries, in order, skipping entries without one', () => {
+  it('collects the causes of queued entries in order and counts missing ones as other', () => {
     const c1 = userMessageCause('c', 1);
     const c2 = roomMessageCause('r');
-    expect(queueCauses([{ text: 'a', cause: c1 }, { text: 'b' }, { text: 'c', cause: c2 }])).toEqual([c1, c2]);
+    expect(queueCauses([{ text: 'a', cause: c1 }, { text: 'b' }, { text: 'c', cause: c2 }]))
+      .toEqual([c1, expect.objectContaining({ kind: 'other' }), c2]);
   });
 
-  it('null when no entry has a cause', () => {
-    expect(queueCauses([{ text: 'a' }, { text: 'b' }])).toBeNull();
+  it('deduplicates unknown entries and returns null for an empty queue', () => {
+    expect(queueCauses([{ text: 'a' }, { text: 'b', cause: [] }, null])).toEqual([expect.objectContaining({ kind: 'other' })]);
     expect(queueCauses([])).toBeNull();
     expect(queueCauses(null)).toBeNull();
-    expect(queueCauses([null])).toBeNull();
   });
 });
 

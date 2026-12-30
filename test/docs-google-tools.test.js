@@ -176,6 +176,72 @@ async function sessionHeader(bridge, roomId) {
   return { [name]: value };
 }
 
+it('routes shared document reads and saves without surfacing them in chat or logs', async () => {
+  const requests = [];
+  const share = 'share_sample';
+  const base = '1-sample';
+  const bridge = await startBridge({
+    interactive: true,
+    env: { DEBUG: '1' },
+    journalRequest(req, res) {
+      if (!req.url.startsWith('/conversations/') || !req.url.includes('/shared-docs')) return false;
+      const chunks = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        requests.push({ path: req.url, method: req.method, auth: req.headers.authorization,
+          body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : null });
+        const body = req.method === 'PUT' ? { version: 2, revision: 3 }
+          : req.url.endsWith('/shared-docs?check=1') ? { docs: [], next_cursor: null }
+            : { doc_id: share, owner: 'alice', title: 'Release notes', can_edit: true,
+                version: 1, base, updated_at: 1700000000000, markdown: outsideMarkdown };
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+      });
+      return true;
+    },
+  });
+  try {
+    const { roomId, claudeSessionId } = await bridge.startSession();
+    const header = await sessionHeader(bridge, roomId);
+    const call = (op, args = {}) => bridge.postResponse(`/docs/${op}`, args, header);
+    expect(await (await call('available')).json()).toMatchObject({ can_use_shared: true });
+    const selection = { doc_id: share };
+    const edit = { ...selection, base, markdown: outsideMarkdown };
+    expect((await call('shared-edit', edit)).status).toBe(403);
+    bridge.sendText(claudeSessionId, '!show_working');
+    await expect.poll(() => JSON.stringify(bridge.frames), { timeout: 5000 }).toContain('Tool call visibility: ON');
+    bridge.sendText(claudeSessionId, 'Review the release notes');
+    await expect.poll(() => JSON.stringify(bridge.transcript(claudeSessionId)), { timeout: 5000 }).toContain('echo: Review the release notes');
+    const read = await call('shared-read', selection);
+    expect(read.headers.get('cache-control')).toBe('no-store');
+    expect(await read.json()).toMatchObject({ ...selection, base, text: outsideMarkdown, provenance: 'outside_text' });
+    expect(await (await call('shared-edit', edit)).json()).toEqual({ ...selection, version: 2 });
+    const root = `/conversations/${claudeSessionId}/shared-docs`;
+    expect(requests).toEqual([
+      { path: `${root}?check=1`, method: 'GET', auth: 'Bearer harness-only', body: null },
+      { path: `${root}/${share}`, method: 'GET', auth: 'Bearer harness-only', body: null },
+      { path: `${root}/${share}`, method: 'PUT', auth: 'Bearer harness-only',
+        body: { base, markdown: outsideMarkdown, mutation_key: expect.any(String) } },
+    ]);
+    const frameOffset = bridge.frames.length;
+    const transcript = path.join(bridge.home, '.claude', 'projects', encodeProjectDir(path.join(bridge.home, 'work')), `${claudeSessionId}.jsonl`);
+    const tools = [
+      { type: 'tool_use', id: 'tool_shared_read', name: 'mcp__ask-user__docs_shared_read', input: selection },
+      { type: 'tool_use', id: 'tool_shared_edit', name: 'mcp__ask-user__docs_shared_edit', input: edit },
+      { type: 'tool_use', id: 'tool_read', name: 'Read', input: { file_path: 'sample.txt' } },
+    ];
+    await fs.appendFile(transcript, JSON.stringify({
+      type: 'assistant', session_id: claudeSessionId, message: { id: 'msg_shared_tools', role: 'assistant', content: tools },
+    }) + '\n');
+    await bridge.post('/turn-end', { session_id: claudeSessionId });
+    const newFrames = () => JSON.stringify(bridge.frames.slice(frameOffset));
+    await expect.poll(newFrames, { timeout: 5000 }).toContain('📖 sample.txt');
+    expect(newFrames()).not.toMatch(/docs_shared_(read|edit)|fake document notice/);
+    expect(bridge.output).not.toContain('fake document notice');
+  } finally {
+    await bridge.close();
+  }
+}, 20_000);
+
 it.each([true, false])('runs the loopback routes and review turn with journal feature %s', async (enabled) => {
   let ownChat;
   const requests = [];
