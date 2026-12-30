@@ -92,14 +92,22 @@ it('shows the sign-in question in !screen, not the old conversation', async () =
   expect(reply).toContain('3. 3rd-party platform');
 });
 
-it('takes no quoted question with options for a prompt while the input box is open', async () => {
-  const { feed, session } = harness();
-  const quoted = resumed.replace('shows\x1b[20Gthis\x1b[25Gsample\x1b[32Gmenu:', 'asks: Which bed do you want?');
-  expect(quoted).not.toBe(resumed);
-  feed(quoted);
+const RULE = '─'.repeat(120);
+const question = clear + 'Which bed do you want?\r\n❯ 1. Raised beds\r\n  2. Containers\r\n\r\n';
+const box = `${RULE}\r\n❯ \r\n${RULE}\r\n? for shortcuts\x1b[6;3H`;
+
+it('posts a question only while the input box is closed', async () => {
+  const asked = harness();
+  asked.feed(question);
   await vi.advanceTimersByTimeAsync(600);
-  expect(session.pendingInteractivePrompt).toBeUndefined();
-  expect(session.sendButtonMessage).not.toHaveBeenCalled();
+  expect(asked.session.pendingInteractivePrompt.options).toHaveLength(2);
+  expect(asked.session.sendButtonMessage).toHaveBeenCalledTimes(1);
+  const quoted = harness();
+  quoted.feed(question + box);
+  await vi.advanceTimersByTimeAsync(600);
+  expect(quoted.session.pendingInteractivePrompt).toBeUndefined();
+  expect(quoted.session.pendingUnclassifiedPrompt).toBeUndefined();
+  expect(quoted.session.sendButtonMessage).not.toHaveBeenCalled();
 });
 
 it('still blocks replies to a menu whose question is missing', async () => {
@@ -112,17 +120,21 @@ it('still blocks replies to a menu whose question is missing', async () => {
   expect(writes).toEqual([]);
 });
 
-it('goes on when the input box is drawn only after the quoted menu', async () => {
+it.each([
+  ['it could not read', resumed.slice(0, resumed.indexOf('◐ medium')), resumed.slice(resumed.indexOf('◐ medium'))],
+  ['it posted as a question', question, box],
+])('goes on when the input box is drawn after a quoted menu %s', async (_, quoted, rest) => {
   const { feed, session, writes } = harness();
-  const box = resumed.indexOf('◐ medium');
-  feed(resumed.slice(0, box));
+  feed(quoted);
   await vi.advanceTimersByTimeAsync(600);
-  expect(session.pendingUnclassifiedPrompt).toBe(true);
-  feed(resumed.slice(box));
+  expect(!!session.pendingUnclassifiedPrompt || !!session.pendingInteractivePrompt).toBe(true);
+  session.sendButtonMessage.mockClear();
+  feed(rest);
   await vi.advanceTimersByTimeAsync(3_000);
-  expect(session.pendingUnclassifiedPrompt).toBe(false);
   expect(writes).toEqual(['\x1b[200~/login\x1b[201~', '\r']);
   expect(session.sendButtonMessage).toHaveBeenCalledTimes(1);
+  expect(session.pendingInteractivePrompt.questionComplete).toBe(true);
+  expect(session.pendingInteractivePrompt.options).toHaveLength(3);
 });
 
 it('does not type the waiting /login into a menu it cannot read', async () => {
@@ -145,7 +157,6 @@ it('sees that Esc closed a prompt when the chat above quotes a menu', async () =
   expect(dismissed).toHaveBeenCalledTimes(1);
 });
 
-const RULE = '─'.repeat(120);
 it.each([
   ['an empty box', `${RULE}\r\n❯ \r\n${RULE}\r\n? for shortcuts\x1b[2;3H`, true],
   ['a box with a draft and a titled rule', `${RULE.slice(0, 90)} garden ──\r\n❯ hello\r\n${RULE}\x1b[2;8H`, true],
