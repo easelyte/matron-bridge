@@ -12,6 +12,9 @@ import { decideForeignCall, PEOPLE_CHAT_ASK_TOOLS } from '../lib/foreign-turn.js
 import { plantPeopleChatSentinels } from '../scripts/lib/people-chat-sentinels.mjs';
 import { answered, fakeModel, say, use } from './support/fake-model.js';
 
+// Most tests here start several processes, which takes a while on a busy machine.
+vi.setConfig({ testTimeout: 30_000 });
+
 const script = fileURLToPath(new URL('./support/fake-codex.mjs', import.meta.url));
 const chat = { link_id: 'pr_sample', agent_ref: 'a_sample', convo_id: 'pchat_sample', person: 'sam', peer_label: 'priya' };
 const called = (seq = 4, from_seq = 0) => ({ ...chat, event: 'called', call_seq: seq, from_seq });
