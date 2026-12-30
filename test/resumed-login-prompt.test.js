@@ -99,9 +99,10 @@ const box = `${RULE}\r\n❯ \r\n${RULE}\r\n? for shortcuts\x1b[6;3H`;
 it('posts a question only while the input box is closed', async () => {
   const asked = harness();
   asked.feed(question);
-  await vi.advanceTimersByTimeAsync(600);
+  await vi.advanceTimersByTimeAsync(3_000);
   expect(asked.session.pendingInteractivePrompt.options).toHaveLength(2);
   expect(asked.session.sendButtonMessage).toHaveBeenCalledTimes(1);
+  expect(asked.writes).toEqual([]);
   const quoted = harness();
   quoted.feed(question + box);
   await vi.advanceTimersByTimeAsync(600);
@@ -135,6 +136,13 @@ it.each([
   expect(session.sendButtonMessage).toHaveBeenCalledTimes(1);
   expect(session.pendingInteractivePrompt.questionComplete).toBe(true);
   expect(session.pendingInteractivePrompt.options).toHaveLength(3);
+});
+
+it('does not type the waiting /login while Claude is still working', async () => {
+  const { feed, writes } = harness();
+  feed(question + box.replace('? for shortcuts', '⏵⏵ auto mode on · esc to interrupt'));
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(writes).toEqual([]);
 });
 
 it('does not type the waiting /login into a menu it cannot read', async () => {

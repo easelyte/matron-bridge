@@ -8245,13 +8245,12 @@ function startResumeReadyWatcher(session) {
 
   const evaluate = () => {
     if (settled || !session.alive) return finish('dead');
-    // Claude's input box is open, so it is ready. A prompt read before the box
-    // was drawn was only text of the resumed chat.
+    // A prompt read before Claude's input box was drawn was only text of the
+    // resumed chat. (The box is open while Claude works, too.)
     if (iv.screen?.inputBoxOpen) {
       session.pendingInteractivePrompt = null;
       session.pendingUnclassifiedPrompt = false;
       iv.detector.forgetPrompt();
-      return finish('idle');
     }
     // A surfaced TUI prompt (e.g. the resume-summary picker) means claude
     // wants a structured answer, not a free message — let the prompt flow
