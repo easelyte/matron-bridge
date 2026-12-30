@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
-import { bashResultRecord } from '../lib/bash-result-record.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bashResultRecord, openSavedOutput } from '../lib/bash-result-record.js';
 import { publicationHarness } from './helpers/claude-publication-harness.js';
 
 // Shapes recorded from Claude Code 2.1.358.
@@ -63,4 +66,60 @@ it('keeps the placeholder text when the command printed it', () => {
   const text = '(Bash completed with no output)';
   expect(bashResultRecord(text, { stdout: text }))
     .toEqual({ resultText: text, savedOutputPath: null, resultComplete: true });
+});
+
+describe('opening the output Claude saved', () => {
+  let home, root, saved;
+  beforeEach(() => {
+    home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'saved-output-')));
+    root = path.join(home, 'projects');
+    saved = path.join(root, '-p', 'session', 'tool-results');
+    fs.mkdirSync(saved, { recursive: true });
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const write = (...parts) => {
+    const file = path.join(...parts);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'text');
+    return file;
+  };
+  const read = async (file, opts = { root }) => {
+    const handle = await openSavedOutput(file, opts);
+    if (!handle) return null;
+    try { return await handle.readFile('utf8'); } finally { await handle.close(); }
+  };
+
+  it('reads a file in a tool-results folder', async () => {
+    expect(await read(write(saved, 'a.txt'))).toBe('text');
+  });
+  it('looks in the configured Claude folder', async () => {
+    const file = write(saved, 'a.txt');
+    vi.stubEnv('CLAUDE_CONFIG_DIR', home);
+    expect(await read(file, {})).toBe('text');
+    vi.stubEnv('CLAUDE_CONFIG_DIR', path.join(home, 'other'));
+    expect(await read(file, {})).toBeNull();
+  });
+  it('accepts a projects folder that is itself a link', async () => {
+    write(saved, 'a.txt');
+    const link = path.join(home, 'linked');
+    fs.symlinkSync(root, link, 'junction');
+    expect(await read(path.join(link, '-p', 'session', 'tool-results', 'a.txt'), { root: link })).toBe('text');
+  });
+  it('refuses files anywhere else', async () => {
+    expect(await read(write(home, 'other', 'tool-results', 'a.txt'))).toBeNull();
+    expect(await read(write(home, 'projects-2', 'tool-results', 'a.txt'))).toBeNull();
+    expect(await read(write(root, '-p', 'session.jsonl'))).toBeNull();
+    write(root, '-p', 'memory', 'a.txt');
+    expect(await read([saved, '..', '..', 'memory', 'a.txt'].join(path.sep))).toBeNull();
+  });
+  it('refuses a tool-results folder that links out', async () => {
+    write(home, 'tool-results', 'a.txt');
+    const link = path.join(root, '-p', 'other', 'tool-results');
+    fs.mkdirSync(path.dirname(link));
+    fs.symlinkSync(path.join(home, 'tool-results'), link, 'junction');
+    expect(await read(path.join(link, 'a.txt'))).toBeNull();
+  });
 });
