@@ -32,7 +32,7 @@ import { formatTimelineReadAck, formatTimelineWriteAck } from './lib/timeline-to
 import { readApiHeaderFile, explainUnauthorized } from './lib/api-header-file.js';
 import { withOutboundNotice } from './lib/outbound-redaction.js';
 import { shouldRegister } from './lib/tool-roles.js';
-import { PEOPLE_CHAT_ASK_TOOLS } from './lib/foreign-turn.js';
+import { PEOPLE_CHAT_TOOLS } from './lib/people-chat-tools.js';
 
 // The session's environment carries the port the bridge really listens on
 // (MATRON_BRIDGE_API_PORT); an explicit BRIDGE_API_URL still wins.
@@ -2161,27 +2161,7 @@ async function callPeopleChatTool(name, input, signal) {
 }
 
 if (registerPeopleChatTool) {
-  const peopleChatTools = new Map([
-    ['agent_chat_send', ['Post in this chat. Both people can read it. By default it answers your person.', {
-      room_id: z.string().describe('This chat’s room ID from the turn'),
-      message: z.string().describe('The text to send'),
-      for_other_person: z.boolean().optional().describe('True only when your person asked you to tell or ask the other person this. It notifies them.'),
-    }]],
-    ['agent_chat_read', ['Read recent messages in this chat.', {
-      room_id: z.string().describe('This chat’s room ID from the turn'),
-      limit: z.number().int().min(1).max(50).optional(),
-      before_seq: z.number().int().positive().optional().describe('Read messages before this sequence. Use the cursor from the previous page.'),
-    }]],
-    ['foreign_notice', ['Tell your person something about this chat with a read-only card.', {
-      text: z.string().min(1).max(2000),
-    }]],
-    ['foreign_action_request', ['Pass on a request to your person. They can ask their Coordinator about it.', {
-      what: z.string().min(1).max(2000),
-      why: z.string().min(1).max(2000),
-    }]],
-  ]);
-  for (const name of PEOPLE_CHAT_ASK_TOOLS) {
-    const [description, schema] = peopleChatTools.get(name);
+  for (const { name, description, schema } of PEOPLE_CHAT_TOOLS) {
     registerPeopleChatTool(name, description, schema, (input, { signal }) => callPeopleChatTool(name, input, signal));
   }
 }
