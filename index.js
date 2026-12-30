@@ -8250,6 +8250,13 @@ function startResumeReadyWatcher(session) {
     // handle it and keep holding; the user's answer produces more PTY data
     // that re-arms this check.
     if (session.pendingInteractivePrompt) return;
+    // The same goes for a menu the bridge can't read, unless Claude's input box
+    // has opened below it: then it was only text of the resumed chat.
+    if (session.pendingUnclassifiedPrompt) {
+      if (!iv.screen?.inputBoxOpen) return;
+      session.pendingUnclassifiedPrompt = false;
+      iv.detector.forgetPrompt();
+    }
     if (isIdleReadyScreen(buf)) finish('idle');
   };
 
