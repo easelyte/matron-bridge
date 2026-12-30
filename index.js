@@ -121,7 +121,7 @@ import { createBriefingsClient } from './lib/briefings-client.js';
 import { createBriefingHandlers } from './lib/briefings-tools.js';
 import { createTimelineClient } from './lib/timeline-client.js';
 import { createTimelineHandlers } from './lib/timeline-tools.js';
-import { createDocsClient, createDocsHandlers, googleReviewPrompt, isDocsTool } from './lib/docs-tools.js';
+import { createDocsClient, createDocsHandlers, createSharedDocsClient, googleReviewPrompt, isDocsTool } from './lib/docs-tools.js';
 import { createMemoryClient } from './lib/memory-client.js';
 import { createMemoryHandlers } from './lib/memory-tools.js';
 import { memoryRecallEntry } from './lib/memory-recall-hook.js';
@@ -15733,6 +15733,7 @@ const docsHandlers = createDocsHandlers({
   sessions,
   journalConvoIdFor,
   client: createDocsClient({ baseUrl: journalHttpBase, token: _journalToken }),
+  sharedClient: createSharedDocsClient({ baseUrl: journalHttpBase, token: _journalToken }),
   docsSupported: () => journalPublisher.docsSupported(),
   googleDocsSupported: () => journalPublisher.googleDocsSupported(),
   isRoom: (id) => id === JOURNAL_CONTROL_CONVO_ID || !!agentRooms.get(id),
@@ -16274,7 +16275,7 @@ const apiServer = createServer(async (req, res) => {
       return;
     }
     try {
-      const docsRoute = url.pathname.match(/^\/docs\/(available|create|read|edit|ask-share|ask-google-share|read-google-feedback|prepare-google-feedback)$/);
+      const docsRoute = url.pathname.match(/^\/docs\/(available|create|read|edit|shared-read|shared-edit|ask-share|ask-google-share|read-google-feedback|prepare-google-feedback)$/);
       if (docsRoute) {
         // Use the authenticated caller alone, including when legacy loopback
         // auth is disabled. A foreign Allow once cannot open these routes.

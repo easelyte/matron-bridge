@@ -520,12 +520,15 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     for (const name of ['foreign_notice', 'foreign_action_request']) {
       expect((await decide('mcp__ask-user__' + name)).decision).toBe('allow');
     }
-    for (const name of ['Read', 'Bash', 'mcp__other__agent_chat_read', 'mcp__ask-user__memory_recall']) {
+    for (const name of ['Read', 'Bash', 'mcp__other__agent_chat_read', 'mcp__ask-user__memory_recall',
+      'mcp__ask-user__docs_shared_read', 'mcp__ask-user__docs_shared_edit']) {
       expect((await decide(name)).decision).toBe('deny');
     }
     expect(foreignRouteAllowed(turn, '/agent-chat-read', { room_id: peopleChat.link_id })).toBe(true);
     expect(foreignRouteAllowed(turn, '/agent-chat-read', { room_id: 'other' })).toBe(false);
     expect(foreignRouteAllowed(turn, '/permission-request', {})).toBe(false);
+    expect(foreignRouteAllowed(turn, '/docs/shared-read', {})).toBe(false);
+    expect(foreignRouteAllowed(turn, '/docs/shared-edit', {})).toBe(false);
   });
 
   it('requires an authenticated explicit allow from the existing gate endpoint', async () => {

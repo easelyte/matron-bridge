@@ -155,6 +155,8 @@ describe('Docs authority', () => {
   it.each([
     'mcp__ask-user__docs_create', 'mcp__ask-user__docs_read', 'mcp__ask-user__docs_edit',
     'mcp__ask_user__docs_create', 'mcp__ask_user__docs_read', 'mcp__ask_user__docs_edit',
+    'mcp__ask-user__docs_shared_read', 'mcp__ask-user__docs_shared_edit',
+    'mcp__ask_user__docs_shared_read', 'mcp__ask_user__docs_shared_edit',
     'mcp__ask-user__docs_ask_share', 'mcp__ask_user__docs_ask_share',
     'mcp__ask-user__docs_ask_google_share', 'mcp__ask_user__docs_ask_google_share',
     'mcp__ask-user__docs_read_google_feedback', 'mcp__ask_user__docs_read_google_feedback',
