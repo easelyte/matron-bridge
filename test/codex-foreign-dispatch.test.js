@@ -68,6 +68,7 @@ function setup({ flag = true, gateLoaded = true, platform = 'linux' } = {}) {
   const sent = [];
   const sessions = new Map([[session.roomId, session]]);
   const context = {
+    chatWork: { begun: () => {} },
     console, Date, JSON, Map, Set, Promise, Math, Number, String, Object, Array, Error, setTimeout, clearTimeout,
     setInterval: () => ({ unref() {} }), clearInterval: () => {},
     cwd: '/w', codex, session, sessions, path, __dirname: '/b', API_PORT: 9802, apiHeaderFileFor: () => '/t',

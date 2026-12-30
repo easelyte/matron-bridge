@@ -61,7 +61,7 @@ function setup({ session: overrides = {}, steerEnabled = true, chatSteer = steer
     CLAUDE_STEER_ENABLED: chatSteer || itemSteer,
     CLAUDE_STEER_CAUSE_KINDS: steer.steerCauseKinds({ chat: chatSteer, items: itemSteer }),
     CLAUDE_ITEM_STEER_ENABLED: itemSteer,
-    roomId: 'room', cwd: '.', shuttingDown: false,
+    roomId: 'room', cwd: '.', shuttingDown: false, chatWork: { begun: () => {} },
     AGENT_CODEX: 'codex',
     randomUUID: (() => { let n = 0; return () => `steer-uuid-${++n}`; })(),
     sessions: new Map(),
