@@ -18,5 +18,6 @@ Its mode-0600 session token file can still be read by another session with a
 shell running as the same operating-system user. Outside the startup tool
 check, the bridge accepts the token only during an active turn. The journal
 independently scopes the bound device to its own chat. Posts require an open
-call and are capped at five per call. Those limits still apply if a local
+call and are capped at five per call. The journal decides whether a post may
+notify the other person, and how often. Those limits still apply if a local
 process gets the token.
