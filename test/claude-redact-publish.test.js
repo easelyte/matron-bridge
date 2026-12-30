@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, writeFileSync, appendFileSync, readFileSync, rmSync } from 'node:fs';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, writeFileSync, appendFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -9,6 +9,7 @@ import { createClaudePublishGuard, PENDING_REDACTION_TEXT } from '../lib/claude-
 import { createToolStreamPump, decodeByteExact, toolOutputSnippet } from '../lib/tool-stream-pump.js';
 import { computeEditDiff } from '../lib/edit-diff.js';
 import { openOwnLiveLog } from '../lib/live-log-dir.js';
+import { openSavedOutput } from '../lib/bash-result-record.js';
 import { armReplyRef, settleReplyRef, streamRefFor } from '../lib/journal-stream.js';
 import { sessionMessageModel, withMessageModel } from '../lib/message-model.js';
 import { ordinaryEscapedJsonCases, publicationRedactionCases, chatStrictLabelCases, STRUCTURED_SECRET } from './fixtures/redaction-text.js';
@@ -29,6 +30,16 @@ function logFile(content) {
   const dir = mkdtempSync(path.join(tmpdir(), 'claude-publish-'));
   dirs.push(dir);
   const file = path.join(dir, 'tool.log');
+  writeFileSync(file, content, { mode: 0o600 });
+  return file;
+}
+// A file where Claude saves long output: <projects>/<dir>/<session>/tool-results.
+const projects = mkdtempSync(path.join(tmpdir(), 'claude-projects-'));
+afterAll(() => rmSync(projects, { recursive: true, force: true }));
+function savedFile(content) {
+  const dir = path.join(projects, '-p', 'session', 'tool-results');
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'out.txt');
   writeFileSync(file, content, { mode: 0o600 });
   return file;
 }
@@ -124,7 +135,7 @@ it('does not send raw command chunks through live, resync or final flush', async
 });
 
 describe('real log completion handler', () => {
-  async function finalize(content, { cap = 20000, truncated = false, exitCode = 0, openLog = openOwnLiveLog, ...record } = {}) {
+  async function finalize(content, { cap = 20000, truncated = false, exitCode = 0, openSaved = p => openSavedOutput(p, { root: projects }), ...record } = {}) {
     const logPath = content === null ? '/nonexistent/matron-cmd.log' : logFile(content);
     let resolve;
     const done = new Promise(r => { resolve = r; });
@@ -132,7 +143,7 @@ describe('real log completion handler', () => {
     const finalizeToolOutput = vi.fn((...args) => resolve(args));
     const entry = { logPath, messageRef: 'tool', convoId: 'convo', command: `echo ${fixture}`, pump: { stop() {}, flushFinal: async () => {} } };
     const registry = new Map([['entry', entry]]);
-    const context = vm.createContext({ toolStreamPumps: registry, openOwnLiveLog: openLog, Buffer, claudePublish: guard(),
+    const context = vm.createContext({ toolStreamPumps: registry, openOwnLiveLog, openSavedOutput: openSaved, Buffer, claudePublish: guard(),
       TOOL_LOG_UPLOAD_MAX_BYTES: cap, TOOL_SNIPPET_READ_BYTES: 64 * 1024, decodeByteExact, toolOutputSnippet,
       journalPublisher: { uploadMedia, finalizeToolOutput }, console,
     });
@@ -167,11 +178,17 @@ describe('real log completion handler', () => {
     expect(JSON.stringify(result)).not.toContain('from the result');
   });
   it('reads the full output Claude saved for a long result', async () => {
-    const savedOutputPath = logFile(`start\nTOKEN=${fixture}\nlast line\n`);
+    const savedOutputPath = savedFile(`start\nTOKEN=${fixture}\nlast line\n`);
     const result = await finalize(null, { resultText: 'preview only', savedOutputPath });
     expect(result.payload.snippet).toContain('last line');
     expect(JSON.stringify(result)).not.toContain('preview only');
     expect(JSON.stringify(result)).not.toContain(fixture);
+  });
+  it('does not read a file outside the folder Claude saves results in', async () => {
+    const savedOutputPath = logFile('not command output\n');
+    const result = await finalize(null, { resultText: 'preview only', savedOutputPath });
+    expect(result.payload.snippet).toContain('withheld');
+    expect(JSON.stringify(result)).not.toContain('not command output');
   });
   it('withholds a result Claude cut the middle out of', async () => {
     const result = await finalize(null, { exitCode: 1, resultText: 'start\n\n... [9 characters truncated] ...\n\nfinished', resultComplete: false });
@@ -183,7 +200,7 @@ describe('real log completion handler', () => {
     expect(result.payload).toMatchObject({ snippet: '', blob_ref: null });
   });
   it('withholds a preview when the saved full output cannot be read', async () => {
-    const result = await finalize(null, { resultText: `TOKEN=${fixture}`, savedOutputPath: '/nonexistent/out.txt' });
+    const result = await finalize(null, { resultText: `TOKEN=${fixture}`, savedOutputPath: path.join(projects, 'none', 'tool-results', 'out.txt') });
     expect(result.payload.snippet).toContain('withheld');
     expect(JSON.stringify(result)).not.toContain(fixture);
   });
@@ -191,8 +208,7 @@ describe('real log completion handler', () => {
     const close = vi.fn(async () => {});
     const handle = { stat: async () => ({ size: 10 }), read: async () => ({ bytesRead: 10 }), close };
     handle[failing] = async () => { throw Error('EIO'); };
-    const openLog = async file => (file === '/saved/out.txt' ? handle : null);
-    const result = await finalize(null, { resultText: `TOKEN=${fixture}`, savedOutputPath: '/saved/out.txt', openLog });
+    const result = await finalize(null, { resultText: `TOKEN=${fixture}`, savedOutputPath: '/saved/out.txt', openSaved: async () => handle });
     expect(result.payload.snippet).toContain('withheld');
     expect(JSON.stringify(result)).not.toContain(fixture);
     expect(close).toHaveBeenCalledTimes(1);

@@ -153,7 +153,7 @@ import os from 'os';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { createLiveOutputStore, sweepOrphanedLogs } from './lib/live-output.js';
 import { createToolStreamPump, toolOutputSnippet, decodeByteExact } from './lib/tool-stream-pump.js';
-import { bashResultRecord } from './lib/bash-result-record.js';
+import { bashResultRecord, openSavedOutput } from './lib/bash-result-record.js';
 import { computeEditDiff } from './lib/edit-diff.js';
 import { resolveShareTarget } from './lib/share-target.js';
 import { createInteractiveSession } from './lib/interactive-session.js';
@@ -9018,9 +9018,10 @@ function finalizeToolStreamEntry(key, entry, { exitCode = null, denied = false, 
       // Only the user's own file at that name counts as the log
       // (lib/live-log-dir.js openOwnLiveLog); anything else reads as no log.
       // With no tee log (auto mode runs the command unwrapped), the full
-      // output Claude saved for a long result is read the same way.
+      // output Claude saved for a long result is read the same way, from
+      // Claude's own tool-results folder only.
       const handle = await openOwnLiveLog(entry.logPath)
-        ?? (savedOutputPath ? await openOwnLiveLog(savedOutputPath) : null);
+        ?? (savedOutputPath ? await openSavedOutput(savedOutputPath) : null);
       if (handle) {
         try {
           const st = await handle.stat();
