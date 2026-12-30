@@ -282,7 +282,7 @@ import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
 import { chatWorkFeatures, createChatWork } from './lib/chat-work.js';
 import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime, peopleChatWorkEnabled } from './lib/people-chat-bridge.js';
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
-import { createPeopleChatSignInCard } from './lib/people-chat-sign-in.js';
+import { createPeopleChatBlockedCard, createPeopleChatSignInCard } from './lib/people-chat-sign-in.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
 import { createSessionStateLatch } from './lib/journal-session-state.js';
 import { createBackgroundScanner, backgroundScanEligible, BACKGROUND_SETTLE_MS } from './lib/background-scan.js';
@@ -1848,6 +1848,7 @@ const peopleChats = createPeopleChatBridge({
     journalPublisher.refreshFeatures();
   },
   onSignIn: (kind, reason) => { void peopleChatSignInCard?.need(kind, reason); },
+  onBlocked: reason => { void peopleChatBlockedCard?.need(reason); },
 });
 // Tells the user, and nobody else, that a Codex people chat agent waits for
 // its sign-in (lib/people-chat-sign-in.js).
@@ -1855,6 +1856,11 @@ const peopleChatSignInCard = peopleChatAgent !== 'codex' ? null : createPeopleCh
   client: itemsClient, convoId: JOURNAL_CONTROL_CONVO_ID, box: loginBoxName,
   file: path.join(bridgeStateDir(), 'people-chat-sign-in-card.json'),
   signIn: (...args) => peopleChatLogin(...args),
+});
+const peopleChatBlockedCard = peopleChatAgent !== 'codex' ? null : createPeopleChatBlockedCard({
+  client: itemsClient, convoId: JOURNAL_CONTROL_CONVO_ID, box: loginBoxName,
+  file: path.join(bridgeStateDir(), 'people-chat-blocked-card.json'),
+  check: () => peopleChats.checkSignIn({ signedIn: false }),
 });
 
 function peopleChatHelloFeatures() {
@@ -14742,7 +14748,7 @@ const journalInputConsumer = createJournalInputConsumer({
   routeControlItem: (payload) => {
     if (!peopleChatSignInCard) return;
     journalPublisher.flushCursor(); // no second code after a restart
-    peopleChatSignInCard.onItem(payload);
+    if (!peopleChatSignInCard.onItem(payload)) peopleChatBlockedCard.onItem(payload);
   },
   findSessionByConvoId: findSessionByClaudeSessionId,
   routeTextToSession: journalOnText,

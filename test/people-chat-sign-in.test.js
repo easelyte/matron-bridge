@@ -3,14 +3,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPeopleChatSignIn } from '../lib/codex-controls.js';
-import { createPeopleChatSignInCard } from '../lib/people-chat-sign-in.js';
+import { createPeopleChatBlockedCard, createPeopleChatSignInCard } from '../lib/people-chat-sign-in.js';
 
 it('is wired to the bridge, only for a Codex agent', () => {
   const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
   expect(index).toContain('onSignIn: (kind, reason) => { void peopleChatSignInCard?.need(kind, reason); },');
   expect(index).toContain("const peopleChatSignInCard = peopleChatAgent !== 'codex' ? null : createPeopleChatSignInCard({");
   expect(index).toContain('signIn: signInCodexPeopleChat, onSignedIn: () => peopleChats.checkSignIn(),');
-  expect(index).toMatch(/routeControlItem: \(payload\) => \{[^}]*peopleChatSignInCard\.onItem\(payload\);/);
+  expect(index).toContain('onBlocked: reason => { void peopleChatBlockedCard?.need(reason); },');
+  expect(index).toContain('check: () => peopleChats.checkSignIn({ signedIn: false }),');
+  expect(index).toMatch(/routeControlItem: \(payload\) => \{[^}]*peopleChatSignInCard\.onItem\(payload\)\) peopleChatBlockedCard\.onItem\(payload\);/);
 });
 
 describe('the card that asks for a people chat sign-in', () => {
@@ -117,6 +119,28 @@ describe('the card that asks for a people chat sign-in', () => {
     f.card.onItem(tap('it_1', 'New code'));
     await settled(() => expect(f.said().at(-1).body).toContain('Remove /state/auth.json.'));
     expect(f.attempts[0].cancel).toHaveBeenCalled();
+  });
+
+  it('says why a start was refused and checks again on a tap', async () => {
+    const client = journal();
+    const results = [{ ok: false, problem: 'Codex loaded a hook.' }, { ok: false, problem: null }, { ok: true, problem: null }];
+    const card = createPeopleChatBlockedCard({ client, convoId: 'bridge-sample', box: () => 'sample-box', file, check: async () => results.shift(), retryMs: 1, log: { warn: vi.fn() } });
+    await card.need('Codex loaded a hook.');
+    await card.need('Codex loaded a hook.');
+    expect(client.create).toHaveBeenCalledTimes(1);
+    expect(client.create.mock.calls[0][0]).toMatchObject({ title: 'Codex can’t start for your chats with people', actions: ['Check again'], private: true, awaiting: 'user' });
+    expect(client.create.mock.calls[0][0].body).toContain('Codex loaded a hook.');
+    const said = () => client.comment.mock.calls.map(([, body]) => body);
+    expect(card.onItem(tap('it_1', 'Sign in'))).toBe(true);
+    await settled(() => expect(said().at(-1)).toEqual({ body: expect.stringContaining('Tap Check again'), actions: ['Check again'] }));
+    expect(results).toHaveLength(3);
+    card.onItem(tap('it_1', 'Check again'));
+    await settled(() => expect(said().at(-1)).toEqual({ body: 'Still not working. Codex loaded a hook.', actions: ['Check again'] }));
+    card.onItem(tap('it_1', 'Check again'));
+    await settled(() => expect(said().at(-1).body).toMatch(/^Still not working\. The check did not finish/));
+    card.onItem(tap('it_1', 'Check again'));
+    await settled(() => expect(client.items.get('it_1').state).toBe('closed'));
+    expect(client.close.mock.calls[0][1].comment).toContain('starts again');
   });
 
   it('names what is in the way, once for each reason', async () => {

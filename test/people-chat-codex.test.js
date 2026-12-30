@@ -452,7 +452,7 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
       { allowedWebSearchModes: ['disabled'], featureRequirements: { apps: false }, allowLocal: true }]) expect(checkCodexChatRules(rules)).toBeNull();
     for (const rules of [{ hooks: { PreToolUse: [] } }, { featureRequirements: { shell_tool: true } }, { allowedSandboxModes: ['danger-full-access'] },
       { allowedApprovalPolicies: ['on-request'] }, { allowedWebSearchModes: ['live'] }, { allowLocal: false }, { otel: {} }, { modelProviders: {} },
-      { constructor: 'x' }, { somethingNew: 'x' }]) expect(checkCodexChatRules(rules)).toMatch(/managed Codex settings/);
+      { constructor: 'x' }, { somethingNew: 'x' }]) expect(checkCodexChatRules(rules).message).toMatch(/managed Codex settings/);
   });
 
   it('needs a sign-in of its own and never takes a shared one', async () => {
@@ -526,6 +526,67 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     expect(f.warnings()).toContain('not signed in to Codex');
     // The version is fine: signing in is all that is missing.
     expect(fs.existsSync(path.join(fixture.stateDir, 'people-chat-versions.json'))).toBe(false);
+  });
+
+  describe('telling the person what else is in the way', () => {
+    const folder = () => path.join(home, 'skills', 'deploy');
+
+    it('names a skill file and what helps, until a start works', async () => {
+      behave({ version: '0.177.1' });
+      const [onBlocked, onSignIn] = [vi.fn(), vi.fn()];
+      const f = setup({ onBlocked, onSignIn });
+      expect(await f.bridge.capability()).toBe(true);
+      expect(onBlocked.mock.calls).toEqual([[null]]);
+      fs.mkdirSync(folder(), { recursive: true });
+      fs.writeFileSync(path.join(folder(), 'SKILL.md'), 'x');
+      expect(await f.bridge.start(chat)).toBe(false);
+      const [[text]] = onBlocked.mock.calls.slice(-1);
+      expect(text).toContain(path.join(folder(), 'SKILL.md'));
+      expect(text).toContain('update Codex to 0.179.0');
+      // It is not about the sign-in, and says so again while it lasts.
+      expect(f.bridge.signedOut()).toBe(false);
+      expect(onSignIn.mock.calls.flat().filter(Boolean)).toEqual([]);
+      expect(await f.bridge.checkSignIn({ signedIn: false })).toEqual({ ok: false, problem: text });
+      expect(onBlocked).toHaveBeenLastCalledWith(text);
+      fs.renameSync(path.join(home, 'skills'), path.join(base, 'old-skills'));
+      expect(await f.bridge.checkSignIn({ signedIn: false })).toEqual({ ok: true, problem: null });
+      expect(onBlocked).toHaveBeenLastCalledWith(null);
+    });
+
+    it.each([
+      ['a company rule', { requirements: { hooks: { PreToolUse: [] } } }, /organi[sz]ation.*hooks.*admin/],
+      ['settings for the whole computer', { layers: [{ name: { type: 'system', file: '/etc/codex/config.toml' }, config: { notify: ['x'] } }] }, /\/etc\/codex\/config\.toml/],
+      ['a hook', { hooks: [{ eventName: 'preToolUse' }] }, /Codex loaded a hook/],
+      ['a version that is too old', { version: '0.177.0' }, /0\.177\.0 is too old.*0\.177\.1/],
+    ])('says it in plain words for %s', async (_name, behaviour, words) => {
+      behave(behaviour);
+      const onBlocked = vi.fn();
+      const f = setup({ onBlocked });
+      expect(await f.bridge.capability()).toBe(false);
+      expect(onBlocked).toHaveBeenLastCalledWith(expect.stringMatching(words));
+    });
+
+    it('waits for a second failure in a row when Codex did not answer', async () => {
+      const onBlocked = vi.fn();
+      const f = setup({ onBlocked });
+      expect(await f.bridge.capability()).toBe(true);
+      behave({ requirements: 'crashes' });
+      expect(await f.bridge.start(chat)).toBe(false);
+      expect(onBlocked.mock.calls.flat().filter(Boolean)).toEqual([]);
+      expect(await f.bridge.start(chat)).toBe(false);
+      expect(onBlocked).toHaveBeenLastCalledWith(expect.stringContaining('Codex did not start'));
+    });
+
+    it('leaves a missing sign-in to its own card', async () => {
+      behave({ signedOut: true });
+      const onBlocked = vi.fn();
+      const f = setup({ onBlocked });
+      await f.bridge.capability();
+      await f.bridge.capability();
+      expect(onBlocked).not.toHaveBeenCalled();
+      expect(await f.bridge.checkSignIn({ signedIn: false })).toMatchObject({ ok: false });
+      expect(f.bridge.signedOut()).toBe(true);
+    });
   });
 
   describe('telling the person about the sign-in', () => {
@@ -675,7 +736,7 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     it('looks at the agent itself after a sign-in, not at an older result', async () => {
       const f = await started();
       behave({ hooks: [{ eventName: 'preToolUse' }] });
-      expect(await f.bridge.checkSignIn()).toEqual({ ok: false, problem: 'Codex loaded a hook' });
+      expect(await f.bridge.checkSignIn()).toEqual({ ok: false, problem: expect.stringContaining('Codex loaded a hook') });
       expect(f.bridge.cachedCapability()).toBe(false);
       behave({ signedOut: true });
       expect(await f.bridge.checkSignIn()).toEqual({ ok: false, problem: 'the people chat agent is not signed in to Codex' });

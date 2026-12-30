@@ -124,7 +124,7 @@ const handlers = {
   'config/read': () => ({ config: { sandbox_mode: config.sandbox_mode && JSON.parse(config.sandbox_mode), approval_policy: config.approval_policy && JSON.parse(config.approval_policy), ...read().loaded }, layers: read().layers ?? [
     { name: { type: 'sessionFlags' }, config }, { name: { type: 'user', file: path.join(process.env.CODEX_HOME, 'config.toml') }, config: {} },
     { name: { type: 'system', file: '/etc/codex/config.toml' }, config: {} }] }),
-  'configRequirements/read': () => ({ requirements: read().requirements ?? null }),
+  'configRequirements/read': () => read().requirements === 'crashes' ? process.exit(1) : ({ requirements: read().requirements ?? null }),
   'model/list': () => ({ data: ['model-a', 'model-b'].map(model => ({ model, isDefault: model === (!catalog && read().accountModel || 'model-a') })), nextCursor: null, ...read().models }),
   'thread/start': params => {
     note({ thread: params });
