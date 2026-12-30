@@ -279,7 +279,8 @@ import {
 } from './lib/show-file.js';
 import { processShowFile } from './lib/show-file-handler.js';
 import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
-import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError } from './lib/people-chat-bridge.js';
+import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime } from './lib/people-chat-bridge.js';
+import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
 import { createSessionStateLatch } from './lib/journal-session-state.js';
 import { createBackgroundScanner, backgroundScanEligible, BACKGROUND_SETTLE_MS } from './lib/background-scan.js';
@@ -385,7 +386,7 @@ import { trimChatHistory, compactIdleRecords } from './lib/chat-history-cap.js';
 import { codexBridgeInstructions, codexMcpPlan } from './lib/codex-mcp.js';
 import { createMcpSecretStore, referencedSecretNames, skippedExtraNotice, validateMcpExtras } from './lib/mcp-secrets.js';
 import { toolRoleFor } from './lib/tool-roles.js';
-import { handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
+import { createPeopleChatSignIn, handleCodexControl, isCodexAuthError, offerCodexBuild, listCodexThreads, mergeCodexThreads } from './lib/codex-controls.js';
 import { createCodexAccountReader, codexSessionOptions } from './lib/codex-account.js';
 import { withCodexProviderKeys, restrictedModelRefusal, startableCodexModel } from './lib/codex-providers.js';
 import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
@@ -1814,7 +1815,8 @@ const bridgePlugins = await loadBridgePlugins({
   forbiddenDirs: [DEFAULT_WORKDIR, ...Object.values(loadPersistedSessions()).map((r) => r?.workdir).filter(Boolean)],
 });
 
-const peopleChatEnabled = process.env.MATRON_PEOPLE_CHAT_AGENT === '1';
+const peopleChatAgent = peopleChatRuntime();
+const peopleChatEnabled = peopleChatAgent !== null;
 let peopleChatCapability = false;
 const peopleChats = createPeopleChatBridge({
   apiPort: API_PORT,
@@ -1830,7 +1832,7 @@ const peopleChats = createPeopleChatBridge({
 
 function peopleChatHelloFeatures() {
   peopleChatCapability = peopleChats.cachedCapability();
-  return peopleChatFeatures(peopleChatCapability);
+  return peopleChatFeatures(peopleChatCapability, peopleChatAgent);
 }
 
 function onPeopleChatFrame(frame) {
@@ -9430,6 +9432,10 @@ function fetchUsageLimitsText(cwd) {
 const CODEX_MODEL_FLAG_REFUSAL =
   '--model selects a Claude model alias and is Claude-only. Start Codex without --model, then use /model <model-id> in the new conversation (or /model default for your Codex config default).';
 
+const peopleChatLogin = createPeopleChatSignIn({
+  signIn: signInCodexPeopleChat, onSignedIn: () => peopleChats.retryOnActivity(),
+});
+
 function runCodexControl(session, text, reply) {
   return handleCodexControl(session, text, {
     beforeDispatch: () => journalPublisher.flushCursor(),
@@ -9437,6 +9443,7 @@ function runCodexControl(session, text, reply) {
     status: journalStatus,
     persist: extra => persistSession(session.roomId, session.claudeSessionId, session.workdir, session.originRoomId, extra),
     send: body => sendTextToSession(session, body, { skipJournalMirror: true }),
+    ...(peopleChatAgent === 'codex' ? { peopleChatSignIn: peopleChatLogin } : {}),
   });
 }
 

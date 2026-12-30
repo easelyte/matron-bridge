@@ -771,8 +771,9 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     expect(peopleChatFeatures(true)).toEqual(['people_chat', 'people_chat_to']);
     expect(peopleChatFeatures(false)).toEqual([]);
     const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-    expect(index).toContain('return peopleChatFeatures(peopleChatCapability);');
-    expect(index).not.toContain("'people_chat_to'");
+    expect(peopleChatFeatures(true, 'codex')).toEqual(['people_chat', 'people_chat_to', 'people_chat_codex']);
+    expect(peopleChatFeatures(false, 'codex')).toEqual([]);
+    expect(index).toContain('return peopleChatFeatures(peopleChatCapability, peopleChatAgent);');
   });
 
   it('gives each turn its exact words and names the reader of every message', async () => {

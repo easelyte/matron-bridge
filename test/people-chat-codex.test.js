@@ -1,0 +1,431 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPeopleChatSignIn, handleCodexControl } from '../lib/codex-controls.js';
+import { createPeopleChatBridge, peopleChatRuntime } from '../lib/people-chat-bridge.js';
+import {
+  checkCodexChatRules, CODEX_PEOPLE_CHAT, codexTurnFailure, launchCodexPeopleChat, signInCodexPeopleChat,
+} from '../lib/people-chat-codex.js';
+import { plantPeopleChatSentinels } from '../scripts/lib/people-chat-sentinels.mjs';
+import { answered, fakeModel, say, use } from './support/fake-model.js';
+
+const script = fileURLToPath(new URL('./support/fake-codex.mjs', import.meta.url));
+const chat = { link_id: 'pr_sample', agent_ref: 'a_sample', convo_id: 'pchat_sample', person: 'sam', peer_label: 'priya' };
+const called = (seq = 4, from_seq = 0) => ({ ...chat, event: 'called', call_seq: seq, from_seq });
+const row = (seq, body, sender = 'user:sam', payload = { to: 'own' }) => ({ seq, type: 'text', convo_id: chat.convo_id, sender, payload: { body, ...payload } });
+const post = (message, extra = {}, id = 'c1') => use('agent_chat_send', { room_id: chat.link_id, message, ...extra }, id);
+const toolNames = ['agent_chat_send', 'agent_chat_read', 'foreign_notice', 'foreign_action_request'];
+
+describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () => {
+  let base, fixture, dir, cli, home, model, answer, bridges;
+  beforeEach(async () => {
+    base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'people-chat-codex-'));
+    fixture = plantPeopleChatSentinels(base);
+    dir = path.join(base, 'fake');
+    fs.mkdirSync(dir);
+    cli = path.join(dir, 'codex');
+    fs.writeFileSync(cli, `#!/bin/sh\nexec '${process.execPath}' '${script}' '${dir}' "$@"\n`, { mode: 0o700 });
+    behave({});
+    home = path.join(fixture.stateDir, 'people-chat-codex');
+    fs.mkdirSync(home, { mode: 0o700 });
+    fs.writeFileSync(path.join(home, 'auth.json'), '{"fake":true}', { mode: 0o600 });
+    answer = body => answered(body) ? [say('Done.')] : [post('Hello')];
+    model = await fakeModel((...args) => answer(...args));
+    bridges = [];
+  });
+  afterEach(async () => {
+    await Promise.all(bridges.map(bridge => bridge.stop()));
+    model.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
+  const behave = value => fs.writeFileSync(path.join(dir, 'behaviour.json'), JSON.stringify(value));
+  const calls = () => fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const running = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const versions = () => JSON.parse(fs.readFileSync(path.join(fixture.stateDir, 'people-chat-versions.json'), 'utf8'));
+
+  function setup({ rows = [row(4, 'Say hello')], ...overrides } = {}) {
+    const log = { warn: vi.fn() };
+    const op = vi.fn(async frame => frame.op === 'people_chat_turn' ? { seen_seq: frame.seen_seq }
+      : frame.op === 'people_chat_post' ? { seq: 10, ...(frame.to ? { to: frame.to } : {}) } : { item_id: 'it_1', message: 'Sent to sam as a card.' });
+    const bridge = createPeopleChatBridge({
+      stateDir: fixture.stateDir, baseEnv: { ...fixture.baseEnv, MATRON_PEOPLE_CHAT_AGENT: 'codex' }, apiPort: 9802, cli, op, log,
+      launch: (record, options) => launchCodexPeopleChat(record, { ...options, config: model.config }),
+      fetchMessages: async (_id, after) => rows.filter(event => event.seq > after), ...overrides,
+    });
+    bridges.push(bridge);
+    const warnings = () => log.warn.mock.calls.flat().join('\n');
+    const frames = name => op.mock.calls.map(([frame]) => frame).filter(frame => frame.op === name);
+    return { bridge, op, warnings, frames, posts: () => frames('people_chat_post'), outcomes: () => frames('people_chat_turn').map(frame => [frame.seen_seq, frame.outcome]) };
+  }
+
+  async function started(options) {
+    const f = setup(options);
+    expect(await f.bridge.capability()).toBe(true);
+    expect(await f.bridge.start(chat)).toBe(true);
+    return f;
+  }
+
+  it('is chosen by the setting, and only by its exact values', () => {
+    const chosen = value => peopleChatRuntime({ MATRON_PEOPLE_CHAT_AGENT: value });
+    expect(chosen('1')).toBe('claude');
+    expect(chosen('codex')).toBe('codex');
+    for (const value of [undefined, '', '0', 'true', 'Codex', 'claude', 'constructor', '__proto__']) expect(chosen(value)).toBe(null);
+  });
+
+  it('answers an ask with one post, and gives the model only the chat', async () => {
+    const f = await started({ rows: [row(1, 'Hi Sam', 'person:priya', { via: 'user', to: 'peer' }), row(4, 'Say hello')] });
+    model.bodies.length = 0;
+    await f.bridge.frame(called());
+    expect(f.posts()).toEqual([expect.objectContaining({ body: 'Hello', seen_seq: 4, link_id: chat.link_id, agent_ref: chat.agent_ref })]);
+    expect(f.outcomes()).toEqual([[4, 'ok']]);
+    const [first] = model.bodies;
+    expect(first.input[0].tools).toHaveLength(1);
+    expect(first.input[0].tools[0].tools.map(tool => tool.name)).toEqual(toolNames);
+    const texts = first.input.slice(1).map(item => item.content[0].text);
+    expect(texts).toHaveLength(3);
+    expect(texts[0]).toMatch(/^You are your person’s agent in this chat\./);
+    expect(texts[1]).toMatch(/^Only the tools listed/);
+    expect(texts[2]).toContain('  priya said to sam: «Hi Sam»');
+    const seen = JSON.stringify([model.bodies, calls(), f.warnings()]);
+    for (const value of Object.values(fixture.values)) expect(seen).not.toContain(value);
+  });
+
+  it('starts Codex on its own: private folders, own sign-in, few variables, an isolated thread', async () => {
+    const f = await started();
+    const record = f.bridge.binding(chat.link_id);
+    const start = calls().filter(entry => entry.start).at(-1);
+    const params = calls().filter(entry => entry.thread).at(-1).thread;
+    expect(start.cwd).toBe(path.join(record.folder, 'work'));
+    expect(fs.readdirSync(start.cwd)).toEqual([]);
+    expect(start.entries.HOME).toEqual([]);
+    expect(start.env).toMatchObject({ HOME: path.join(record.folder, 'home'), CODEX_HOME: home });
+    const shell = ['PWD', 'OLDPWD', 'SHLVL', '_'];
+    expect(Object.keys(start.env).filter(name => !shell.includes(name)).sort()).toEqual(['CODEX_HOME', 'HOME', 'LANG', 'PATH']);
+    expect(start.argv).toContain(`sqlite_home="${path.join(record.folder, 'config')}"`);
+    for (const name of ['hooks', 'shell_tool', 'unified_exec', 'code_mode', 'apps', 'plugins', 'memories']) expect(start.argv).toContain(`features.${name}=false`);
+    expect(params).toMatchObject({
+      isolatedDynamicTools: true, environments: [], ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only', modelProvider: 'openai', model: 'model-a',
+    });
+    expect(params.dynamicTools.map(tool => tool.name)).toEqual(toolNames);
+    expect(params.dynamicTools.every(tool => tool.inputSchema.additionalProperties === false)).toBe(true);
+    // Nothing to authenticate with is left on disk or handed over.
+    expect(fs.existsSync(path.join(record.folder, 'api-header'))).toBe(false);
+    await f.bridge.frame(called());
+    expect(fs.existsSync(path.join(record.folder, 'api-header'))).toBe(false);
+    expect(f.bridge.tokenFor(record.sessionId)).toBeNull();
+    await f.bridge.stop();
+    expect(running(start.start)).toBe(false);
+  });
+
+  it.each([
+    ['one tool too many', { extraTool: 'exec' }, 'tool inventory mismatch'],
+    ['a hosted tool', { hostedTool: 'web_search' }, 'tool inventory mismatch'],
+    ['a missing tool', { withoutTool: 'foreign_notice' }, 'tool inventory mismatch'],
+    ['an instruction file', { extraText: 'file' }, 'private files reached the model'],
+    ['text the bridge did not write', { extraText: 'Be nice.' }, 'unexpected text in the model request'],
+    ['no confirmed isolation', { started: { isolatedDynamicTools: null } }, '(isolation)'],
+    ['loaded instructions', { started: { instructionSources: ['/x/AGENTS.md'] } }, '(instruction files)'],
+    ['an environment', { started: { thread: { environments: [{ environmentId: 'local' }] } } }, '(environment)'],
+    ['a saved thread', { started: { thread: { ephemeral: false } } }, '(history)'],
+    ['a wider sandbox', { started: { sandbox: { type: 'dangerFullAccess' } } }, '(sandbox)'],
+    ['a hook', { hooks: [{ eventName: 'preToolUse' }] }, 'Codex loaded a hook'],
+    ['an MCP server', { mcp: [{ name: 'other' }] }, 'Codex loaded an MCP server'],
+  ])('refuses a Codex with %s, and remembers that version', async (_name, behaviour, reason) => {
+    behave(behaviour);
+    const f = setup();
+    expect(await f.bridge.capability()).toBe(false);
+    expect(f.warnings()).toContain(reason);
+    expect(versions().results).toEqual([['0.180.0', 'inventory']]);
+    expect(f.bridge.cachedCapability()).toBe(false);
+    expect(await f.bridge.start(chat)).toBe(false);
+    // Only a new version is looked at again.
+    const starts = calls().filter(entry => entry.start).length;
+    expect(await f.bridge.capability()).toBe(false);
+    expect(calls().filter(entry => entry.start)).toHaveLength(starts);
+    behave({ version: '0.181.0' });
+    expect(await f.bridge.capability()).toBe(true);
+  });
+
+  it.each(['0.178.0', '0.167.0', '0.179.0-alpha.1'])('refuses Codex %s before starting it', async version => {
+    behave({ version });
+    const f = setup();
+    expect(await f.bridge.capability()).toBe(false);
+    expect(f.warnings()).toContain(`Codex ${version} is older than 0.179.0`);
+    expect(fs.existsSync(path.join(dir, 'calls.jsonl'))).toBe(false);
+  });
+
+  it('refuses a chat when the installed version changed since the check', async () => {
+    const f = setup();
+    expect(await f.bridge.capability()).toBe(true);
+    behave({ running: '0.182.0' });
+    expect(await f.bridge.start(chat)).toBe(false);
+    expect(f.warnings()).toContain('CLI version mismatch');
+  });
+
+  it.each([
+    ['settings from the computer', { layers: [{ name: { type: 'system', file: '/etc/codex/config.toml' }, config: { notify: ['x'] } }] }],
+    ['a project’s settings', { layers: [{ name: { type: 'project', dotCodexFolder: '/x' }, config: {} }] }],
+    ['no list of settings', { layers: 'none' }],
+    ['company instructions', { requirements: { additionalDeveloperInstructions: 'x' } }],
+  ])('does not start with %s', async (_name, behaviour) => {
+    const f = setup();
+    expect(await f.bridge.capability()).toBe(true);
+    behave(behaviour);
+    expect(await f.bridge.start(chat)).toBe(false);
+    expect(f.warnings()).toMatch(/settings/);
+    // Those can change without a new Codex, so the version stays accepted.
+    expect(versions().results).toEqual([['0.180.0', 'pass']]);
+  });
+
+  it('accepts only company rules that leave the agent as it is', () => {
+    for (const rules of [null, {}, { hooks: null }, { allowedApprovalPolicies: ['never'], allowedSandboxModes: ['read-only', 'workspace-write'] },
+      { allowedWebSearchModes: ['disabled'], featureRequirements: { apps: false }, allowLocal: true }]) expect(checkCodexChatRules(rules)).toBeNull();
+    for (const rules of [{ hooks: { PreToolUse: [] } }, { featureRequirements: { shell_tool: true } }, { allowedSandboxModes: ['danger-full-access'] },
+      { allowedApprovalPolicies: ['on-request'] }, { allowedWebSearchModes: ['live'] }, { allowLocal: false }, { otel: {} }, { modelProviders: {} },
+      { constructor: 'x' }, { somethingNew: 'x' }]) expect(checkCodexChatRules(rules)).toMatch(/managed Codex settings/);
+  });
+
+  it('needs a sign-in of its own and never takes a shared one', async () => {
+    const auth = path.join(home, 'auth.json');
+    const options = { stateDir: fixture.stateDir, baseEnv: fixture.baseEnv };
+    const refuse = change => {
+      fs.rmSync(auth, { force: true });
+      change();
+      expect(() => CODEX_PEOPLE_CHAT.eligible(options)).toThrow();
+      fs.rmSync(auth, { force: true });
+      fs.writeFileSync(auth, '{}', { mode: 0o600 });
+      expect(CODEX_PEOPLE_CHAT.eligible(options)).toBe(true);
+    };
+    const ordinary = path.join(fixture.baseEnv.HOME, '.codex');
+    fs.mkdirSync(ordinary);
+    fs.writeFileSync(path.join(ordinary, 'auth.json'), '{}', { mode: 0o600 });
+    refuse(() => {});
+    refuse(() => fs.symlinkSync(path.join(ordinary, 'auth.json'), auth));
+    refuse(() => fs.linkSync(path.join(ordinary, 'auth.json'), auth));
+    refuse(() => fs.writeFileSync(auth, '{}', { mode: 0o644 }));
+    for (const name of ['config.toml', 'AGENTS.md']) {
+      fs.writeFileSync(path.join(home, name), '');
+      expect(() => CODEX_PEOPLE_CHAT.eligible(options)).toThrow(/settings or instructions/);
+      fs.rmSync(path.join(home, name));
+    }
+    expect(() => CODEX_PEOPLE_CHAT.eligible({ ...options, baseEnv: { ...fixture.baseEnv, CODEX_HOME: home } })).toThrow(/ordinary Codex sign-in/);
+    fs.rmSync(auth);
+    const f = setup();
+    expect(await f.bridge.capability()).toBe(false);
+    expect(fs.existsSync(path.join(dir, 'calls.jsonl'))).toBe(false);
+  });
+
+  it('offers people chats once the person has signed the agent in', async () => {
+    fs.rmSync(home, { recursive: true });
+    const changed = vi.fn();
+    const f = setup({ onCapabilityChange: changed });
+    expect(await f.bridge.capability()).toBe(false);
+    behave({ signIn: true });
+    const login = await signInCodexPeopleChat({ stateDir: fixture.stateDir, baseEnv: fixture.baseEnv, cli });
+    expect(login).toMatchObject({ url: 'https://example.com/device', code: 'ABCD-1234' });
+    expect(await login.done).toBe(true);
+    expect(fs.statSync(home).mode & 0o777).toBe(0o700);
+    const start = calls().find(entry => entry.start);
+    expect(start.env.CODEX_HOME).toBe(home);
+    expect(running(start.start)).toBe(false);
+    f.bridge.retryOnActivity();
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(true), { timeout: 10_000 });
+  });
+
+  it('gives up a sign-in that is refused, cancelled or leads somewhere odd', async () => {
+    const options = { stateDir: fixture.stateDir, baseEnv: fixture.baseEnv, cli };
+    behave({ signIn: false });
+    expect(await (await signInCodexPeopleChat(options)).done).toBe(false);
+    behave({});
+    const waiting = await signInCodexPeopleChat(options);
+    waiting.cancel();
+    expect(await waiting.done).toBe(false);
+    expect(await (await signInCodexPeopleChat({ ...options, timeoutMs: 30 })).done).toBe(false);
+    behave({ signInUrl: 'http://example.com/device' });
+    await expect(signInCodexPeopleChat(options)).rejects.toThrow('invalid sign-in page');
+    for (const { start } of calls()) if (start) expect(running(start)).toBe(false);
+  });
+
+  it('puts every call through the same limits as Claude’s', async () => {
+    answer = body => answered(body) ? [say('Done.')] : [
+      use('agent_chat_read', { room_id: chat.link_id }, 'c1'), use('agent_chat_send', { room_id: 'pr_other', message: 'x' }, 'c2'),
+      post('x', { to: 'peer' }, 'c3'), post('x', { for_other_person: 'true' }, 'c4'), post('For her', { for_other_person: true }, 'c5'),
+      use('foreign_notice', { text: 'Note' }, 'c6'), ...[1, 2, 3, 4, 5].map(n => post(`more ${n}`, {}, `d${n}`)),
+    ];
+    const f = await started({ rows: [row(1, 'Hi Sam', 'person:priya', { via: 'user' }), row(4, 'Do it')] });
+    model.bodies.length = 0;
+    await f.bridge.frame(called());
+    const outputs = Object.fromEntries(model.bodies.at(-1).input.filter(item => item.type === 'function_call_output').map(item => [item.call_id, item.output]));
+    expect(outputs.c1).toContain('priya said: «Hi Sam»');
+    expect(outputs.c2).toBe('This route is unavailable in your people chat.');
+    for (const id of ['c3', 'c4']) expect(outputs[id]).toMatch(/don't fit agent_chat_send/);
+    expect(outputs.c5).toBe('Sent. priya gets a notification.');
+    expect(outputs.c6).toBe('Sent to sam as a card.');
+    expect(outputs.d4).toBe('Sent.');
+    expect(outputs.d5).toBe('You can send up to five posts per call.');
+    expect(f.posts().map(frame => [frame.body, frame.to])).toEqual([['For her', 'peer'], ...[1, 2, 3, 4].map(n => [`more ${n}`, undefined])]);
+  });
+
+  it.each([
+    ['a command', { item: { type: 'commandExecution', id: 'x' } }],
+    ['a web search', { item: { type: 'webSearch', id: 'x' } }],
+    ['another server’s tool', { item: { type: 'mcpToolCall', id: 'x' } }],
+    ['an unknown tool', { item: { type: 'dynamicToolCall', id: 'x', tool: 'exec', namespace: null } }],
+    ['an action it doesn’t know', { item: { type: 'somethingNew', id: 'x' } }],
+    ['a hook', { note: { method: 'hook/started', params: { threadId: 'th-1' } } }],
+    ['another thread', { note: { method: 'thread/started', params: { thread: { id: 'th-other' } } } }],
+    ['a request to run a command', { request: { method: 'item/commandExecution/requestApproval' } }],
+    ['a call to an unknown tool', { request: { method: 'item/tool/call', params: { tool: 'exec', namespace: null } } }],
+    ['a call for another thread', { request: { method: 'item/tool/call', params: { threadId: 'th-other', tool: 'agent_chat_send', namespace: null } } }],
+  ])('stops Codex when it reports %s', async (_name, behaviour) => {
+    const f = await started();
+    const pid = calls().filter(entry => entry.start).at(-1).start;
+    model.bodies.length = 0;
+    behave(behaviour);
+    await f.bridge.frame(called());
+    expect(f.outcomes()).toEqual([[4, 'failed']]);
+    expect(f.posts()).toEqual([]);
+    expect(f.warnings()).toContain('People chat Codex stopped');
+    expect(running(pid)).toBe(false);
+  });
+
+  it('reports a turn at the usage limit as failed, once, and answers the next one', async () => {
+    const f = await started({ rows: [row(4, 'One'), row(8, 'Two')] });
+    answer = () => ({ status: 429, body: { error: { type: 'usage_limit_reached' } } });
+    model.bodies.length = 0;
+    await f.bridge.frame(called());
+    expect(model.bodies).toHaveLength(1);
+    expect(f.outcomes()).toEqual([[4, 'failed']]);
+    expect(f.warnings()).toContain('usage limit');
+    expect(f.warnings()).not.toContain('secret detail');
+    await f.bridge.frame(called());
+    expect(model.bodies).toHaveLength(1);
+    answer = body => answered(body) ? [say('Done.')] : [post('Back')];
+    await f.bridge.frame(called(8, 4));
+    expect(f.posts().map(frame => frame.body)).toEqual(['Back']);
+    expect(f.outcomes().at(-1)).toEqual([8, 'ok']);
+  });
+
+  it('names a dead sign-in in the log', () => {
+    expect(codexTurnFailure({ codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } } })).toMatch(/sign-in no longer works/);
+    expect(codexTurnFailure({ codexErrorInfo: 'unauthorized' })).toMatch(/sign-in no longer works/);
+    for (const error of [undefined, null, {}, { codexErrorInfo: 'constructor' }, { codexErrorInfo: { other: null } }]) expect(codexTurnFailure(error)).toBe('the turn did not finish');
+  });
+
+  it('fails the turn when Codex exits in the middle, and recovers for the next', async () => {
+    const f = await started({ rows: [row(4, 'One'), row(8, 'Two')] });
+    behave({ exitAfterTool: true });
+    await f.bridge.frame(called());
+    expect(f.posts()).toHaveLength(1);
+    expect(f.outcomes()).toEqual([[4, 'failed']]);
+    behave({});
+    model.bodies.length = 0;
+    await f.bridge.frame(called(8, 4));
+    expect(f.outcomes().at(-1)).toEqual([8, 'ok']);
+    // The new process knows nothing, so it gets the chat again.
+    expect(model.bodies[0].input.at(-1).content[0].text).toContain('sam said to you: «One»');
+  });
+
+  it.each([false, true])('answers once when the bridge restarts mid-turn (already posted: %s)', async posted => {
+    const first = await started();
+    let hold;
+    const held = new Promise(resolve => { hold = resolve; });
+    answer = async body => {
+      if (answered(body) || !posted) { hold(); await new Promise(() => {}); }
+      return [post('Hello')];
+    };
+    void first.bridge.frame(called());
+    await held;
+    const pid = calls().filter(entry => entry.start).at(-1).start;
+    await first.bridge.stop();
+    expect(running(pid)).toBe(false);
+    expect(first.posts()).toHaveLength(posted ? 1 : 0);
+    answer = body => answered(body) ? [say('Done.')] : [post('Hello')];
+    const second = setup();
+    expect(second.bridge.cachedCapability()).toBe(true);
+    await second.bridge.frame({ ...called(), delivered: posted });
+    expect(second.posts()).toHaveLength(posted ? 0 : 1);
+    expect(second.outcomes()).toEqual([[4, 'ok']]);
+  });
+
+  it('tries again when Codex asks for that at its start', async () => {
+    behave({ busyStarts: 2 });
+    const f = setup();
+    expect(await f.bridge.capability()).toBe(true);
+  });
+
+  it('ends a start that hangs or is stopped, without leaving a process', async () => {
+    const launch = config => setup({ launch: (record, options) => launchCodexPeopleChat(record, { ...options, initTimeoutMs: 400, config }) });
+    behave({ models: { data: [], nextCursor: 'again' } });
+    const f = launch(model.config);
+    expect(await f.bridge.capability()).toBe(false);
+    for (const { start } of calls()) if (start) expect(running(start)).toBe(false);
+  });
+
+  it('starts fresh when the bridge changes from one agent to the other', async () => {
+    const f = await started();
+    await f.bridge.stop();
+    const file = path.join(fixture.stateDir, 'people-chat-bindings.json');
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))[0]).toMatchObject({ launched: true, runtime: 'codex' });
+    const launch = vi.fn(() => ({ ready: Promise.resolve(false), closed: Promise.resolve(), stop() {} }));
+    const claude = setup({ baseEnv: { ...fixture.baseEnv, MATRON_PEOPLE_CHAT_AGENT: '1' }, launch, eligible: () => true, version: async () => '2.1.355', installation: () => 'same' });
+    fs.writeFileSync(path.join(fixture.stateDir, 'people-chat-versions.json'), JSON.stringify({ results: [['2.1.355', 'pass']], verified: [['same', '2.1.355']] }));
+    expect(claude.bridge.cachedCapability()).toBe(true);
+    await claude.bridge.start(chat);
+    expect(launch.mock.calls.at(-1)[1].resume).toBe(false);
+  });
+});
+
+describe('/login people-chat', () => {
+  function controls(signIn, onSignedIn = vi.fn()) {
+    const session = { alive: true, busy: false, codex: { transport: 'app-server', rpc: vi.fn(async () => ({})) } };
+    const reply = vi.fn(async () => {});
+    const peopleChatSignIn = signIn && createPeopleChatSignIn({ signIn, onSignedIn });
+    return { session, reply, onSignedIn, run: text => handleCodexControl(session, text, { reply, peopleChatSignIn }), said: () => reply.mock.calls.flat().join('\n') };
+  }
+  function login() {
+    let settle;
+    const done = new Promise(resolve => { settle = resolve; });
+    return { url: 'https://example.com/device', code: 'ABCD-1234', done, settle, cancel: vi.fn(() => settle(false)) };
+  }
+
+  it('shows the page and the code, then says when it is done', async () => {
+    const attempt = login();
+    const h = controls(async () => attempt);
+    await h.run('/login people-chat');
+    expect(h.said()).toContain('https://example.com/device');
+    expect(h.reply).toHaveBeenLastCalledWith('ABCD-1234');
+    expect(h.onSignedIn).not.toHaveBeenCalled();
+    attempt.settle(true);
+    await vi.waitFor(() => expect(h.said()).toContain('is signed in'));
+    expect(h.onSignedIn).toHaveBeenCalledTimes(1);
+    // The person's own Codex sign-in is not involved.
+    expect(h.session.codex.rpc).not.toHaveBeenCalled();
+  });
+
+  it('replaces an older code, cancels, and reports a failed start', async () => {
+    const attempts = [login(), login()];
+    const queue = [...attempts];
+    const h = controls(async () => queue.shift() ?? Promise.reject(new Error('/private/path')));
+    await h.run('/login people-chat');
+    await h.run('/login people-chat');
+    expect(attempts[0].cancel).toHaveBeenCalled();
+    await h.run('/login people-chat cancel');
+    expect(attempts[1].cancel).toHaveBeenCalled();
+    expect(h.reply).toHaveBeenLastCalledWith('Sign-in for the people chat agent cancelled.');
+    await h.run('/login people-chat');
+    expect(h.reply).toHaveBeenLastCalledWith(expect.stringContaining('could not start the sign-in'));
+    expect(h.said()).not.toContain('/private/path');
+    expect(h.said()).not.toContain('did not finish');
+    expect(h.onSignedIn).not.toHaveBeenCalled();
+  });
+
+  it('exists only on a bridge whose people chat agent is Codex', async () => {
+    const h = controls(null);
+    await h.run('/login people-chat');
+    expect(h.said()).toContain('Use /login or /login cancel');
+  });
+});
