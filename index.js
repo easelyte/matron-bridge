@@ -17235,6 +17235,8 @@ function hydrateAgentState(session, persisted, fromAgent = otherAgent(session.ag
       summary: session.pinnedSummaryText,
       workdir: session.workdir,
     });
+    // The handoff can quote a shared document the other agent read.
+    if (getPersistedAgentState(persisted, fromAgent, history.length).usedSharedDocsRead) session.usedSharedDocsRead = true;
   }
   return state;
 }

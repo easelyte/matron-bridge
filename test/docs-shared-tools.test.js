@@ -327,6 +327,17 @@ describe('shared Docs', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves consent alone when a shared read gave the agent nothing', async () => {
+    const { call, session, fetchImpl, consent, persistSession } = setup({ session: { coordinator: true } });
+    await call('available');
+    beginTurn(session, [bridgeCause('consent_nudge')]);
+    fetchImpl.mockReturnValueOnce(json({ docs: [], next_cursor: null })).mockReturnValueOnce(json({ error: 'not_found' }, 404));
+    expect(await call('shared-read', {})).toMatchObject({ status: 200, body: { docs: [] } });
+    expect(await call('shared-read', selection)).toMatchObject({ status: 404 });
+    expect(await consent.decide(consentArgs)).toMatchObject({ status: 200 });
+    expect(persistSession).not.toHaveBeenCalled();
+  });
+
   it('blocks consent on turns that are not wholly the user’s after a shared read, across a restart', async () => {
     const { call, session, sessions, fetchImpl, consent, answer, persistSession } = setup({ session: { coordinator: true } });
     await call('available');
@@ -334,11 +345,15 @@ describe('shared Docs', () => {
     fetchImpl.mockReturnValueOnce(promise);
     beginTurn(session, [{ kind: 'reminder' }]);
     const reading = call('shared-read', selection);
-    expect(await consent.decide(consentArgs)).toEqual(consentRefused);
-    expect(await consent.list({ roomId })).toMatchObject({ status: 200 });
-    expect(answer).not.toHaveBeenCalled();
     resolve(json(document));
     expect(await reading).toMatchObject({ status: 200 });
+    expect(await consent.decide(consentArgs)).toEqual(consentRefused);
+    expect(await consent.list({ roomId })).toMatchObject({ status: 200 });
+    beginTurn(session, [own]);
+    fetchImpl.mockReturnValueOnce(json(document));
+    expect(await call('shared-read', selection)).toMatchObject({ status: 200 });
+    expect(await consent.decide(consentArgs)).toEqual(consentRefused);
+    expect(answer).not.toHaveBeenCalled();
     beginTurn(session, [own, bridgeCause('consent_nudge')]);
     expect(await consent.decide(consentArgs)).toEqual(consentRefused);
     beginTurn(session, [own]);
