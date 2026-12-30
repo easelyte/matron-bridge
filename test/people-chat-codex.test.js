@@ -385,6 +385,49 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(true), { timeout: 10_000 });
   });
 
+  describe('before it signs in', () => {
+    const ordinary = () => path.join(fixture.baseEnv.HOME, '.codex', 'auth.json');
+    const attempt = (baseEnv = fixture.baseEnv) => signInCodexPeopleChat({ stateDir: fixture.stateDir, baseEnv, cli });
+    beforeEach(() => {
+      behave({ signIn: true });
+      fs.mkdirSync(path.dirname(ordinary()), { recursive: true });
+      fs.writeFileSync(ordinary(), '{"ordinary":true}', { mode: 0o600 });
+      fs.renameSync(path.join(home, 'auth.json'), path.join(base, 'old-auth.json'));
+    });
+
+    it.each([
+      ['a symlink', () => fs.symlinkSync(ordinary(), path.join(home, 'auth.json')), 'auth.json'],
+      ['a symlink to nothing', () => fs.symlinkSync(path.join(base, 'missing.json'), path.join(home, 'auth.json')), 'auth.json'],
+      ['a hard link', () => fs.linkSync(ordinary(), path.join(home, 'auth.json')), 'auth.json'],
+      ['a folder', () => fs.mkdirSync(path.join(home, 'auth.json')), 'auth.json'],
+      ['leftover settings', () => fs.writeFileSync(path.join(home, 'config.toml'), ''), 'config.toml'],
+      ['leftover instructions', () => fs.writeFileSync(path.join(home, 'AGENTS.md'), ''), 'AGENTS.md'],
+    ])('refuses %s, names the file to remove and writes nothing', async (_name, arrange, file) => {
+      arrange();
+      const error = await attempt().catch(refusal => refusal);
+      expect(error.forPerson).toContain(`Remove ${path.join(home, file)}`);
+      expect(fs.readFileSync(ordinary(), 'utf8')).toBe('{"ordinary":true}');
+      expect(fs.existsSync(path.join(base, 'missing.json'))).toBe(false);
+      expect(fs.existsSync(path.join(dir, 'calls.jsonl'))).toBe(false);
+    });
+
+    it('refuses a folder that is a link, or the ordinary Codex folder itself', async () => {
+      await expect(attempt({ ...fixture.baseEnv, CODEX_HOME: home })).rejects.toThrow(/ordinary Codex/);
+      fs.renameSync(home, path.join(base, 'elsewhere'));
+      fs.symlinkSync(path.dirname(ordinary()), home);
+      await expect(attempt()).rejects.toMatchObject({ forPerson: expect.stringContaining(`Remove ${home}`) });
+      expect(fs.readFileSync(ordinary(), 'utf8')).toBe('{"ordinary":true}');
+      expect(fs.existsSync(path.join(dir, 'calls.jsonl'))).toBe(false);
+    });
+
+    it('replaces a sign-in of its own', async () => {
+      fs.renameSync(path.join(base, 'old-auth.json'), path.join(home, 'auth.json'));
+      fs.chmodSync(home, 0o755);
+      expect(await (await attempt()).done).toBe(true);
+      expect(fs.statSync(home).mode & 0o777).toBe(0o700);
+    });
+  });
+
   it('gives up a sign-in that is refused, cancelled or leads somewhere odd', async () => {
     const options = { stateDir: fixture.stateDir, baseEnv: fixture.baseEnv, cli };
     behave({ signIn: false });
@@ -581,6 +624,12 @@ describe('/login people-chat', () => {
     expect(h.said()).not.toContain('/private/path');
     expect(h.said()).not.toContain('did not finish');
     expect(h.onSignedIn).not.toHaveBeenCalled();
+  });
+
+  it('passes on what the person has to put right first', async () => {
+    const h = controls(async () => { throw Object.assign(new Error('x'), { forPerson: 'Remove /state/auth.json first.' }); });
+    await h.run('/login people-chat');
+    expect(h.said()).toBe('Remove /state/auth.json first. Then try /login people-chat again.');
   });
 
   it('exists only on a bridge whose people chat agent is Codex', async () => {
