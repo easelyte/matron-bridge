@@ -1589,6 +1589,7 @@ server.tool(
     name: z.string().optional().describe("A name of at most 80 characters that becomes the conversation's name in the apps. Chat lists show its first 20, so lead with the words that identify the work; the title stays the full description"),
     body: z.string().optional().describe('Markdown ≤32 KiB'),
     project: z.number().int().min(1).optional().describe('A project number from project_list to move the mission to'),
+    kept_out: z.boolean().optional().describe('Set true to keep this mission out of project sharing. Only your user can let it back in, in the app.'),
     health: z.enum(['on', 'risk', 'off', 'none']).optional().describe('on = on track, risk = at risk, off = off track, none = clear'),
     due: z.union([z.iso.date(), z.literal('none')]).optional().describe('A calendar date (YYYY-MM-DD) or none to clear'),
     plan: z.array(z.object({
@@ -1618,7 +1619,7 @@ server.tool(
   "List the user's missions — open by default, state: 'closed' for closed ones — each with its counts, its status (when and by whom) and its last milestone. The Coordinator uses it to find every mission whose status to refresh.",
   {
     state: z.enum(['open', 'closed']).optional().describe("Default 'open'"),
-    shared: z.boolean().optional().describe('true = the missions OTHER PEOPLE share with the user (read-only), instead of the user\'s own'),
+    shared: z.boolean().optional().describe('true = open missions shared by other people, grouped by person and project, with finished counts'),
   },
   async (args) => (args.shared
     ? callSharing('shared_list', 'mission_list', {}, formatSharedMissionList)
@@ -1758,13 +1759,13 @@ server.tool(
 
 server.tool(
   'mission_share',
-  `Offer a mission to one of the user's contacts. level 'read' (default): they see the mission's title, description and status, its milestones as text and its items with their comments and attachments, live, until either side ends it. 'contribute': read, plus they can post milestones, comment, file and close items and set the status, all shown as theirs; never close, rename or share it. 'owner': a HAND-OVER — they get their own copy (their numbering, your brief as its first milestone), the original here is closed as handed over, and the user keeps read access to the copy — or, with keep_contributing: true, keeps contributing to it (the user's card can switch this either way). A hand-over needs a brief: ${BRIEF_WHAT}. Pass project: N instead of mission to hand over every open mission of a project. Conversation transcripts, tool output, memories, secrets and box names never cross. ${SHARING_WHAT} The card previews counts and lets the sender deselect attachments. You cannot hand work over across journals. For a remote share, use shared_by with the contact’s address and their numbers. A queued write appears after their journal accepts it. Your user gets a notice if it refuses.`,
+  `Offer a mission to one of the user's contacts. level 'read' (default): they see the mission's title, description and status, its milestones as text and its items with their comments and attachments, live, until either side ends it. 'contribute': read, plus they can post milestones, comment, file and close items and set the status, all shown as theirs; never close, rename or share it. 'owner': a HAND-OVER — they get their own copy (their numbering, your brief as its first milestone), the original here is closed as handed over, and the user keeps read access to the copy — or, with keep_contributing: true, keeps contributing to it (the user's card can switch this either way). A hand-over needs a brief: ${BRIEF_WHAT}. Pass project: N instead of mission to share eligible missions now and later, or to hand over its open missions at owner level. Project sharing between servers is not possible yet. Conversation transcripts, tool output, memories, secrets and box names never cross. ${SHARING_WHAT} The card previews counts and lets the sender deselect attachments. You cannot hand work over across journals. For a remote mission share, use shared_by with the contact’s address and their numbers. A queued write appears after their journal accepts it. Your user gets a notice if it refuses.`,
   {
     contact: z.string().max(PERSON_MAX).describe('A contact name, address (name@host) or id from contact_list — they must already be a contact'),
     mission: z.number().int().min(1).optional().describe("A mission number; omit for this conversation's current mission"),
     level: z.enum(['read', 'contribute', 'owner']).optional().describe("'read' (default), 'contribute', or 'owner' (a hand-over: needs brief)"),
     brief: z.string().max(16000).optional().describe(`Required for level 'owner', not allowed otherwise. Markdown: ${BRIEF_WHAT}.`),
-    project: z.number().int().min(1).optional().describe("Level 'owner' only: hand over this whole project (its open missions) instead of one mission"),
+    project: z.number().int().min(1).optional().describe("Share a whole project with read or contribute access, including future missions. Your user must approve even for trusted contacts. Project sharing between servers is not possible yet. Level 'owner' hands over its open missions."),
     keep_contributing: z.boolean().optional().describe("Level 'owner' only: true asks for the user to keep contributing to the copy after the hand-over (hand over but keep collaborating) instead of only reading it. Use it when the user said they want to stay involved; their card can still change it"),
   },
   async (args) => callSharing('share', 'mission_share', args, formatShareAck),
@@ -1772,11 +1773,12 @@ server.tool(
 
 server.tool(
   'mission_unshare',
-  "End a mission share: one the user gave (the contact can no longer read it, at once) or one given to the user (it leaves their shared list). Pass grant (an id from mission_shares), or contact and mission for a share the user gave.",
+  "End a share by grant ID from mission_shares, or by contact and mission or project number for a share the user gave. The server may require your user to stop a project share in the app.",
   {
     grant: z.string().max(128).optional().describe('A grant id from mission_shares'),
-    contact: z.string().max(PERSON_MAX).optional().describe('The contact a mission of the user\'s is shared with'),
+    contact: z.string().max(PERSON_MAX).optional().describe('The contact the user shared the mission or project with'),
     mission: z.number().int().min(1).optional().describe("With contact: the mission number; omit for this conversation's current mission"),
+    project: z.number().int().min(1).optional().describe('With contact: the project number'),
   },
   async (args) => callSharing('unshare', 'mission_unshare', args, formatUnshareAck),
 );

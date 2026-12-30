@@ -67,9 +67,8 @@ describe('mission_share levels', () => {
     expect(ack).toMatch(/keeps contributing to the copy/);
   });
 
-  it('project: N hands over a whole project, owner level only', async () => {
+  it('project: N can still hand over a whole project at owner level', async () => {
     const { h, client } = fixture();
-    expect((await h.share({ roomId: R, contact: 'bob', project: 2 })).status).toBe(400);
     expect((await h.share({ roomId: R, contact: 'bob', level: 'owner', brief: 'b', project: 2, mission: 3 })).status).toBe(400);
     expect((await h.share({ roomId: R, contact: 'bob', level: 'owner', brief: 'b', project: 0 })).status).toBe(400);
     const r = await h.share({ roomId: R, contact: 'bob', level: 'owner', brief: 'b', project: 2 });
@@ -163,6 +162,7 @@ describe('sharing client, phase 3 routes', () => {
     await c.itemComment('it_1', { body: 'b' });
     await c.itemClose('it_1', { resolution: 'done' });
     await c.itemReopen('it_1', {});
+    await c.projectShares(2);
     expect(calls.map(([m, u]) => `${m} ${u}`)).toEqual([
       'POST https://j.example/projects/2/shares',
       'POST https://j.example/milestones',
@@ -171,6 +171,7 @@ describe('sharing client, phase 3 routes', () => {
       'POST https://j.example/items/it_1/comments',
       'POST https://j.example/items/it_1/close',
       'POST https://j.example/items/it_1/reopen',
+      'GET https://j.example/projects/2/shares',
     ]);
     expect(calls[1][2]).toEqual({ kind: 'progress', title: 't', mission: 'ms_9' });
     expect(calls[2][2]).toEqual({ kind: 'task', title: 't', mission: 'ms_9' });
