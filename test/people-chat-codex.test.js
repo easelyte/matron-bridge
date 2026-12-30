@@ -690,6 +690,45 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
       expect(onSignIn.mock.calls.flat()).not.toContain('again');
     });
 
+    it.each([
+      ['works', () => [say('OK')], true],
+      ['only meets a usage limit', () => ({ status: 429, body: {} }), true],
+      ['is refused as well', () => ({ status: 401, body: {} }), false],
+    ])('asks once more after a refusal that followed a post, and it %s', async (_name, check, offered) => {
+      const onSignIn = vi.fn();
+      const f = await started({ onSignIn, rows: [row(4, 'One'), row(8, 'Two')] });
+      let refused = false;
+      const checks = [];
+      answer = body => {
+        if (JSON.stringify(body).includes('Sign-in check')) { checks.push(body); return check(); }
+        if (!answered(body)) return [post('Hello')];
+        if (refused) return [say('Done.')];
+        refused = true;
+        return { status: 401, body: {} };
+      };
+      await f.bridge.frame(called());
+      expect(f.posts()).toHaveLength(1);
+      expect(checks.length).toBeGreaterThan(0);
+      // Nothing of the chat goes into the check.
+      expect(JSON.stringify(checks)).not.toMatch(/One|Hello/);
+      expect(f.bridge.signedOut()).toBe(!offered);
+      expect(f.bridge.cachedCapability()).toBe(offered);
+      expect(onSignIn.mock.calls.flat().includes('again')).toBe(!offered);
+      if (!offered) return;
+      expect(f.frames('people_chat_turn')[0]).not.toHaveProperty('reason');
+      await f.bridge.frame(called(8, 4));
+      expect(f.posts()).toHaveLength(2);
+      expect(f.outcomes().at(-1)).toEqual([8, 'ok']);
+    });
+
+    it('gives the model no way to act in that check', async () => {
+      const f = await started();
+      answer = body => JSON.stringify(body).includes('Sign-in check') && !answered(body) ? [post('From the check')]
+        : answered(body) ? { status: 401, body: {} } : [post('Hello')];
+      await f.bridge.frame(called());
+      expect(f.posts().map(frame => frame.body)).toEqual(['Hello']);
+    });
+
     it('never repeats a refused turn that has already posted', async () => {
       const onSignIn = vi.fn();
       const f = await started({ onSignIn });
