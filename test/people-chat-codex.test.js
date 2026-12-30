@@ -579,6 +579,33 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
       expect(g.posts().map(frame => frame.body)).toEqual(['Back']);
     });
 
+    it('tries a refused turn once more with a new process before it asks for a sign-in', async () => {
+      const onSignIn = vi.fn();
+      const f = await started({ onSignIn });
+      const old = calls().filter(entry => entry.start).at(-1).start;
+      answer = body => {
+        const from = calls().filter(entry => entry.start).at(-1).start;
+        if (from === old) return { status: 401, body: {} };
+        return answered(body) ? [say('Done.')] : [post('Hello')];
+      };
+      await f.bridge.frame(called());
+      expect(f.outcomes()).toEqual([[4, 'ok']]);
+      expect(f.posts()).toHaveLength(1);
+      expect(running(old)).toBe(false);
+      expect(f.bridge.cachedCapability()).toBe(true);
+      expect(onSignIn.mock.calls.flat()).not.toContain('again');
+    });
+
+    it('never repeats a refused turn that has already posted', async () => {
+      const onSignIn = vi.fn();
+      const f = await started({ onSignIn });
+      answer = body => answered(body) ? { status: 401, body: {} } : [post('Hello')];
+      await f.bridge.frame(called());
+      await vi.waitFor(() => expect(onSignIn).toHaveBeenLastCalledWith('again', null), { timeout: 10_000 });
+      expect(f.posts()).toHaveLength(1);
+      expect(f.outcomes()).toHaveLength(1);
+    });
+
     it('leaves the agent on offer after any other failure', async () => {
       const onSignIn = vi.fn();
       const f = await started({ onSignIn });
