@@ -135,20 +135,90 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     ['a wider sandbox', { started: { sandbox: { type: 'dangerFullAccess' } } }, '(sandbox)'],
     ['a hook', { hooks: [{ eventName: 'preToolUse' }] }, 'Codex loaded a hook'],
     ['an MCP server', { mcp: [{ name: 'other' }] }, 'Codex loaded an MCP server'],
-  ])('refuses a Codex with %s, and remembers that version', async (_name, behaviour, reason) => {
+  ])('refuses a Codex with %s, and does not look again straight away', async (_name, behaviour, reason) => {
     behave(behaviour);
     const f = setup();
     expect(await f.bridge.capability()).toBe(false);
     expect(f.warnings()).toContain(reason);
-    expect(versions().results).toEqual([['0.180.0', 'inventory']]);
     expect(f.bridge.cachedCapability()).toBe(false);
     expect(await f.bridge.start(chat)).toBe(false);
-    // Only a new version is looked at again.
     const starts = calls().filter(entry => entry.start).length;
     expect(await f.bridge.capability()).toBe(false);
     expect(calls().filter(entry => entry.start)).toHaveLength(starts);
+    // A new version is looked at at once.
     behave({ version: '0.181.0' });
     expect(await f.bridge.capability()).toBe(true);
+  });
+
+  describe('a result that outlives its cause', () => {
+    it('looks at a refused Codex again after a restart, and says why if it still refuses', async () => {
+      behave({ hooks: [{ eventName: 'preToolUse' }] });
+      for (let restart = 0; restart < 2; restart++) {
+        const f = setup();
+        expect(await f.bridge.capability()).toBe(false);
+        expect(f.warnings()).toContain('Codex loaded a hook');
+        await f.bridge.stop();
+      }
+      behave({});
+      expect(await setup().bridge.capability()).toBe(true);
+    });
+
+    it('notices a new Codex at the person’s next message', async () => {
+      behave({ extraTool: 'exec' });
+      const f = setup();
+      expect(await f.bridge.capability()).toBe(false);
+      const looks = calls().length;
+      f.bridge.retryOnActivity();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(calls()).toHaveLength(looks);
+      behave({ version: '0.181.0' });
+      fs.utimesSync(cli, new Date(), new Date(Date.now() + 5000));
+      f.bridge.retryOnActivity();
+      await vi.waitFor(() => expect(f.bridge.cachedCapability()).toBe(true), { timeout: 10_000 });
+    });
+
+    it('looks again after some hours without a restart', async () => {
+      let time = Date.now();
+      behave({ hooks: [{ eventName: 'preToolUse' }] });
+      const f = setup({ now: () => time });
+      expect(await f.bridge.capability()).toBe(false);
+      behave({});
+      time += 60 * 60_000;
+      expect(await f.bridge.capability()).toBe(false);
+      time += 6 * 60 * 60_000;
+      expect(await f.bridge.capability()).toBe(true);
+    });
+
+    it('checks again when the bridge’s settings, tools or check changed', async () => {
+      const f = setup();
+      expect(await f.bridge.capability()).toBe(true);
+      expect(versions().results).toEqual([[`0.180.0 ${CODEX_PEOPLE_CHAT.build}`, 'pass']]);
+      await f.bridge.stop();
+      behave({ extraTool: 'shell' });
+      const same = setup();
+      expect(same.bridge.cachedCapability()).toBe(true);
+      await same.bridge.stop();
+      const updated = setup({ build: 'another' });
+      expect(updated.bridge.cachedCapability()).toBe(false);
+      expect(await updated.bridge.capability()).toBe(false);
+      expect(updated.warnings()).toContain('tool inventory mismatch');
+      behave({});
+      const fixed = setup({ build: 'another' });
+      expect(await fixed.bridge.capability()).toBe(true);
+      expect(versions().results).toEqual([['0.180.0 another', 'pass']]);
+    });
+
+    it('does not trust a result that names no build', async () => {
+      const f = setup();
+      expect(await f.bridge.capability()).toBe(true);
+      await f.bridge.stop();
+      const [[installation]] = versions().verified;
+      fs.writeFileSync(path.join(fixture.stateDir, 'people-chat-versions.json'), JSON.stringify({ results: [['0.180.0', 'pass']], verified: [[installation, '0.180.0']] }), { mode: 0o600 });
+      behave({ extraTool: 'shell' });
+      const g = setup();
+      expect(g.bridge.cachedCapability()).toBe(false);
+      expect(await g.bridge.capability()).toBe(false);
+    });
   });
 
   // Codex gives some tools to a ChatGPT account only, and that is how people sign in.
@@ -343,7 +413,7 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     expect(await f.bridge.start(chat)).toBe(false);
     expect(f.warnings()).toMatch(/settings/);
     // Those can change without a new Codex, so the version stays accepted.
-    expect(versions().results).toEqual([['0.180.0', 'pass']]);
+    expect(versions().results).toEqual([[`0.180.0 ${CODEX_PEOPLE_CHAT.build}`, 'pass']]);
   });
 
   it('accepts only company rules that leave the agent as it is', () => {
