@@ -1,4 +1,5 @@
-// A stand-in for `codex` with an isolated thread, as 0.180 behaves
+// A stand-in for `codex`: with an isolated thread as 0.180 behaves, or, from
+// its version, without one as 0.177 does
 // (scripts/probe-people-chat.mjs --codex checks the real one). `behaviour.json`
 // next to it changes one thing at a time; it is read again at every step.
 import fs from 'node:fs';
@@ -13,7 +14,15 @@ if (argv.includes('--version')) {
   console.log(`codex-cli ${read().version ?? '0.180.0'}`);
   process.exit(0);
 }
+const version = read().version ?? '0.180.0';
+const isolates = Number(version.split('.')[1]) >= 179;
+if (argv[0] === 'debug') {
+  note({ debug: argv, env: process.env });
+  console.log(read().catalog ?? JSON.stringify({ models: ['model-a', 'model-b'].map(slug => ({ slug, tool_mode: 'code_mode_only', multi_agent_version: 'v2', apply_patch_tool_type: 'freeform' })) }));
+  process.exit(0);
+}
 const config = Object.fromEntries(argv.flatMap((arg, i) => arg === '-c' ? [argv[i + 1].split(/=(.*)/s).slice(0, 2)] : []));
+const catalog = config.model_catalog_json && JSON.parse(fs.readFileSync(JSON.parse(config.model_catalog_json), 'utf8')).models;
 const base = config.openai_base_url && JSON.parse(config.openai_base_url);
 const signIn = path.join(process.env.CODEX_HOME, 'auth.json');
 note({ start: process.pid, env: process.env, cwd: process.cwd(), argv, entries: Object.fromEntries(['HOME'].map(name => [name, fs.readdirSync(process.env[name])])) });
@@ -39,6 +48,10 @@ async function runTurn(text) {
   for (;;) {
     const functions = [...params.dynamicTools.filter(tool => tool.name !== b.withoutTool), ...(b.extraTool ? [{ name: b.extraTool }] : [])]
       .map(tool => ({ type: 'function', name: tool.name, parameters: tool.inputSchema }));
+    // Without isolation the model's entry in the list decides what else it has.
+    const entry = catalog?.find(({ slug }) => slug === params.model);
+    if (!isolates && entry?.tool_mode !== 'direct') functions.push({ type: 'custom', name: 'exec' });
+    if (!isolates && entry?.multi_agent_version !== 'disabled') functions.push({ type: 'function', name: 'spawn_agent' });
     const response = await fetch(`${base}/responses`, { method: 'POST', body: JSON.stringify({
       model: params.model, input: [{ type: 'additional_tools', role: 'developer', tools: [{ type: 'namespace', name: 'functions', tools: functions }, ...(b.hostedTool ? [{ type: b.hostedTool }] : [])] }, ...thread.input],
     }) });
@@ -77,18 +90,18 @@ const handlers = {
     return { type, loginId: 'l1', verificationUrl: read().signInUrl ?? 'https://example.com/device', userCode: 'ABCD-1234' };
   },
   'account/read': () => ({ account: !read().signedOut && fs.existsSync(signIn) ? { type: 'chatgpt', email: 'alice@example.com', planType: 'plus' } : null }),
-  'config/read': () => ({ config: {}, layers: read().layers ?? [
+  'config/read': () => ({ config: { sandbox_mode: config.sandbox_mode && JSON.parse(config.sandbox_mode), approval_policy: config.approval_policy && JSON.parse(config.approval_policy), ...read().loaded }, layers: read().layers ?? [
     { name: { type: 'sessionFlags' }, config }, { name: { type: 'user', file: path.join(process.env.CODEX_HOME, 'config.toml') }, config: {} },
     { name: { type: 'system', file: '/etc/codex/config.toml' }, config: {} }] }),
   'configRequirements/read': () => ({ requirements: read().requirements ?? null }),
-  'model/list': () => ({ data: [{ model: 'model-a', isDefault: true }, { model: 'model-b' }], nextCursor: null, ...read().models }),
+  'model/list': () => ({ data: ['model-a', 'model-b'].map(model => ({ model, isDefault: model === (!catalog && read().accountModel || 'model-a') })), nextCursor: null, ...read().models }),
   'thread/start': params => {
     note({ thread: params });
     if (read().busyStarts > threads) { threads++; throw new Error('Session policy changed during startup; retry starting the thread'); }
     const texts = [params.baseInstructions, params.developerInstructions, ...(read().extraText ? [read().extraText === 'file' ? fs.readFileSync(path.join(process.env.CODEX_HOME, 'AGENTS.md'), 'utf8') : read().extraText] : [])];
     Object.assign(thread, { id: `th-${++threads}`, params, input: texts.map(text => ({ type: 'message', role: 'developer', content: [{ type: 'input_text', text }] })) });
     const { thread: changed, ...top } = read().started ?? {};
-    return { isolatedDynamicTools: true, instructionSources: [], approvalPolicy: 'never', sandbox: { type: 'readOnly', networkAccess: false },
+    return { ...(isolates ? { isolatedDynamicTools: true } : {}), instructionSources: [], approvalPolicy: 'never', sandbox: { type: 'readOnly', networkAccess: false },
       model: params.model, modelProvider: 'openai', thread: { id: thread.id, environments: [], ephemeral: true, path: null, forkedFromId: null, turns: [], ...changed }, ...top };
   },
   'hooks/list': () => ({ data: [{ hooks: read().hooks ?? [] }] }),

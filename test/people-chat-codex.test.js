@@ -8,6 +8,7 @@ import { createPeopleChatBridge, peopleChatRuntime } from '../lib/people-chat-br
 import {
   checkCodexChatRules, CODEX_PEOPLE_CHAT, codexTurnFailure, launchCodexPeopleChat, signInCodexPeopleChat,
 } from '../lib/people-chat-codex.js';
+import { decideForeignCall, PEOPLE_CHAT_ASK_TOOLS } from '../lib/foreign-turn.js';
 import { plantPeopleChatSentinels } from '../scripts/lib/people-chat-sentinels.mjs';
 import { answered, fakeModel, say, use } from './support/fake-model.js';
 
@@ -149,12 +150,98 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     expect(await f.bridge.capability()).toBe(true);
   });
 
-  it.each(['0.178.0', '0.167.0', '0.179.0-alpha.1'])('refuses Codex %s before starting it', async version => {
+  it.each(['0.177.0', '0.167.0', '0.177.1-alpha.1'])('refuses Codex %s before starting it', async version => {
     behave({ version });
     const f = setup();
     expect(await f.bridge.capability()).toBe(false);
-    expect(f.warnings()).toContain(`Codex ${version} is older than 0.179.0`);
+    expect(f.warnings()).toContain(`Codex ${version} is older than 0.177.1`);
     expect(fs.existsSync(path.join(dir, 'calls.jsonl'))).toBe(false);
+  });
+
+  describe('without thread isolation (0.177.1 to 0.178)', () => {
+    const threads = () => calls().filter(entry => entry.thread).map(entry => entry.thread);
+
+    it.each(['0.177.1', '0.178.0'])('gives the model on %s the same tools and texts', async version => {
+      behave({ version });
+      const f = await started();
+      model.bodies.length = 0;
+      await f.bridge.frame(called());
+      expect(f.posts().map(frame => frame.body)).toEqual(['Hello']);
+      expect(f.outcomes()).toEqual([[4, 'ok']]);
+      const [first] = model.bodies;
+      expect(first.input[0].tools.flatMap(entry => entry.tools.map(tool => tool.name))).toEqual(toolNames);
+      expect(first.input.slice(1)).toHaveLength(3);
+      expect(threads().at(-1)).toMatchObject({ environments: [], approvalPolicy: 'never', sandbox: 'read-only' });
+      expect(threads().at(-1)).not.toHaveProperty('isolatedDynamicTools');
+      const seen = JSON.stringify([model.bodies, calls(), f.warnings()]);
+      for (const value of Object.values(fixture.values)) expect(seen).not.toContain(value);
+    });
+
+    it('takes every ability out of the model list, and keeps the rest', async () => {
+      behave({ version: '0.177.1', catalog: JSON.stringify({ models: [{ slug: 'model-a', context_window: 9, tool_mode: 'code_mode_only' }, { slug: 'model-b' }] }) });
+      const f = await started();
+      const file = path.join(f.bridge.binding(chat.link_id).folder, 'config', 'models.json');
+      const { models } = JSON.parse(fs.readFileSync(file, 'utf8'));
+      expect(models.map(entry => entry.slug)).toEqual(['model-a', 'model-b']);
+      for (const entry of models) expect(entry).toMatchObject({ tool_mode: 'direct', multi_agent_version: 'disabled', shell_type: 'disabled', apply_patch_tool_type: null, experimental_supported_tools: [] });
+      expect(models[0].context_window).toBe(9);
+      expect(calls().filter(entry => entry.start).at(-1).argv).toContain(`model_catalog_json=${JSON.stringify(file)}`);
+    });
+
+    it('uses the model the account gets', async () => {
+      behave({ version: '0.177.1', accountModel: 'model-b' });
+      await started();
+      expect(threads().at(-1).model).toBe('model-b');
+    });
+
+    it('ignores a model of the account it does not know', async () => {
+      behave({ version: '0.177.1', accountModel: 'model-new' });
+      await started();
+      expect(threads().at(-1).model).toBe('model-a');
+    });
+
+    it.each([
+      ['a tool too many', { extraTool: 'exec' }, 'tool inventory mismatch'],
+      ['an unreadable model list', { catalog: 'none' }, 'did not start or answer its checks'],
+      ['an empty model list', { catalog: '{"models":[]}' }, 'did not start or answer its checks'],
+    ])('refuses %s', async (_name, behaviour, reason) => {
+      behave({ version: '0.177.1', ...behaviour });
+      const f = setup();
+      expect(await f.bridge.capability()).toBe(false);
+      expect(f.warnings()).toContain(reason);
+      expect(threads().length).toBeLessThanOrEqual(1);
+    });
+  });
+
+  // Ordinary sessions on such a bridge may do anything on the computer.
+  it.each(['0.177.1', '0.180.0'])('stays closed on %s when the bridge and the person’s Codex use danger-full-access', async version => {
+    behave({ version });
+    expect(fixture.baseEnv.CODEX_SANDBOX_MODE).toBe('danger-full-access');
+    expect(fs.readFileSync(path.join(fixture.baseEnv.HOME, '.codex', 'config.toml'), 'utf8')).toContain('sandbox_mode = "danger-full-access"');
+    vi.stubEnv('CODEX_SANDBOX_MODE', 'danger-full-access');
+    try {
+      const f = await started();
+      const starts = calls().filter(entry => entry.start);
+      for (const start of starts) {
+        expect(start.argv).toEqual(expect.arrayContaining(['sandbox_mode="read-only"', 'approval_policy="never"']));
+        expect(JSON.stringify(start)).not.toContain('danger-full-access');
+        expect(start.env.CODEX_HOME).not.toBe(path.join(fixture.baseEnv.HOME, '.codex'));
+      }
+      for (const { thread } of calls().filter(entry => entry.thread)) expect(thread).toMatchObject({ sandbox: 'read-only', approvalPolicy: 'never', environments: [] });
+      await f.bridge.frame(called());
+      expect(f.outcomes()).toEqual([[4, 'ok']]);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('needs no Claude on the computer', async () => {
+    const bin = path.join(base, 'bin');
+    fs.mkdirSync(bin);
+    for (const name of ['sh', 'flock', 'true']) fs.symlinkSync(['/usr/bin', '/bin'].map(folder => path.join(folder, name)).find(file => fs.existsSync(file)), path.join(bin, name));
+    fs.symlinkSync(cli, path.join(bin, 'codex'));
+    const { CLAUDE_CONFIG_DIR: _config, ...baseEnv } = fixture.baseEnv;
+    const f = await started({ cli: undefined, baseEnv: { ...baseEnv, PATH: bin, MATRON_PEOPLE_CHAT_AGENT: 'codex' } });
+    await f.bridge.frame(called());
+    expect(f.outcomes()).toEqual([[4, 'ok']]);
   });
 
   it('refuses a chat when the installed version changed since the check', async () => {
@@ -169,6 +256,9 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     ['settings from the computer', { layers: [{ name: { type: 'system', file: '/etc/codex/config.toml' }, config: { notify: ['x'] } }] }],
     ['a project’s settings', { layers: [{ name: { type: 'project', dotCodexFolder: '/x' }, config: {} }] }],
     ['no list of settings', { layers: 'none' }],
+    ['a wider sandbox in its settings', { loaded: { sandbox_mode: 'danger-full-access' } }],
+    ['questions to the person in its settings', { loaded: { approval_policy: 'on-request' } }],
+    ['no sandbox in its settings', { loaded: { sandbox_mode: null } }],
     ['company instructions', { requirements: { additionalDeveloperInstructions: 'x' } }],
   ])('does not start with %s', async (_name, behaviour) => {
     const f = setup();
@@ -386,6 +476,16 @@ describe.skipIf(process.platform !== 'linux')('people chat agent on Codex', () =
     await claude.bridge.start(chat);
     expect(launch.mock.calls.at(-1)[1].resume).toBe(false);
   });
+});
+
+it('lets a tool that acts in the chat run only for this chat, whatever its name', async () => {
+  const turn = { peopleChat: { link_id: chat.link_id, agent_ref: chat.agent_ref } };
+  const toUser = ['foreign_notice', 'foreign_action_request'];
+  for (const name of PEOPLE_CHAT_ASK_TOOLS) {
+    const decide = async toolInput => (await decideForeignCall({ turn, toolName: 'mcp__ask-user__' + name, toolInput })).decision;
+    expect(await decide({ room_id: chat.link_id })).toBe('allow');
+    for (const input of [{ room_id: 'pr_other' }, {}, null]) expect(await decide(input)).toBe(toUser.includes(name) ? 'allow' : 'deny');
+  }
 });
 
 describe('/login people-chat', () => {
