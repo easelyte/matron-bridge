@@ -523,3 +523,34 @@ describe('trusted people (MATRON_FOREIGN_ACTION_TRUSTED / MATRON_FOREIGN_NOTICE_
     expect(r.created[0].kind).toBe('question');
   });
 });
+
+describe('an @name in a turn another person started', () => {
+  const turn = { roomId: 'room-1', person: 'tim', role: 'owner', mission: null };
+  it('is plain text in a room message', () => {
+    const r = rig();
+    r.fs.inject(session(), '[room "x"] tim: see @notes.txt', turn);
+    expect(r.sent[0][1]).toMatch(/tim: see ＠notes\.txt$/);
+  });
+  it.each([false, true])('is plain text in a comment on an item (busy=%s)', async (busy) => {
+    const r = rig({ busy });
+    const s = session();
+    expect(await r.fs.deliverItemTurn(s, { item_id: 'it_in', num: 3, title: 'Plan', kind: 'task', action: 'commented', comment: { id: 'cm', body: 'see @notes.txt' } }, 'tim')).toBe(true);
+    r.occupied.v = false;
+    if (busy) expect(r.fs.drainParked(s)).toBe(true);
+    expect(r.sent[0][1]).toContain('see ＠notes.txt');
+    expect(r.sent[0][1]).not.toContain('@');
+  });
+  it('is plain text in an allowed call, whose input still reads back the same', async () => {
+    const r = rig();
+    const s = session();
+    const input = { command: 'cat @notes.txt' };
+    r.fs.begin(s, turn);
+    await r.fs.requestAction(s, { tool_name: 'Bash', tool_input: input, why: 'for @a' });
+    r.fs.end(s);
+    r.fs.onItemReply(s, { item_id: 'it_1', action: 'commented', comment: { action: ALLOW_LABEL } });
+    const text = r.sent.at(-1)[1];
+    expect(text).not.toContain('@');
+    expect(JSON.parse(text.match(/```json\n(.*)\n```/)[1])).toEqual(input);
+    expect((await r.fs.check(s, { tool_name: 'Bash', tool_input: input })).decision).toBe('allow');
+  });
+});

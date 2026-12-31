@@ -1331,3 +1331,11 @@ describe('read-only box RPCs honour the account lock and the box lock', () => {
     expect(listPersistedSessions).not.toHaveBeenCalled();
   });
 });
+
+describe('an @name in the task of a started session', () => {
+  it('is plain text', () => {
+    const text = composeSpawnOpeningTurn({ task: 'see @notes.txt', fromName: 'desk @a' });
+    expect(text).toContain('see ＠notes.txt');
+    expect(text).not.toContain('@');
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { oneLine, peerField, quotedField, PEER_NAME_MAX, PEER_REASON_MAX, frameSafeBody } from '../lib/peer-text.js';
+import { oneLine, peerField, quotedField, PEER_NAME_MAX, PEER_REASON_MAX, frameSafeBody, withoutMentions, jsonWithoutMentions } from '../lib/peer-text.js';
 
 // A `"` is a real delimiter only when it is not itself escaped; `\"` (and the
 // `\\` that keeps a trailing backslash from eating the escape) is literal text.
@@ -122,5 +122,24 @@ describe('frameSafeBody', () => {
     const once = frameSafeBody('a\n[b]\n📌 c', { firstLine: true });
     expect(frameSafeBody(once, { firstLine: true })).toBe(once);
     expect(frameSafeBody(undefined)).toBe('');
+  });
+});
+
+describe('withoutMentions', () => {
+  it('writes an @name as plain text, wherever a line, a space or a bracket stands before it', () => {
+    expect(withoutMentions('@notes.txt and @docs/a.md\n@b (@c) «@d, @"e f"')).toBe('＠notes.txt and ＠docs/a.md\n＠b (＠c) «＠d, ＠"e f"');
+    expect(withoutMentions('a\u00a0@b、@c')).toBe('a\u00a0＠b、＠c');
+  });
+  it('leaves an address, a package path and a quoted name as they are', () => {
+    const text = 'sam@example.com, node_modules/@scope/pkg, "@scope/pkg", `@name`, a-@b';
+    expect(withoutMentions(text)).toBe(text);
+  });
+  it('is stable when applied twice', () => {
+    expect(withoutMentions(withoutMentions('see @a'))).toBe('see ＠a');
+  });
+  it('keeps the value of JSON', () => {
+    const json = JSON.stringify({ command: 'cat @notes.txt' });
+    expect(jsonWithoutMentions(json)).not.toContain('@');
+    expect(JSON.parse(jsonWithoutMentions(json))).toEqual({ command: 'cat @notes.txt' });
   });
 });

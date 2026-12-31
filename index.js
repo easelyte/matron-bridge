@@ -327,7 +327,7 @@ import { createRoomDelivery, formatRoomMessageNotice, formatRoomDeliveredNotice,
 import { parseProcessTable, liveWorkChildren, workHold, keepAwakeUntil, mcpServerSignatures, createTransferHold, WORK_HOLD_LEASE_MS } from './lib/work-hold.js';
 import { keepAwakeMode, powerHoldFlags, createPowerHold, POWER_HOLD_TICK_MS } from './lib/power-hold.js';
 import { unmuteChoiceValue, ROOM_MUTE_ACTION_ID, ROOM_MUTE_KIND } from './lib/room-mute-cards.js';
-import { quotedField, peerField, frameSafeBody, PEER_NAME_MAX } from './lib/peer-text.js';
+import { quotedField, peerField, frameSafeBody, withoutMentions, PEER_NAME_MAX } from './lib/peer-text.js';
 import { createRoomReplyWaiters } from './lib/room-reply-waiters.js';
 import { createAgentChatHandlers, probeJoinedRoom, roomAgentLabel } from './lib/agent-chat.js';
 import { createJournalMediaRouter, chooseNarration } from './lib/journal-media.js';
@@ -12489,6 +12489,7 @@ async function journalOnCoordinator(convoId, { role }) {
 // carries turn_causes and the apps can read it as a background turn.
 async function deliverCoordinatorTurn(session, text, cause = null) {
   if (!text || !session?.alive) return;
+  text = withoutMentions(text);
   // A role still pending means the session could not respawn (occupied, or
   // an attachment in flight on an otherwise idle session): the turn waits in
   // the queue either way, so the flush that sends it can respawn first.
@@ -14586,6 +14587,7 @@ function deliverRoomFrameTo(room, frame) {
   // a same-bridge hand-off has no seq and names it by its publish idem key.
   roomDelivery.deliver(session, session.roomId, {
     roomId: frame.convo_id, roomTitle, from, body, at: frame.ts, seq: frame.seq, idem: frame.idem,
+    ...(sender.startsWith('user:') && frame.type === 'text' ? { typed: true } : {}),
   });
   if (echoFrom && queuedBefore === 0 && roomDelivery.pendingCount(session.roomId) > 0) {
     journalPublishNotice(journalConvoIdFor(session), ROOM_MESSAGE_QUEUED_NOTICE, noticeMeta('queue', ROOM_MESSAGE_QUEUED_NOTICE, { queueEvent: 'queued', queueCount: 1 }));

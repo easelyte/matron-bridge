@@ -317,3 +317,10 @@ describe('routine (journal-originated, spec 2026-10-01 coordinator routines)', (
     expect(describeControlResult({ ok: true, result: { applied: 'now' } }, { action: 'routine' })).toBe('✅ Session routine applied.');
   });
 });
+
+describe('an @name in a relayed message', () => {
+  it('is plain text in an alert and in a Coordinator message', () => {
+    expect(alertTurnText('see @notes.txt', 'Monitor')).toMatch(/ see ＠notes\.txt$/);
+    expect(coordinatorTurnText('see @notes.txt', 'desk')).toBe('[from the Coordinator (desk)] see ＠notes.txt');
+  });
+});

@@ -11,6 +11,7 @@ import { sendDelayedPromptAnswer, sendPromptPick } from '../lib/prompt-answer-de
 import { joinHeldTurn } from '../lib/turn-cause.js';
 import { createWakeHandler } from '../lib/wake-route.js';
 import { createRoomDelivery } from '../lib/room-delivery.js';
+import { withoutMentions } from '../lib/peer-text.js';
 import { isIdleReadyScreen } from '../lib/prompt-detector.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
@@ -1600,6 +1601,7 @@ describe('while an answer is still going in', () => {
             s.busy = true;
             return true;
           }),
+          withoutMentions,
         });
         session._pendingPromptAnswerDelivery = {};
         await vm.runInContext(`${sourceOf('queueEditHoldReleased')}\n${sourceOf('deliverCoordinatorTurn')}\ndeliverCoordinatorTurn`, context)(session, ROLE);

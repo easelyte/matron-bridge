@@ -690,3 +690,46 @@ describe('createItemTurnRouter', () => {
     expect(deps.queueText).not.toHaveBeenCalled();
   });
 });
+
+describe('an @name in an item turn', () => {
+  const said = { action: 'commented', comment: { id: 'c', body: 'see @mine.txt', attachments: [] } };
+  const src = { type: 'integration', slug: 'ci', display_name: 'CI' };
+  it('stays as the user typed it, in a reply and in an item they file', () => {
+    expect(formatItemTurn({ ...base, ...said }, { username: 'sam' })).toContain('replied:\nsee @mine.txt\n');
+    const filed = formatItemTurn({ ...base, action: 'created', title: 'Read @plan.md' }, { username: 'sam', body: 'and @mine.txt' });
+    expect(filed).toContain('"Read @plan.md"');
+    expect(filed).toContain('and @mine.txt');
+  });
+  it('is plain text in a title next to the user\'s own reply', () => {
+    const text = formatItemTurn({ ...base, ...said, title: 'Read @plan.md' }, { username: 'sam' });
+    expect(text).toContain('"Read ＠plan.md"');
+    expect(text).toContain('see @mine.txt');
+  });
+  it('is plain text in the title of the chat the item came from', () => {
+    const text = formatItemTurn({ ...base, ...said, origin_convo_id: 'x', origin_convo_title: 'About @b' }, { convoId: 'y' });
+    expect(text).toContain('(from About ＠b)');
+  });
+  it('is plain text in another session\'s comment and its file names', () => {
+    const text = formatItemTurn({ ...base, action: 'commented', agent_comment: true, comment: { body: 'see @notes.txt', attachments: [{ name: 'x @b.txt', mime: 'text/plain' }] } });
+    expect(text).toContain('see ＠notes.txt');
+    expect(text).not.toContain('@');
+  });
+  it('is plain text in a handover', () => {
+    const text = formatItemTurn({ ...base, title: 'Read @plan.md', action: 'updated', handover: { stage: 'offered', note: 'see @notes.txt', from_convo_id: 'a', to_convo_id: 'b' } }, { convoId: 'b' });
+    expect(text).toContain('＠notes.txt');
+    expect(text).not.toContain('@');
+  });
+  it('is plain text on a button, also where the body repeats it', () => {
+    const one = formatItemTurn({ ...base, action: 'commented', comment: { id: 'c', action: 'Use @a', body: 'Use @a', attachments: [] } }, { username: 'sam' });
+    expect(one).toContain('tapped "Use ＠a"');
+    expect(one).not.toContain('@');
+    const many = formatItemTurn({ ...base, action: 'commented', comment: { id: 'c', body: 'Use @a, Use @b', attachments: [], meta: { selected: ['Use @a', 'Use @b'] } } }, { username: 'sam' });
+    expect(many).toContain('tapped "Use ＠a", "Use ＠b"');
+    expect(many).not.toContain('@');
+  });
+  it('is plain text in what an integration names', () => {
+    const text = formatItemTurn({ ...base, title: 'Read @plan.md', action: 'commented', comment: { id: 'c', body: 'x', attachments: [{ name: 'x @b.txt', mime: 'text/plain' }], source: src } });
+    expect(text).toContain('Title: "Read ＠plan.md"');
+    expect(text).not.toMatch(/^(?!> ).*@/m);
+  });
+});
