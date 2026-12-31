@@ -72,13 +72,14 @@ describe('Codex native controls', () => {
     await h.run('/login cancel'); expect(h.session.codex.rpc).toHaveBeenCalledWith('account/login/cancel', { loginId: 'login' });
     await h.run('/logout'); expect(h.session.codex.rpc).toHaveBeenCalledWith('account/logout'); expect(h.opts.send).not.toHaveBeenCalled();
   });
-  it('says a login ended only when Codex logged out', async () => {
+  it('reports a logout Codex was asked for, whatever it answered, and none it was not', async () => {
     const h = setup(); h.opts.onLogout = vi.fn();
     h.session.busy = true; await h.run('/logout');
-    h.session.busy = false; h.session.codex.rpc.mockRejectedValueOnce(new Error('no')); await h.run('/logout');
     expect(h.opts.onLogout).not.toHaveBeenCalled();
-    h.session.codex.rpc.mockResolvedValue({}); await h.run('/logout');
+    h.session.busy = false; h.session.codex.rpc.mockRejectedValueOnce(new Error('timed out')); await h.run('/logout');
     expect(h.opts.onLogout).toHaveBeenCalledTimes(1);
+    h.session.codex.rpc.mockResolvedValue({}); await h.run('/logout');
+    expect(h.opts.onLogout).toHaveBeenCalledTimes(2);
   });
   it('explains where to enter the code and replaces an old attempt before publishing a new one', async () => {
     const h = setup(); h.session._codexLoginId = 'old';
