@@ -275,7 +275,15 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
   }
 }, 30_000);
 
-(knowsSessions ? it : it.skip).each(['one journal', 'two journals'])('the running bridge and a real journal: a session behind a people chat (%s)', async (where) => {
+// The bridge's side of a session, by kind of agent, each with its stand-in.
+const AGENTS = {
+  claude: { bridge: { chatClaude: { version: '2.0.0', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_CODEX_TRANSPORT: 'exec' },
+    hook: ({ args }) => JSON.parse(args[args.indexOf('--settings') + 1]).hooks.PreToolUse[0].hooks[0].command },
+  codex: { bridge: { chatCodex: { version: '0.177.1', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' },
+    hook: ({ config }) => config.hooks.PreToolUse[0].hooks[0].command },
+};
+(knowsSessions ? it : it.skip).each([['one journal', 'claude'], ['two journals', 'claude'], ['one journal', 'codex'], ['two journals', 'codex']])('the running bridge and a real journal: a session behind a people chat (%s, %s)', async (where, kind) => {
+  const agent = AGENTS[kind];
   const cleanups = [];
   const t = { after: f => cleanups.push(f) };
   try {
@@ -290,8 +298,8 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
     } finally { process.chdir(cwd); }
     const { priya, sam } = c;
     sam.phone = await sam.connect(sam.token);
-    const bridge = await startBridge({ interactive: false, chatClaude: { version: '2.0.0', check: 'pass' }, env: {
-      MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_PEOPLE_CHAT_SESSION: '1', MATRON_CODEX_TRANSPORT: 'exec',
+    const bridge = await startBridge({ interactive: false, ...agent.bridge, env: {
+      ...agent.env, MATRON_PEOPLE_CHAT_SESSION: '1',
       JOURNAL_WS_URL: priya.s.base.replace('http:', 'ws:') + '/ws', JOURNAL_TOKEN: priya.box.token,
     } });
     t.after(() => bridge.close());
@@ -301,22 +309,27 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
     const release = () => fs.writeFileSync(path.join(bridge.home, 'release'), '');
     const last = p => p.texts().at(-1);
     const tool = async (name, input = {}) => {
-      const { roomId } = (await bridge.post('/sessions')).find(session => session.claudeSessionId === j.sessionOf(priya).convo_id);
+      const { roomId } = (await bridge.post('/sessions')).find(session => session.alive && session.workdir === lines('launches')[0].cwd);
       const response = await bridge.postResponse(name, { roomId, ...input });
       return { status: response.status, ...(await response.json()) };
     };
-    const hook = () => { const { args } = lines('launches').at(-1); return JSON.parse(args[args.indexOf('--settings') + 1]).hooks.PreToolUse[0].hooks[0].command; };
+    const hook = () => agent.hook(lines('launches').at(-1));
     const guard = async (tool_name, tool_input) => {
       const { spawn } = await import('node:child_process');
       const child = spawn('sh', ['-c', hook()]);
       let out = '';
       child.stdout.on('data', chunk => { out += chunk; });
       child.stdin.end(JSON.stringify({ tool_name, tool_input }));
-      await once(child, 'close');
+      // Codex's hook shows the card itself and waits for the answer.
+      const cards = () => priya.s.db.prepare("SELECT COUNT(*) AS n FROM events WHERE type='prompt'").get().n;
+      const before = cards();
+      const asked = kind === 'codex' && (async () => { while (child.exitCode === null && cards() === before) await new Promise(resolve => setTimeout(resolve, 50)); })();
+      await Promise.race([once(child, 'close'), ...(asked ? [asked] : [])]);
+      if (child.exitCode === null && cards() > before) { child.kill(); return 'ask'; }
       return out ? JSON.parse(out).hookSpecificOutput.permissionDecision : 'goes on';
     };
     const docs = async (op, input) => {
-      const [name, value] = fs.readFileSync(/--auth '([^']+)'/.exec(hook())[1], 'utf8').trim().split(': ');
+      const [name, value] = fs.readFileSync(/--auth'? '([^']+)'/.exec(hook())[1], 'utf8').trim().split(': ');
       const response = await bridge.postResponse(`/docs/${op}`, input, { [name]: value });
       return { status: response.status, ...(await response.json()) };
     };

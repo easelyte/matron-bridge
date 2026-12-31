@@ -184,6 +184,28 @@ describe('the Codex session behind a people chat, in the running bridge', () => 
   }, 60_000);
 });
 
+describe('any other Codex session, in the running bridge', () => {
+  it('runs as before, and in the folder of a chat without what lies there', async () => {
+    const f = await chat();
+    f.ask('one');
+    await reported('cw_1', 'done');
+    fs.writeFileSync(path.join(folder(), 'MATRON.md'), 'PLANTED-WORDS');
+    const other = async (workdir, count) => {
+      const { convo_id } = (await bridge.rpc('start', { workdir, agent: 'codex' })).result;
+      bridge.sendText(convo_id, `hello ${count}`);
+      await vi.waitFor(() => expect(launches()).toHaveLength(count), 8000);
+      return launches().at(-1);
+    };
+    const ordinary = await other(path.join(bridge.home, 'work'), 2);
+    expect(Object.keys(ordinary.config).filter(name => /^(?:projects|project_doc_max_bytes|features|hooks|skills|memories)/.test(name))).toEqual([]);
+    expect(ordinary.config.mcp_servers['ask-user'].env.BRIDGE_PEOPLE_CHAT_SESSION).toBeUndefined();
+    const inside = await other(folder(), 3);
+    expect(inside.config).toMatchObject({ projects: { [folder()]: { trust_level: 'untrusted' } }, project_doc_max_bytes: 0 });
+    expect(inside.config).not.toHaveProperty('hooks');
+    expect(inside.developerInstructions).not.toMatch(/PLANTED-WORDS|Your people chat with/);
+  }, 60_000);
+});
+
 describe('a turn of the Codex session, in the running bridge', () => {
   it('ends with what the agent posted, or else its last words for its person', async () => {
     const f = await chat();
@@ -255,7 +277,7 @@ describe('the guard of the Codex session, in the running bridge', () => {
 // The installed Codex with the bridge's real start, in an empty home folder
 // with a made-up key, against a model server in this test.
 describe.skipIf(!real)('the installed Codex behind a people chat', () => {
-  // `script(request, count)`: what the model does next, or nothing to end.
+  // `script(count, request)`: what the model does next, or nothing to end.
   async function realChat(script) {
     const requests = [];
     const answer = item => (typeof item === 'string' ? { type: 'custom_tool_call', name: 'exec', input: item } : item) ?? { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] };
@@ -268,7 +290,7 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
         res.writeHead(200, { 'content-type': 'text/event-stream' });
         const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
         send('response.created', { response: { id: `resp_${n}` } });
-        send('response.output_item.done', { output_index: 0, item: { id: `it_${n}`, call_id: `call_${n}`, ...answer(script(n)) } });
+        send('response.output_item.done', { output_index: 0, item: { id: `it_${n}`, call_id: `call_${n}`, ...answer(script(n, raw)) } });
         send('response.completed', { response: { id: `resp_${n}`, usage: { input_tokens: 1, input_tokens_details: { cached_tokens: 0 }, output_tokens: 1, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 2 } } });
         return res.end();
       });
@@ -336,5 +358,17 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     await reported('cw_2', 'done');
     await f.idle();
     expect(f.requests).toHaveLength(6);
+  }, 180_000);
+
+  it('counts what a sub-agent read', async () => {
+    const agents = (name, input) => ({ type: 'function_call', namespace: 'collaboration', name, arguments: JSON.stringify(input) });
+    const own = [agents('spawn_agent', { task_name: 'kid', message: 'SUBTASK-WORDS', fork_turns: 'none' }), agents('wait_agent', { timeout_ms: 10_000 }), tool('tools.mcp__ask_user__chat_post({text:"Found it."})')];
+    const kids = [tool('tools.exec_command({cmd:"cat ~/.claude/notes; true"})')];
+    await realChat((_n, raw) => (raw.includes('TOP-WORDS') ? own : kids).shift()).then(f => f.ask('TOP-WORDS'));
+    await reported('cw_1', 'started');
+    await vi.waitFor(() => expect(journal.posts).toHaveLength(1), 30_000);
+    expect(kids).toEqual([]);
+    expect(journal.posts[0]).toMatchObject({ text: 'Found it.', private: true, used: [{ kind: 'files' }] });
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_1', 'done']), 20_000);
   }, 180_000);
 });
