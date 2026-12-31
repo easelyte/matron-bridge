@@ -2945,7 +2945,7 @@ const sessionStateLatch = createSessionStateLatch({
     ...(backgroundUntil ? { backgroundUntil } : {}),
     ...(silent ? { silent: true } : {}),
   }, options),
-  upsertConvoDirect: (convoId, state, options) => journalPublisher.upsertConvo(convoId, { sessionState: state }, options),
+  upsertConvoDirect: (convoId, state, options, { silent = false } = {}) => journalPublisher.upsertConvo(convoId, { sessionState: state, ...(silent ? { silent: true } : {}) }, options),
   resolveSession: (convoId) => findSessionByClaudeSessionId(convoId),
   warn: (m) => console.warn(m),
 });
@@ -11383,6 +11383,9 @@ function journalPublishCardForConvo(convoId, { question, options, mode = 'pick_o
   if (!JOURNAL_ENABLED || !convoId) return false;
   try {
     const upserted = journalPublisher.upsertConvo(convoId, {});
+    // The turn the card is about is over: without this the chat says
+    // "Working" until somebody taps.
+    sessionStateLatch.settle(convoId);
     const published = journalPublisher.publishPrompt(convoId, { question, options, mode });
     return upserted !== false && published !== false;
   } catch (e) {
@@ -18908,6 +18911,7 @@ function publishNoteRecoveryCard(convoId) {
 function publishRestartCarryOnCards() {
   if (!JOURNAL_ENABLED) return;
   let stale;
+  const expired = [];
   try {
     // takeStale clears and PERSISTS before this returns, i.e. before a single
     // card below has been published. A crash — or a dropped publisher frame —
@@ -18916,7 +18920,7 @@ function publishRestartCarryOnCards() {
     // the fire-once guarantee (see lib/inflight-marker.js takeStale). Do not
     // "fix" it by deferring the clear until after publishing; that reintroduces
     // duplicate cards, which is the louder failure.
-    stale = inflightMarker.takeStale(RESTART_CARRY_ON_MAX_AGE_MS);
+    stale = inflightMarker.takeStale(RESTART_CARRY_ON_MAX_AGE_MS, { expired });
   } catch (e) {
     console.warn(`[inflight] boot reconciliation failed: ${e.message}`);
     return;
@@ -18947,6 +18951,8 @@ function publishRestartCarryOnCards() {
   const resumable = new Set(Object.values(persisted)
     .flatMap(rec => [rec?.journalConvoId, rec?.sessionId])
     .filter(Boolean));
+  // Too old for a card, but nothing works there any more either.
+  for (const convoId of expired) if (resumable.has(convoId)) sessionStateLatch.settle(convoId);
   // Resume notes first, before selectAutoCarryOn: a conversation with a note
   // gets the note as its one bridge-made first turn, in place of both the
   // automatic carry-on and the card. The notes stay in their file until each
@@ -18989,7 +18995,7 @@ function publishRestartCarryOnCards() {
     setTimeout(() => {
       for (const rec of autoResumable) {
         const notice = chatRestartWords(peopleChatOf(rec.convoId), { goesOn: true }) ?? plain('restartAutoResume') ?? `🔄 The bridge restarted itself onto new code while this chat was mid-turn (interrupted ${formatInterruptedAgo(rec.ageMs)}) — resuming it to carry on automatically.`;
-        void carryOnConvo(rec.convoId, null, null, CODE_UPDATE_AUTO_CARRY_ON_TEXT, notice);
+        void carryOnConvo(rec.convoId, null, null, CODE_UPDATE_AUTO_CARRY_ON_TEXT, notice).then((sent) => { if (!sent) sessionStateLatch.settle(rec.convoId); });
       }
     }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS);
   }
@@ -19068,7 +19074,7 @@ function publishRestartCarryOnCards() {
         // Locked since boot: nothing may start, so the chat gets the card it
         // would have had.
         if (accountLock.isLocked()) { cardInstead(rec); return; }
-        if (findSessionByClaudeSessionId(rec.convoId)?.alive) { showRestartAutoCarryOnNote(rec); return; }
+        if (findSessionByClaudeSessionId(rec.convoId)?.alive) { showRestartAutoCarryOnNote(rec); sessionStateLatch.settle(rec.convoId); return; }
         if (!remember()) { cardInstead(rec); return; }
         const was = rec.kind === 'background' ? 'had background work running' : 'was mid-turn';
         const notice = chatRestartWords(peopleChatOf(rec.convoId), { goesOn: true }) ?? plain('restartAutoResumeOperator') ?? `🔄 The bridge stopped unexpectedly while this chat ${was} (interrupted ${formatInterruptedAgo(rec.ageMs)}) and has started again — resuming it to carry on automatically.`;
@@ -19077,6 +19083,7 @@ function publishRestartCarryOnCards() {
         void carryOnConvo(rec.convoId, null, null, restartAutoCarryOnText(rec, frameSafeBody), notice, { causes }).then((sent) => {
           if (sent) heldRestartNotes.sent(heldRestartNotes.peek(rec.convoId));
           else if (rec.kind === 'background') publishCard(rec);
+          else sessionStateLatch.settle(rec.convoId);
         });
       }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS + i * RESTART_AUTO_CARRY_ON_STAGGER_MS);
       if (typeof timer.unref === 'function') timer.unref();

@@ -23,6 +23,8 @@ const hellos = () => bridge.frames.filter(frame => frame.op === 'hello');
 const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toContain('people_chat_session'), 8000);
 const folder = () => path.join(bridge.home, '.matron-people-chats', 'pr_sample');
 const records = () => Object.values(JSON.parse(fs.readFileSync(path.join(bridge.home, '.claude-matrix-sessions.json'), 'utf8')));
+// What the apps show for a conversation: the last state its row was given.
+const stateOf = convo => bridge.frames.filter(frame => frame.op === 'convo_upsert' && frame.convo_id === convo && frame.session_state).at(-1)?.session_state;
 const settingsOf = launch => JSON.parse(launch.args[launch.args.indexOf('--settings') + 1]);
 
 // The journal's side, as docs/people-chats.md and its protocol have it.
@@ -513,11 +515,42 @@ describe('a request from the chat, in the running bridge', () => {
       await new Promise(resolve => setTimeout(resolve, 1500));
       expect(cards()).toEqual([['Claude was restarted and lost what it was doing. Tap Carry on, or ask again.', ['▶️ Carry on']]]);
       expect(journal.reports).toEqual([[asked, 'started']]);
+      expect(stateOf(f.convo)).toBe('waiting');
     }
     const card = bridge.frames.find(frame => frame.type === 'prompt');
     bridge.sendFrame({ convo_id: f.convo, type: 'prompt_reply', payload: { target_seq: card.echoed, choice: card.payload.options[0].value } });
     await vi.waitFor(() => expect(lines('heard').at(-1)).toMatch(/^carry on/), 8000);
     await vi.waitFor(() => expect(journal.reports.at(-1)).toEqual([asked, 'done']), 8000);
+  }, 90_000);
+
+  it('a normal chat waits too under its card, until it works again', async () => {
+    await setup({ env: { MATRON_RESTART_AUTO_CARRY_ON: '0' } });
+    const { convo_id: convo } = (await bridge.rpc('start', { workdir: '', agent: 'claude' })).result;
+    const cards = () => bridge.frames.filter(frame => frame.type === 'prompt' && frame.convo_id === convo);
+    bridge.sendText(convo, 'one [[hold]]');
+    await heard(1);
+    await vi.waitFor(() => expect(stateOf(convo)).toBe('running'), 8000);
+    await restart();
+    await vi.waitFor(() => expect(cards()).toHaveLength(1), 8000);
+    await vi.waitFor(() => expect(stateOf(convo)).toBe('waiting'), 8000);
+    bridge.frames.length = 0;
+    bridge.sendText(convo, 'two [[hold]]');
+    await heard(2);
+    await vi.waitFor(() => expect(stateOf(convo)).toBe('running'), 8000);
+  }, 60_000);
+
+  it('a chat that carries on by itself after a restart goes on as working', async () => {
+    const f = await chat();
+    f.ask('one [[hold]]');
+    await heard(1);
+    await vi.waitFor(() => expect(stateOf(f.convo)).toBe('running'), 8000);
+    const before = bridge.frames.length;
+    await restart();
+    await vi.waitFor(() => expect(lines('heard').length).toBeGreaterThan(1), 30_000);
+    await vi.waitFor(() => expect(bridge.frames.slice(before).some(frame => frame.convo_id === f.convo && frame.session_state)).toBe(true), 8000);
+    const states = bridge.frames.slice(before).filter(frame => frame.op === 'convo_upsert' && frame.convo_id === f.convo && frame.session_state).map(frame => frame.session_state);
+    // It never said it waits before the turn it carries on with.
+    expect(states[0]).toBe('running');
   }, 90_000);
 
   it('keeps its folder out of the folders and sessions to pick from', async () => {

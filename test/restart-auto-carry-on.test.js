@@ -237,7 +237,7 @@ describe('boot wiring (index.js)', () => {
       'if (shuttingDown) return;',
       'dropRestartAutoCarryOn(rec.convoId, { ownTurn: true });',
       'if (accountLock.isLocked()) { cardInstead(rec); return; }',
-      'if (findSessionByClaudeSessionId(rec.convoId)?.alive) { showRestartAutoCarryOnNote(rec); return; }',
+      'if (findSessionByClaudeSessionId(rec.convoId)?.alive) { showRestartAutoCarryOnNote(rec); sessionStateLatch.settle(rec.convoId); return; }',
       'if (!remember()) { cardInstead(rec); return; }',
       'carryOnConvo(rec.convoId, null, null, restartAutoCarryOnText(rec, frameSafeBody), notice, { causes })',
       'pendingRestartAutoCarryOn.set(rec.convoId, timer);',
@@ -365,11 +365,12 @@ describe('restart notes across boots', () => {
   let notices;
   let cards;
   let boots;
+  let settled;
   let notes;
   beforeEach(() => {
     vi.useFakeTimers({ now: T0 });
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'boot-notes-'));
-    [markers, turns, turnCauses, notices, cards, boots] = [{}, [], [], [], [], 0];
+    [markers, turns, turnCauses, notices, cards, boots, settled] = [{}, [], [], [], [], 0, []];
     notes = createRestartNotes({ file: path.join(dir, 'notes.json') });
   });
   afterEach(() => {
@@ -436,6 +437,7 @@ describe('restart notes across boots', () => {
       bridgeCause,
       mergeCauses,
       journalPublishNotice: (_id, body) => { notices.push(body); },
+      sessionStateLatch: { settle: (id) => { settled.push(id); } },
       journalPublishCardForConvo: (_id, card) => { if (cardsPublish) cards.push(card.question); return cardsPublish; },
       plain: () => null,
       frameSafeBody: (text) => text,
@@ -465,6 +467,25 @@ describe('restart notes across boots', () => {
     };
   }
   const shown = () => notices.filter(n => n.includes(NOTE));
+
+  it('a chat that carries on by itself keeps its state; one that can\'t, or is too old for a card, says it waits', async () => {
+    const dieMidTurn = () => marker('boot-0').noteTurnStart('a', 'room');
+    dieMidTurn();
+    let bridge = boot();
+    bridge.start();
+    await bridge.run();
+    expect([turns.length, settled]).toEqual([1, []]);
+    dieMidTurn();
+    bridge = boot({ router: 'refuses' });
+    bridge.start();
+    expect(settled).toEqual([]);
+    await bridge.run();
+    expect(settled).toEqual(['a']);
+    dieMidTurn();
+    vi.setSystemTime(Date.now() + MAX_AGE_MS + 1);
+    boot().start();
+    expect([settled, cards]).toEqual([['a', 'a'], []]);
+  });
 
   it('a note stays with its chat through a second stop, and goes out once', async () => {
     dieWithBackgroundWork();

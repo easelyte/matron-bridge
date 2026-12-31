@@ -58,6 +58,8 @@ async function setup({ env = {}, chatCodex = PASS, ...more } = {}) {
 }
 const start = (params = {}) => bridge.rpc('start', { workdir: '', agent: 'codex', people_chat_session: { chat_id: 'pr_sample', peer: 'Priya' }, ...params });
 
+// What the apps show for a conversation: the last state its row was given.
+const stateOf = convo => bridge.frames.filter(frame => frame.op === 'convo_upsert' && frame.convo_id === convo && frame.session_state).at(-1)?.session_state;
 async function chat(options) {
   await setup(options);
   await offered();
@@ -305,6 +307,19 @@ describe('a turn of the Codex session, in the running bridge', () => {
     await reported('cw_1', 'done');
     expect(journal.reports).toEqual([['cw_1', 'started'], ['cw_1', 'done']]);
   }, 90_000);
+
+  it.each(['a people chat', 'a normal chat'])('%s waits under its card after the bridge was killed', async kind => {
+    const f = await chat({ env: { MATRON_RESTART_AUTO_CARRY_ON: '0' } });
+    const convo = kind === 'a people chat' ? f.convo : (await bridge.rpc('start', { workdir: '', agent: 'codex' })).result.convo_id;
+    if (convo === f.convo) f.ask('one [[hold]]');
+    else bridge.sendText(convo, 'one [[hold]]');
+    await heard(1);
+    await vi.waitFor(() => expect(stateOf(convo)).toBe('running'), 8000);
+    bridge.supervisor.stop('SIGKILL');
+    await restart();
+    await vi.waitFor(() => expect(bridge.frames.filter(frame => frame.type === 'prompt' && frame.convo_id === convo)).toHaveLength(1), 8000);
+    await vi.waitFor(() => expect(stateOf(convo)).toBe('waiting'), 8000);
+  }, 60_000);
 
   it('waits with the last words for what it left running, and stops at !esc', async () => {
     const f = await chat();
