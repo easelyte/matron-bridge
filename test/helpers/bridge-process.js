@@ -294,7 +294,8 @@ import(${JSON.stringify(path.join(helpers, 'stub-chat-claude.mjs'))}).then(stub 
       if (!response.ok) throw new Error(`${route}: HTTP ${response.status}`);
       return response.json();
     }
-    await waitFor(() => frames.some(frame => frame.op === 'hello')
+    // With another journal (JOURNAL_WS_URL) the frames go there.
+    await waitFor(() => (extraEnv.JOURNAL_WS_URL || frames.some(frame => frame.op === 'hello'))
       && output.includes(`Local API listening on 127.0.0.1:${port}`), diagnostics);
     function sendFrame(frame) {
       seq++;

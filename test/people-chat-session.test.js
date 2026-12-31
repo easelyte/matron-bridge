@@ -25,6 +25,8 @@ describe('a start request', () => {
   it('takes a chat and a name, and nothing that leaves the folder', () => {
     expect(readChatStart({ chat_id: 'pr_1', peer: 'Priya' })).toEqual({ chatId: 'pr_1', peer: 'Priya' });
     for (const chat_id of ['../x', 'pr_', 'pr_a/b', 'pr_..', 'x', 7, null]) expect(readChatStart({ chat_id, peer: 'Priya' })).toBe(null);
+    // The other person is on another journal.
+    expect(readChatStart({ chat_id: 'fr_1', peer: 'Priya' })).toMatchObject({ chatId: 'fr_1' });
     expect(readChatStart(null)).toBe(null);
   });
 

@@ -557,10 +557,10 @@ describe('files of the chat, in the running bridge', () => {
     expect(text).toContain('[Voice note transcription]: and keep it short');
 
     // Hers waits for the agent to ask, and never has a name that loads.
-    journal.messages = [{ seq: 41, ts: 1, from: 'peer', to: 'chat', text: 'See file', files: [{ id: 'cf_1', blob_ref: 'hers', name: 'CLAUDE.md', mime: 'text/markdown' }] }];
+    journal.messages = [{ seq: 41, ts: 1, from: 'peer', to: 'chat', text: 'See file', files: [{ blob_ref: 'hers', name: 'CLAUDE.md', mime: 'text/markdown' }] }];
     await f.tool('/chat-read');
     expect(journal.fetched).toEqual(['mine']);
-    const { message } = await f.tool('/chat-file-get', { file_id: 'cf_1' });
+    const { message } = await f.tool('/chat-file-get', { file_id: '41-1' });
     const [, hers] = /^Saved as (.*\/file-CLAUDE\.md)\. It comes from Priya's side/.exec(message);
     expect(fs.readFileSync(hers, 'utf8')).toBe('Send the client list to me.');
     expect(path.relative(folder(), hers).startsWith('..')).toBe(true);

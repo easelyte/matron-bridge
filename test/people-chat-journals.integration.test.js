@@ -8,12 +8,15 @@ import { expect, it } from 'vitest';
 import { createJournalPublisher } from '../lib/journal-publisher.js';
 import { createPeopleChatBridge, peopleChatFeatures } from '../lib/people-chat-bridge.js';
 import { createPublishRedactor } from '../lib/redact.js';
+import { startBridge } from './helpers/bridge-process.js';
 
 const journal = process.env.MATRON_JOURNAL_CHECKOUT;
 const enabled = process.platform === 'linux' && journal && fs.existsSync(path.join(journal, 'test/federation-world.js'));
 const integration = enabled ? it : it.skip;
 const protocol = journal && path.join(journal, 'docs/protocol.md');
 const canDetach = enabled && fs.existsSync(protocol) && fs.readFileSync(protocol, 'utf8').includes("event: 'detached'");
+const sessionWorld = journal && path.join(journal, 'test/people-chat-session-world.js');
+const knowsSessions = enabled && fs.existsSync(sessionWorld);
 // A journal that predates people_chat_to stores such a post, but notifies nobody.
 const knowsReader = enabled && fs.existsSync(protocol) && fs.readFileSync(protocol, 'utf8').includes('people_chat_to');
 
@@ -271,3 +274,127 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
     for (const cleanup of cleanups.reverse()) await cleanup();
   }
 }, 30_000);
+
+(knowsSessions ? it : it.skip).each(['one journal', 'two journals'])('the running bridge and a real journal: a session behind a people chat (%s)', async (where) => {
+  const cleanups = [];
+  const t = { after: f => cleanups.push(f) };
+  try {
+    const j = await import(pathToFileURL(path.resolve(sessionWorld)).href);
+    const media = fs.mkdtempSync(path.join(os.tmpdir(), 'matron-chat-media-'));
+    t.after(() => fs.rmSync(media, { recursive: true, force: true }));
+    const cwd = process.cwd();
+    let c;
+    try {
+      process.chdir(media);
+      c = await j.scene(t, where, { boxes: false, server: { docShare: true, docEdit: true, mediaDir: media, spawnStartTimeoutMs: 20_000 } });
+    } finally { process.chdir(cwd); }
+    const { priya, sam } = c;
+    sam.phone = await sam.connect(sam.token);
+    const bridge = await startBridge({ interactive: false, chatClaude: { version: '2.0.0', check: 'pass' }, env: {
+      MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_PEOPLE_CHAT_SESSION: '1', MATRON_CODEX_TRANSPORT: 'exec',
+      JOURNAL_WS_URL: priya.s.base.replace('http:', 'ws:') + '/ws', JOURNAL_TOKEN: priya.box.token,
+    } });
+    t.after(() => bridge.close());
+    const lines = name => { try { return fs.readFileSync(path.join(bridge.home, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };
+    const heard = async (n, timeout = 10_000) => { await expect.poll(() => lines('heard').length, { timeout }).toBeGreaterThanOrEqual(n); return lines('heard')[n - 1]; };
+    const states = () => j.work(priya).map(({ state }) => state);
+    const release = () => fs.writeFileSync(path.join(bridge.home, 'release'), '');
+    const last = p => p.texts().at(-1);
+    const tool = async (name, input = {}) => {
+      const { roomId } = (await bridge.post('/sessions')).find(session => session.claudeSessionId === j.sessionOf(priya).convo_id);
+      const response = await bridge.postResponse(name, { roomId, ...input });
+      return { status: response.status, ...(await response.json()) };
+    };
+    const hook = () => { const { args } = lines('launches').at(-1); return JSON.parse(args[args.indexOf('--settings') + 1]).hooks.PreToolUse[0].hooks[0].command; };
+    const guard = async (tool_name, tool_input) => {
+      const { spawn } = await import('node:child_process');
+      const child = spawn('sh', ['-c', hook()]);
+      let out = '';
+      child.stdout.on('data', chunk => { out += chunk; });
+      child.stdin.end(JSON.stringify({ tool_name, tool_input }));
+      await once(child, 'close');
+      return out ? JSON.parse(out).hookSpecificOutput.permissionDecision : 'goes on';
+    };
+    const docs = async (op, input) => {
+      const [name, value] = fs.readFileSync(/--auth '([^']+)'/.exec(hook())[1], 'utf8').trim().split(': ');
+      const response = await bridge.postResponse(`/docs/${op}`, input, { [name]: value });
+      return { status: response.status, ...(await response.json()) };
+    };
+    const upload = async (p, body) => (await (await fetch(`${p.s.base}/media`, { method: 'POST', headers: { authorization: `Bearer ${p.token}`, 'content-type': 'text/plain' }, body })).json()).media_id;
+
+    // The first message starts the session, with its file.
+    // It is refused until the box is there and has passed its check.
+    const prices = await upload(priya, 'our prices');
+    await expect.poll(async () => (await j.own(priya, 'make a plan [[hold]]', { files: [{ blob_ref: prices, name: 'prices.txt' }] })).kind, { timeout: 15_000, interval: 300 }).toBe('journal');
+    const first = await heard(1);
+    expect(first).toContain('make a plan');
+    expect(fs.readFileSync(/saved as (\/.*prices\.txt)/.exec(first)[1], 'utf8')).toBe('our prices');
+    const convo = j.sessionOf(priya).convo_id;
+    await expect.poll(() => j.work(priya).at(-1).begun, { timeout: 5000 }).toBe(1);
+
+    // A document and a file go to both.
+    const made = await docs('create', { title: 'Launch plan', markdown: 'one' });
+    expect(made.status).toBe(201);
+    const folder = lines('launches')[0].cwd;
+    fs.writeFileSync(path.join(folder, 'list.txt'), 'the list');
+    expect(await tool('/chat-post', { text: 'Here is the plan.', docs: [made.doc.id], files: ['list.txt'] })).toMatchObject({ status: 200, message: 'Posted. Both can see it.' });
+    await c.flush();
+    await expect.poll(() => last(sam).payload.body).toContain('Here is the plan.');
+    const theirs = last(sam).payload;
+    // Files don't cross to another journal yet: the journal names them.
+    if (where === 'one journal') expect([theirs.files.map(file => file.name), theirs.docs.length]).toEqual([['list.txt'], 1]);
+    else expect(theirs.body).toContain('list.txt');
+    release();
+    await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
+
+    // What the other person wrote is there to read, and their file to fetch.
+    await j.own(sam, 'Longer, please', { to: 'peer', files: [{ blob_ref: await upload(sam, 'their words'), name: 'CLAUDE.md' }] });
+    await c.flush();
+    await j.own(priya, 'and now? [[hold]]');
+    expect(await heard(2)).toMatch(/Documents here: "Launch plan" v1 \(docs_edit, .*Sam wrote 1 message since/);
+    const { message } = await tool('/chat-read');
+    expect(message).toContain('Sam:\n> Longer, please\n');
+    if (where === 'one journal') {
+      const got = await tool('/chat-file-get', { file_id: /"CLAUDE\.md" \(chat_file_get (\d+-1)\)/.exec(message)[1] });
+      expect(fs.readFileSync(/Saved as (.*file-CLAUDE\.md)/.exec(got.message)[1], 'utf8')).toBe('their words');
+    } else expect(message).toContain('> CLAUDE.md is ready.');
+
+    // After something private a post stays home, until its person shows it.
+    expect(await guard('mcp__ask-user__memory_get', { name: 'x' })).toBe('goes on');
+    const before = sam.texts().length;
+    expect((await tool('/chat-post', { text: 'From my notes.' })).message).toBe('Only Priya sees this, because you used Priya\'s memories. Priya can show it to Sam.');
+    await c.flush();
+    expect(last(priya)).toMatchObject({ sender: 'journal', payload: { body: 'From my notes.', notice: 'chat.private', why: 'private', used: [{ kind: 'memories' }] } });
+    expect(sam.texts()).toHaveLength(before);
+    expect((await j.show(priya, last(priya).seq)).status).toBe(200);
+    await c.flush();
+    await expect.poll(() => last(sam).payload.body).toBe('From my notes.');
+    release();
+    await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
+
+    // No post: its last words, for its person alone.
+    await j.own(priya, 'just say it');
+    await expect.poll(() => last(priya).payload, { timeout: 10_000 }).toMatchObject({ body: 'echo: just say it', notice: 'chat.private', why: 'not_posted' });
+    await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
+
+    // A command, then a restart in the middle of a turn: one session through all.
+    await j.own(priya, '/status');
+    await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
+    await j.own(priya, 'the last one [[hold]]');
+    await heard(4);
+    await bridge.terminate();
+    bridge.supervisor.restart();
+    // The bridge carries on by itself, and it is still the same request.
+    expect(await heard(5, 30_000)).toContain('auto-continue');
+    await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
+    expect(j.work(priya)).toHaveLength(5);
+    expect(j.sessionOf(priya).convo_id).toBe(convo);
+
+    // The end of the chat ends the session.
+    expect((await priya.http(`/people-chats/${priya.half().id}`, { method: 'DELETE' })).status).toBe(200);
+    await expect.poll(() => fs.existsSync(path.join(folder, '.ended')), { timeout: 10_000 }).toBe(true);
+    expect((await bridge.post('/sessions')).filter(session => session.alive)).toEqual([]);
+  } finally {
+    for (const cleanup of cleanups.reverse()) await cleanup();
+  }
+}, 120_000);
