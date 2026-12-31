@@ -253,6 +253,12 @@ describe('integrations report', () => {
     expect(/publishBoxStatus\('reconnect'\);\s+publishIntegrationsReport\(\{ reconnect: true \}\);/.test(index)).toBe(true);
     expect(/publishBoxStatus\('heartbeat'\);\s+publishIntegrationsReport\(\);/.test(index)).toBe(true);
     expect(index.includes('integrationsReport.noteBlocked(connectorsBlockedCode(hookPolicy, version))')).toBe(true);
+    expect(/publishIntegrationsReport\(\{ reconnect: true \}\);\s+codexIntegrations\.refresh\(\);/.test(index)).toBe(true);
+    expect(/publishIntegrationsReport\(\);\s+codexIntegrations\.refresh\(\);/.test(index)).toBe(true);
+    expect(index.includes('read: () => readCodexApps({ cwd: DEFAULT_WORKDIR })')).toBe(true);
+    expect(index.includes('codex: codexIntegrations.snapshot(),')).toBe(true);
+    expect(index.includes('onLogout: () => codexIntegrations.loginChanged(),')).toBe(true);
+    expect(/onLoginComplete: s => \{\s+void refreshCodexMetadata\(s, \{ force: true \}\);\s+codexIntegrations\.loginChanged\(\);/.test(index)).toBe(true);
     expect(index.includes("readIntegrationsState(() => fs.readFileSync(INTEGRATIONS_STATE_FILE, 'utf8'))")).toBe(true);
     expect(index.includes('atomicWriteFileSync(INTEGRATIONS_STATE_FILE, JSON.stringify(integrationsReport.snapshot()), { mode: 0o600 })')).toBe(true);
     expect(index.includes('integrationsReport.requiredSecrets.filter((name) => MCP_SECRET_STORE.has(name))')).toBe(true);

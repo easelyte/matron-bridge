@@ -174,6 +174,7 @@ import {
 import { messageModel, sessionMessageModel, withMessageModel } from './lib/message-model.js';
 import { CONNECTORS_EXTRA, CONNECTOR_DISALLOWED_TOOLS, connectorsBlockedCode, connectorsBlockedReason, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
 import { createIntegrationsReportStore, createIntegrationsReporter, readIntegrationsState } from './lib/integrations-report.js';
+import { createCodexIntegrationsRefresher, readCodexApps } from './lib/codex-integrations.js';
 import { aliasLabel, crashRestartModel, extractModelFlag, isValidModelArg, modelFromEvent, modelOptions, normalizeModelArg, VALID_ALIAS_HINT } from './lib/model-aliases.js';
 import { switchModelInSession, modelButtons, planPrintModelSwitch } from './lib/model-command.js';
 import { writeSavedMediaFile, makeIdentityAwareCleanup } from './lib/saved-media-file.js';
@@ -1690,6 +1691,7 @@ function handleJournalReconnect() {
   // status too (a box that just woke reports itself before anyone asks).
   publishBoxStatus('reconnect');
   publishIntegrationsReport({ reconnect: true });
+  codexIntegrations.refresh();
   // Codex quotas are account-scoped and need no session, so a box that just
   // woke can report them without waiting for a turn to end (throttled).
   refreshCodexLimits();
@@ -2175,10 +2177,18 @@ const integrationsReport = createIntegrationsReportStore({
 // Which Claude login the report's observations belong to. Kept in the 0600 state
 // file only, never in the report.
 const integrationsLogin = () => accountKey(getAccountIdentity());
+const codexIntegrations = createCodexIntegrationsRefresher({
+  read: () => readCodexApps({ cwd: DEFAULT_WORKDIR }),
+  enabled: () => JOURNAL_ENABLED && journalPublisher.integrationsSupported() === true,
+  available: codexSpawnable,
+  onRead: () => publishIntegrationsReport(),
+  warn: (message) => console.warn(message),
+});
 const publishIntegrationsReport = createIntegrationsReporter({
   publisher: journalPublisher,
   build: () => integrationsReport.build({
     login: integrationsLogin(),
+    codex: codexIntegrations.snapshot(),
     storedSecrets: new Set(integrationsReport.requiredSecrets.filter((name) => MCP_SECRET_STORE.has(name))),
   }),
   warn: (message) => console.warn(message),
@@ -4607,6 +4617,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     ...(peopleChat ? { saidYes: request => session.allowedCalls.take(request) } : {}),
     onLoginComplete: s => {
       void refreshCodexMetadata(s, { force: true });
+      codexIntegrations.loginChanged();
       flushPendingSessionQueue(s);
     },
     publishText: (s, message) => { s.responseBuffer += message; flushResponse(s); }, enabled: JOURNAL_ENABLED,
@@ -9820,6 +9831,7 @@ async function runCodexControl(session, text, reply = journalSessionCommandCtx(s
     status: journalStatus,
     persist: extra => persistSession(session.roomId, session.claudeSessionId, session.workdir, session.originRoomId, extra),
     send: body => sendTextToSession(session, body, { skipJournalMirror: true }),
+    onLogout: () => codexIntegrations.loginChanged(),
     ...(peopleChatAgent === 'codex' ? { peopleChatSignIn: peopleChatLogin } : {}),
   });
 }
@@ -19302,6 +19314,7 @@ async function main() {
     heartbeatClaudeLimits();
     publishBoxStatus('heartbeat');
     publishIntegrationsReport();
+    codexIntegrations.refresh();
   }, BOX_STATUS_REPUBLISH_MS);
   if (typeof _boxStatusRepublishHandle.unref === 'function') _boxStatusRepublishHandle.unref();
   // Retention: the relocated codex-viz sink tree lives outside Claude Code's

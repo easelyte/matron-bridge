@@ -47,6 +47,18 @@ describe('Codex account stdio transport', () => {
     expect(harness.spawnImpl.mock.calls[0][1]).toEqual(['app-server', '--listen', 'stdio://']);
   });
 
+  it('takes a reply over the default size only when asked to', async () => {
+    const large = 'x'.repeat(4 * 1024 * 1024);
+    const serve = () => fakeServer((message, child) => {
+      if (message.id == null) return;
+      queueMicrotask(() => child.stdout.write(JSON.stringify({ id: message.id, result: message.method === 'initialize' ? {} : large }) + '\n'));
+    });
+    await expect(withCodexAppServer(request => request('any'), { spawnImpl: serve().spawnImpl }))
+      .rejects.toThrow('size limit');
+    await expect(withCodexAppServer(request => request('any'), { spawnImpl: serve().spawnImpl, maxBuffer: 5 * 1024 * 1024 }))
+      .resolves.toHaveLength(large.length);
+  });
+
   it('rejects a hung server within the timeout', async () => {
     const harness = fakeServer(() => {});
     await expect(withCodexAppServer(() => {}, { ...harness, timeoutMs: 10 })).rejects.toThrow('timed out');
