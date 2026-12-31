@@ -185,9 +185,11 @@ Use PNG, JPEG, GIF, WebP, SVG, MP4, MOV or WebM (≤10 MB per image). Convert PD
 - Do not use third-party uploaders (gitshot, gh-image, image hosts) or a browser session cookie for this, and do not commit screenshots to a branch just to link them.
 - When an item exists, attach the images there as well as on GitHub. Its thread records the work.
 
+<!-- not-in-people-chats:start -->
 ## Browser tools (chrome-devtools MCP)
 
 Browser tools start off disabled to save memory. For interactive pages, JS rendering, screenshots, network inspection or traces, call `restart_session` with `browser: true` and a `continue_with` message. You do not need to ask the user first. Only if `restart_session` refuses or is missing should you ask the user to run `/restart --browser`. Never fall back to `Bash` with `curl` or `wget` for work that needs a browser. The same flag works on `/start`, `/resume` and `/workdir`. Check `mcp-config.json` and `mcp-config.local.json` for other extras such as `/start --circleci`.
+<!-- not-in-people-chats:end -->
 
 ## Restarting and compacting
 

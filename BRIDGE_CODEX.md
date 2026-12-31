@@ -225,8 +225,10 @@ Use PNG, JPEG, GIF, WebP, SVG, MP4, MOV or WebM (≤10 MB per image). Convert PD
 - Do not use third-party uploaders (gitshot, gh-image, image hosts) or a browser session cookie for this, and do not commit screenshots to a branch just to link them.
 - When an item exists, attach the images there as well as on GitHub. Its thread records the work.
 
+<!-- not-in-people-chats:start -->
 ## Browser and file viewer
 
 If browser tools are missing, ask the user to run `/restart --browser`. This keeps the native thread. They can also use the flag with `/start`, `/resume` and `/workdir`. Never call `restart_session` for this. In Codex, `restart_session` refuses `browser` and `model`. Legacy exec refuses `--browser` entirely. Explain that once and stop. Never install or reconfigure browser MCP without consent.
 
 The user can run `/restart --share` to enable the scoped file viewer. Share files only from the session's pinned allowed roots.
+<!-- not-in-people-chats:end -->

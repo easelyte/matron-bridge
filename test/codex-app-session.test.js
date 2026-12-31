@@ -54,6 +54,22 @@ describe('native Codex session lifecycle', () => {
     h.complete(); h.session.kill();
   });
 
+  it('gives a limited turn no environment and says what it may use, and the next one everything', async () => {
+    const h = setup({ profile: { config: async () => ({}), limitedWords: '[only documents]' } });
+    for (const limited of [true, async () => true, false]) {
+      h.session.send([{ type: 'text', text: 'hello' }], { limited }); await settle(); await settle();
+      h.complete();
+    }
+    const hello = { type: 'text', text: 'hello' };
+    const turns = h.clients.flatMap(client => client.request.mock.calls).filter(([method]) => method === 'turn/start').map(([, params]) => params);
+    expect(turns.map(({ input, environments }) => ({ input, environments }))).toEqual([
+      { input: [hello, { type: 'text', text: '[only documents]' }], environments: [] },
+      { input: [hello, { type: 'text', text: '[only documents]' }], environments: [] },
+      { input: [hello], environments: undefined },
+    ]);
+    h.session.kill();
+  });
+
   it('supports native images without silently accepting unsupported inputs', async () => {
     const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'abcd' } };
     expect(codexInput([image])).toEqual([{ type: 'image', url: 'data:image/png;base64,abcd' }]);
