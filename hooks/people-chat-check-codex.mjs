@@ -33,9 +33,9 @@ async function main() {
   const call = codexCall(raw);
   if (!call || !Number.isInteger(port) || port < 1 || port > 65535) return deny(BROKEN);
   const roomId = value('--room');
-  const decision = (await ask('/people-chat-check', { roomId, call }))?.decision;
+  const { decision, reason } = await ask('/people-chat-check', { roomId, id: raw.tool_use_id, call }) ?? {};
   if (decision === 'allow') return null;
-  if (decision !== 'ask') return deny(BROKEN);
+  if (decision !== 'ask') return deny((decision === 'deny' && reason) || BROKEN);
   const name = toolName(raw.tool_name);
   // A document goes by its title on the card: its text isn't sent.
   const input = isDocsTool(name) ? { doc_id: raw.tool_input?.doc_id } : raw.tool_input ?? {};

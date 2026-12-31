@@ -36,6 +36,8 @@ describe('the check before a people chat session starts', () => {
     ['error', 'Claude did not finish the check'],
     ['no-guard', 'Claude did not ask before a tool call'],
     ['no-ask', 'Claude did not wait for your yes'],
+    // Its hook doesn't say which call it is about.
+    ['no-id', 'Claude did not ask before a tool call'],
   ])('reads what the CLI really does: %s', async (mode, problem) => {
     const cli = install('2.0.0', mode);
     expect(await checkStart({ cli, tempDir: dir })).toBe(problem);
@@ -80,6 +82,29 @@ describe('the check before a people chat session starts', () => {
     expect(second.passed()).toBe(true);
     expect(checks()).toEqual(['2.0.0', '2.0.1', '2.0.2']);
   });
+
+  it('is made again after a session ran a step without its guard', async () => {
+    fs.mkdirSync(path.join(dir, 'state'));
+    install('2.0.0');
+    const check = startCheck();
+    await check.ensure();
+    install('2.0.0', 'no-guard');
+    check.forget();
+    expect([check.passed(), startCheck().passed()]).toEqual([false, false]);
+    expect(await check.ensure()).toBe('Claude did not ask before a tool call');
+    expect(check.offers()).toBe(false);
+  }, 20_000);
+
+  it('is another one for the mode of the box', async () => {
+    fs.mkdirSync(path.join(dir, 'state'));
+    install('2.0.0');
+    const run = vi.fn(async () => null);
+    await startCheck({ run }).ensure();
+    const box = startCheck({ run, baseEnv: { ...process.env, MATRON_PEOPLE_CHAT_MODE: 'box' } });
+    expect(box.passed()).toBe(false);
+    await box.ensure();
+    expect(run).toHaveBeenCalledTimes(2);
+  }, 20_000);
 
   it('is offered from the first moment when it passed before, until another one fails', async () => {
     fs.mkdirSync(path.join(dir, 'state'));
@@ -143,7 +168,7 @@ describe('the guard hook', () => {
     child.on('close', code => resolve([code, out && JSON.parse(out).hookSpecificOutput.permissionDecision]));
     child.stdin.end(typeof call === 'string' ? call : JSON.stringify(call));
   });
-  const call = { tool_name: 'mcp__ask-user__memory_save', tool_input: { body: 'SECRET-WORDS' }, cwd: '/tmp', session_id: 'x' };
+  const call = { tool_name: 'mcp__ask-user__memory_save', tool_input: { body: 'SECRET-WORDS' }, cwd: '/tmp', session_id: 'x', tool_use_id: 'toolu_1' };
 
   it('comes first, is on every tool, and blocks when it can\'t run', () => {
     const { hooks: { PreToolUse: [entry, next], ...hooks } } = chatSettings({ hooks: { PreToolUse: ['another'], UserPromptSubmit: ['memories'] } }, { hooksDir, apiPort: 1, roomId: 'room' });
@@ -157,7 +182,7 @@ describe('the guard hook', () => {
     const seen = [];
     const port = await listen((req, res, raw) => { seen.push([req.url, JSON.parse(raw)]); json(res, ...reply); });
     expect(await run(port, call)).toEqual([0, '']);
-    expect(seen).toEqual([['/people-chat-check', { roomId: 'room \'1', call: { tool: 'memory_save' } }]]);
+    expect(seen).toEqual([['/people-chat-check', { roomId: 'room \'1', id: 'toolu_1', call: { tool: 'memory_save' } }]]);
     reply = [200, { decision: 'ask' }];
     expect(await run(port, call)).toEqual([0, 'ask']);
     for (const other of [[200, { decision: 'deny' }], [200, {}], [404, {}], [500, { decision: 'allow' }]]) {

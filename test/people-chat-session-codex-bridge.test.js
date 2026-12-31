@@ -262,6 +262,26 @@ describe('a turn of the Codex session, in the running bridge', () => {
     ]);
   }, 60_000);
 
+  it.each([['its own', '[[empty]]'], ['a sub-agent\'s', '[[empty 1]]']])('stops when a step ran without the guard: %s', async (_whose, mark) => {
+    const f = await chat();
+    f.ask('one [[steps]]');
+    await reported('cw_1', 'done');
+    f.ask(`two [[steps]] ${mark} [[hold]]`);
+    await reported('cw_2', 'failed');
+    const why = 'Codex was stopped: it did something without the check that comes before every step in this chat.';
+    expect(journal.posts.at(-1)).toMatchObject({ work_id: 'cw_2', to: 'only_you', text: expect.stringContaining(why) });
+    expect(said()).toContain(why);
+    await vi.waitFor(() => expect(() => process.kill(launches()[0].pid, 0)).toThrow(), 8000);
+    // The check finds the hook still empty.
+    f.ask('three');
+    await reported('cw_3', 'failed');
+    expect(lines('heard')).toHaveLength(2);
+    await vi.waitFor(() => expect(hellos().at(-1).features).not.toContain(FEATURE), 8000);
+    fs.rmSync(path.join(bridge.home, 'hook-empty'));
+    f.ask('four [[steps]]');
+    await reported('cw_4', 'done');
+  }, 90_000);
+
   it('shows how a command ended: failed, or stopped', async () => {
     const f = await chat();
     const outputs = () => bridge.frames.filter(frame => frame.op === 'finalize' && frame.type === 'tool_output').map(({ payload }) => payload.exit_code);

@@ -284,13 +284,14 @@ import { chatWorkFeatures, createChatWork } from './lib/chat-work.js';
 import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime, peopleChatWorkEnabled } from './lib/people-chat-bridge.js';
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
 import { chatIdOfFolder, chatPrompt, chatRestartWords, chatTitle, endChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
-import { claudeCall } from './lib/people-chat-call-claude.js';
+import { claudeCall, ranCalls } from './lib/people-chat-call-claude.js';
 import { codexCall } from './lib/people-chat-call-codex.js';
 import { createTrackerShares } from './lib/people-chat-tracker.js';
 import { createChatFiles } from './lib/people-chat-files.js';
 import { agentName } from './lib/people-chat-guard.js';
+import { createStepWatch } from './lib/people-chat-protected.js';
 import { CHAT_SESSION_ROUTES, createChatTurns } from './lib/people-chat-turns.js';
-import { chatSettings, createStartCheck, START_ARGS, START_ENV, turnOutcome } from './lib/people-chat-session-claude.js';
+import { chatSettings, createStartCheck, inBoxMode, START_ARGS, START_ENV, turnOutcome } from './lib/people-chat-session-claude.js';
 import * as codexChat from './lib/people-chat-session-codex.js';
 import { createPeopleChatBlockedCard, createPeopleChatSignInCard } from './lib/people-chat-sign-in.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
@@ -1879,8 +1880,14 @@ const chatTurns = createChatTurns({
   hasBackground: async session => sessionHasBackgroundWork(session, await readProcessTableAsync()),
 });
 // A document the agent of a people chat made or changed may be private; one
-// whose save wasn't confirmed counts as changed.
-function noteChatDoc(session, op, input, result) {
+// whose save wasn't confirmed counts as changed. A save is a step of the
+// session: in other chats the calls of these tools are left out.
+const CHAT_DOC_STEPS = { create: 'docs_create', edit: 'docs_edit', 'shared-edit': 'docs_shared_edit' };
+function noteChatDoc(session, op, input, result, saved) {
+  if (saved && session?.peopleChat && Object.hasOwn(CHAT_DOC_STEPS, op)) {
+    const title = claudePublish.text(result?.doc?.title ?? session._chatView?.docs?.find(doc => doc?.share_id === input.doc_id)?.title ?? '');
+    journalPublisher.publishText(journalConvoIdFor(session), { body: `📄 ${title || 'Document'}`, from: 'assistant', step: { tool: `mcp__ask-user__${CHAT_DOC_STEPS[op]}`, ...(title ? { description: title } : {}) } });
+  }
   const id = op === 'create' ? result?.doc?.id : ['edit', 'shared-edit'].includes(op) ? input?.doc_id : null;
   if (session?.peopleChat && typeof id === 'string') chatTurns.docSaved(session, id, { created: op === 'create' });
 }
@@ -1905,10 +1912,14 @@ const chatStartCheck = CHAT_CHECKS[CHAT_SESSION_KIND ?? 'claude']({
   file: path.join(bridgeStateDir(), 'people-chat-session-check.json'),
   onChange: () => journalPublisher.refreshFeatures(),
 });
-const chatMayStart = () => CHAT_SESSION_KIND !== null && chatStartCheck.passed();
+// A chat from before this box had another agent doesn't start: nothing checked
+// that one.
+const chatMayStart = ({ kind }) => kind === CHAT_SESSION_KIND && chatStartCheck.passed();
 const chatSessionsChecked = () => (CHAT_SESSION_KIND === null ? null : chatStartCheck.ensure());
 const chatSessionHelloFeatures = () => (CHAT_SESSION_KIND !== null && chatStartCheck.offers() && RAW_MCP_CONFIG.mcpServers?.['ask-user']?.command ? [SESSION_FEATURES[CHAT_SESSION_KIND]] : []);
 const CHAT_NOT_CHECKED = 'Your agent for this chat can\'t start safely with the installed CLI. A newer version may help.';
+const CHAT_MOVED = 'Your agent for this chat is another one on this computer now. Write to it in the chat with the other person.';
+const chatCantStart = ({ kind }) => (kind === CHAT_SESSION_KIND || CHAT_SESSION_KIND === null ? CHAT_NOT_CHECKED : CHAT_MOVED);
 // Chats that ended while this process runs: nothing saves their session again.
 const endedChatRooms = new Set();
 
@@ -1924,7 +1935,9 @@ async function prepareChatSession(chat) {
   if (problem) return { problem };
   const record = chatSessionRecord(chat.chatId)?.[1];
   const convoId = record?.journalConvoId || record?.sessionId;
-  return convoId ? { convoId } : { workdir: openChatFolder(chat.chatId) };
+  if (convoId && record.peopleChat.kind !== CHAT_SESSION_KIND) endChatSession(chat.chatId, convoId);
+  else if (convoId) return { convoId };
+  return { workdir: openChatFolder(chat.chatId) };
 }
 
 function endChatSession(chatId, convoId) {
@@ -1954,10 +1967,12 @@ function endMissingChatSessions(live) {
 // checked one any more: it waits for the check. True when it was taken.
 function holdForChatCheck(frame) {
   if (CHAT_SESSION_KIND === null || frame.type !== 'text' || frame.payload?.people_chat_work?.v !== 2
-    || chatStartCheck.passed() || findSessionByClaudeSessionId(frame.convo_id)?.alive) return false;
+    || findSessionByClaudeSessionId(frame.convo_id)?.alive) return false;
+  const chat = Object.values(loadPersistedSessions()).find(record => record?.peopleChat && [record.journalConvoId, record.sessionId].includes(frame.convo_id))?.peopleChat ?? { kind: CHAT_SESSION_KIND };
+  if (chatMayStart(chat)) return false;
   void chatStartCheck.ensure().then((problem) => {
-    if (!problem) return journalHandleInboundEvent(frame);
-    journalPublishNotice(frame.convo_id, CHAT_NOT_CHECKED);
+    if (!problem && chat.kind === CHAT_SESSION_KIND) return journalHandleInboundEvent(frame);
+    journalPublishNotice(frame.convo_id, chatCantStart(chat));
     if (chatWork.note(frame.convo_id, frame.seq, frame.payload.people_chat_work)) void chatWork.refused(frame.convo_id, frame.seq);
     return undefined;
   });
@@ -1967,10 +1982,25 @@ function holdForChatCheck(frame) {
 // The process of a chat's session went away, and the CLI is not the checked
 // one any more: it comes back with the next message, after the check.
 function noteChatNotChecked(session) {
-  if (!session.peopleChat || chatMayStart()) return;
+  if (!session.peopleChat || chatMayStart(session.peopleChat)) return;
   session._resumeFailed = true;
   void chatStartCheck.ensure();
 }
+
+// A step ran that the guard was never asked about, so its hook doesn't work
+// any more: the session stops, and starts again only after a new check.
+const watchChatSteps = session => createStepWatch(() => {
+  console.warn('A step in a people chat ran without its check. The session is stopped, and the check of the CLI runs again.');
+  const why = `${agentName(session.peopleChat.kind)} was stopped: it did something without the check that comes before every step in this chat. It starts again with your next message, if that check works.`;
+  void chatTurns.over(session, { why }).catch(() => console.warn('Could not finish a people chat turn.'));
+  void chatWork.ended(journalConvoIdFor(session));
+  journalPublishNotice(journalConvoIdFor(session), why);
+  stopSessionForRpc(session);
+  journalSessionState(session, 'done');
+  journalActivity(session, 'idle');
+  chatStartCheck.forget();
+  void chatStartCheck.ensure();
+});
 
 function reconcileChatWork() {
   void chatWork.reconcile(journalPublisher.startSeq).catch(() => console.warn('Could not look for lost people chat requests.'));
@@ -3788,7 +3818,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   if (peopleChat) {
     // The session of a people chat keeps its folder, its agent and its ways.
     workdir = openChatFolder(peopleChat.chatId);
-    options = { ...options, agent: peopleChat.kind, interactive: false };
+    options = { ...options, agent: peopleChat.kind, interactive: false, bypass: inBoxMode() ? DEFAULT_BYPASS_MODE : false };
   }
   const guarded = resolveSpawnCwd(expandHome(workdir || DEFAULT_WORKDIR), [DEFAULT_WORKDIR, os.homedir()]);
   if (guarded.fellBack) {
@@ -4370,6 +4400,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   // Subagent activity is surfaced on demand: notifyTaskStarted() runs when
   // the parent's stream emits a Task tool_use. The watcher object is cheap
   // to construct; it doesn't poll until the first Task fires.
+  if (peopleChat) session.stepWatch = watchChatSteps(session);
   sessions.set(roomId, session);
   // A plan item restored with this session may belong to a hook that died
   // with the old process (lib/plan-approval-items.js reconcileRestored).
@@ -4578,6 +4609,8 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   });
 
   if (peopleChat) {
+    session.stepWatch = watchChatSteps(session);
+    codexChat.watchSteps(codex, ids => session.stepWatch.ran(ids));
     // What is typed into a running command counts as a command.
     session.leftRunning = codexChat.watchBackground(codex, command => { void chatTurns.check(session, { tool: 'other', cwd, command }).catch(() => {}); });
     session.nameConnector = codexChat.connectorNames(codex);
@@ -6589,6 +6622,7 @@ function handleClaudeEvent(session, event) {
   // Before the sidechain guard on purpose: a subagent's events are still this
   // turn working. The store debounces to once a minute and no-ops when no
   // marker exists, so this is cheap on every event.
+  if (session.stepWatch && !session.stepWatch.ran(ranCalls(event))) return;
   inflightMarker.touch(journalConvoIdFor(session));
 
   // A subagent's event riding the parent's stdout (parent_tool_use_id /
@@ -15385,9 +15419,9 @@ async function approvePlanBuild(session, { sendReply, causes = null }) {
 // skip Matron users would see both.
 function resumePersistedSession(roomId, prev, { skipJournalMirror = false } = {}) {
   const sendReply = (reply, options) => sendToRoom(roomId, reply, options);
-  if (prev.peopleChat && !chatMayStart()) {
+  if (prev.peopleChat && !chatMayStart(prev.peopleChat)) {
     void chatStartCheck.ensure();
-    journalPublishNotice(prev.journalConvoId || prev.sessionId || roomId, CHAT_NOT_CHECKED);
+    journalPublishNotice(prev.journalConvoId || prev.sessionId || roomId, chatCantStart(prev.peopleChat));
     return null;
   }
   const history = Array.isArray(prev.chatHistory) ? prev.chatHistory : [];
@@ -16649,7 +16683,7 @@ const apiServer = createServer(async (req, res) => {
         // Use the authenticated caller alone, including when legacy loopback
         // auth is disabled. A foreign Allow once cannot open these routes.
         const { status, body: result } = await docsHandlers(docsRoute[1], apiCaller, data);
-        noteChatDoc(sessions.get(apiCaller?.roomId), docsRoute[1], data, result);
+        noteChatDoc(sessions.get(apiCaller?.roomId), docsRoute[1], data, result, status === 200 || status === 201);
         res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(result === undefined ? undefined : JSON.stringify(result));
         return;
@@ -16705,6 +16739,7 @@ const apiServer = createServer(async (req, res) => {
       // hook asks before every tool call. No such session: no answer.
       if (url.pathname === '/people-chat-check') {
         const checked = sessions.get(data.roomId);
+        checked?.stepWatch?.asked(data.id);
         const answer = checked?.peopleChat ? await checkChatCall(checked, data.call) : null;
         res.writeHead(answer ? 200 : 404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(answer ?? { error: 'No people chat session for roomId' }));
@@ -18139,7 +18174,7 @@ function recreateSession(roomId, overrides, { sendReply }) {
     sendReply(worktreeRemovedMessage(removedWorktree));
     return null;
   }
-  if (existing.peopleChat && !chatMayStart()) {
+  if (existing.peopleChat && !chatMayStart(existing.peopleChat)) {
     void chatStartCheck.ensure();
     sendReply(`${CHAT_NOT_CHECKED} If it was updated just now, try again.`);
     return null;

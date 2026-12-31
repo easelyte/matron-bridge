@@ -151,8 +151,7 @@ async function restart() {
 }
 const start = (params = {}, from = 0) => bridge.rpc('start', { workdir: '', agent: 'claude', people_chat_session: CHAT, ...params }, from);
 
-// `mode`: how the person's other chats run here.
-function expectChatProfile(launch, mode = 'bypass') {
+function expectChatProfile(launch, mode = 'auto') {
   expect(launch.cwd).toBe(folder());
   expect(launch.env).toEqual({ CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', BRIDGE_PEOPLE_CHAT_SESSION: '1' });
   expect(launch.args.slice(launch.args.indexOf('--setting-sources')).slice(0, 2)).toEqual(['--setting-sources', 'user']);
@@ -194,23 +193,33 @@ describe('the session behind a people chat, in the running bridge', () => {
     expect(fs.readFileSync(path.join(bridge.home, 'checks'), 'utf8')).toBe('2.0.0\n');
   }, 90_000);
 
-  it('runs in auto mode where the other chats do, whatever was saved', async () => {
-    const f = await chat({ env: { MATRON_PERMISSION_MODE: 'auto' } });
+  it('runs in auto mode, whatever the other chats do and whatever was saved', async () => {
+    const f = await chat({ env: { MATRON_PERMISSION_MODE: 'bypass' } });
     f.ask('hello');
     await heard(1);
-    expectChatProfile(launches()[0], 'auto');
+    expectChatProfile(launches()[0]);
     await bridge.terminate();
     const file = path.join(bridge.home, '.claude-matrix-sessions.json');
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     for (const record of Object.values(saved)) record.bypassMode = true;
     fs.writeFileSync(file, JSON.stringify(saved));
     await restart();
-    // A command it may not run there ends with the reason.
+    // A command it may not run there ends with the reason. The switch for that
+    // is for the owner of the box, so only the log names it.
     f.ask('count them [[refused]]');
     await heard(2);
-    expectChatProfile(launches()[1], 'auto');
+    expectChatProfile(launches()[1]);
     await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_2', 'done']), 8000);
     expect(journal.posts.at(-1)).toMatchObject({ work_id: 'cw_2', to: 'only_you', text: expect.stringMatching(/^echo: count them[^]*Claude was not allowed to use Bash\./) });
+    expect(journal.posts.at(-1).text).not.toContain('MATRON_');
+    expect(bridge.output).toContain('MATRON_PEOPLE_CHAT_MODE=box');
+  }, 60_000);
+
+  it.each(['bypass', 'auto'])('runs in the mode of the other chats when the box says so: %s', async (mode) => {
+    const f = await chat({ env: { MATRON_PERMISSION_MODE: mode, MATRON_PEOPLE_CHAT_MODE: 'box' } });
+    f.ask('hello');
+    await heard(1);
+    expectChatProfile(launches()[0], mode);
   }, 60_000);
 
   it('takes a start only from the journal itself, and only a proper one', async () => {
@@ -431,6 +440,52 @@ describe('a request from the chat, in the running bridge', () => {
     await vi.waitFor(() => expect(said()).toEqual([true, true, false]), 15_000);
   }, 90_000);
 
+  it.each([['its own', '[[empty]]', '0\n'], ['a sub-agent\'s', '[[empty 1]]', '0\n1\n']])('stops when a step ran without the guard: %s', async (_whose, mark, ran) => {
+    const f = await chat();
+    f.ask('one [[steps]]');
+    await reported([['cw_1', 'started'], ['cw_1', 'done']]);
+    f.ask(`two [[steps]] ${mark}`);
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_2', 'failed']), 8000);
+    const why = 'Claude was stopped: it did something without the check that comes before every step in this chat.';
+    expect(journal.posts.at(-1)).toMatchObject({ work_id: 'cw_2', to: 'only_you', text: expect.stringContaining(why) });
+    expect(bridge.frames.some(frame => frame.op === 'publish' && JSON.stringify(frame.payload).includes(why))).toBe(true);
+    await vi.waitFor(() => expect(() => process.kill(launches()[0].pid, 0)).toThrow(), 8000);
+    expect(fs.readFileSync(path.join(bridge.home, 'ran'), 'utf8')).toBe(`0\n1\n${ran}`);
+    // The check finds the hook still empty.
+    f.ask('three');
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_3', 'failed']), 8000);
+    expect(launches()).toHaveLength(1);
+    await vi.waitFor(() => expect(hellos().at(-1).features).not.toContain('people_chat_session'), 8000);
+    fs.rmSync(path.join(bridge.home, 'hook-empty'));
+    f.ask('four [[steps]]');
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_4', 'done']), 8000);
+    expect(launches()).toHaveLength(2);
+  }, 60_000);
+
+  it('doesn\'t start under the agent of before when the box has another one', async () => {
+    const f = await chat();
+    f.ask('one');
+    await heard(1);
+    await bridge.terminate();
+    // The box had Codex when this chat began.
+    const file = path.join(bridge.home, '.claude-matrix-sessions.json');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const record of Object.values(saved)) record.peopleChat.kind = 'codex';
+    fs.writeFileSync(file, JSON.stringify(saved));
+    await restart();
+    await offered();
+    f.ask('two');
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_2', 'failed']), 8000);
+    bridge.sendText(f.convo, 'three');
+    const moved = () => bridge.frames.filter(frame => frame.op === 'publish' && JSON.stringify(frame.payload).includes('another one on this computer now'));
+    await vi.waitFor(() => expect(moved()).toHaveLength(2), 8000);
+    expect(launches()).toHaveLength(1);
+    // The chat gets a session of the agent it has now.
+    const { convo_id } = (await start()).result;
+    expect(convo_id).not.toBe(f.convo);
+    expect(records().map(record => record.peopleChat.kind)).toEqual(['claude']);
+  }, 60_000);
+
   it('shows how a command ended: failed, or stopped', async () => {
     const f = await chat();
     const outputs = () => bridge.frames.filter(frame => frame.op === 'finalize' && frame.type === 'tool_output').map(({ payload: { exit_code, denied } }) => [exit_code, !!denied]);
@@ -539,9 +594,20 @@ describe('a document of the chat, in the running bridge', () => {
     const { markdown, doc } = await (await f.docs('read', { doc_id: 'doc_7' })).json();
     expect((await save(doc.version, markdown.replace('two', '# two'))).status).toBe(200);
     expect(journal.docs.doc_7).toMatchObject({ version: 5, markdown: 'one, and more\n# two\n' });
-    // Nobody hears of it: no card, no line, no post.
-    expect(bridge.frames.slice(before).filter(frame => frame.op === 'publish')).toEqual([]);
+    // Nobody hears of it: no card, no line, no post. Its person sees one step.
+    const steps = () => bridge.frames.slice(before).filter(frame => frame.op === 'publish').map(({ convo_id, payload: { body, step } }) => [convo_id, body, step]);
+    const changed = [f.convo, '📄 Launch plan', { tool: 'mcp__ask-user__docs_edit', description: 'Launch plan' }];
+    await vi.waitFor(() => expect(steps()).toEqual([changed]), 8000);
+    expect((await f.docs('create', { title: 'Second', markdown: 'x' })).ok).toBe(true);
+    await vi.waitFor(() => expect(steps()).toEqual([changed, [f.convo, '📄 Second', { tool: 'mcp__ask-user__docs_create', description: 'Second' }]]), 8000);
     expect(journal.posts).toEqual([]);
+    // In an ordinary chat such a call stays out of the conversation.
+    await bridge.rpc('start', { workdir: '', agent: 'claude' });
+    await vi.waitFor(() => expect(launches()).toHaveLength(2), 8000);
+    const [name, value] = fs.readFileSync(/--auth '([^']+)'/.exec(launches()[1].args[launches()[1].args.indexOf('--settings') + 1])[1], 'utf8').trim().split(': ');
+    expect((await bridge.postResponse('/docs/create', { title: 'Third', markdown: 'x' }, { [name]: value })).ok).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(bridge.frames.filter(frame => frame.op === 'publish' && frame.payload.step)).toHaveLength(2);
     journal.post = () => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [{ doc_id: 'doc_8', id: 'cd_2', role: 'edit' }] } });
     expect((await f.tool('/chat-post', { text: 'A second one.', docs: ['doc_8'] })).message).toBe('Posted. Both can see it.');
     expect(journal.posts[0].docs).toEqual(['doc_8']);
@@ -573,6 +639,8 @@ describe('what the other person asked, in the running bridge', () => {
     // Only the one she lets others change, and only one of this chat.
     expect([await change('sh_1'), await change('sh_2'), await change('sh_other')]).toEqual([200, 403, 403]);
     expect(journal.sharedSaves).toEqual(['sh_1']);
+    const steps = bridge.frames.filter(frame => frame.op === 'publish' && frame.payload.step).map(frame => frame.payload.step);
+    expect(steps).toEqual([{ tool: 'mcp__ask-user__docs_shared_edit', description: 'Budget' }]);
     await f.tool('/chat-post', { text: 'Done.' });
     expect(journal.posts.at(-1)).toMatchObject({ work_id: peers, text: 'Done.', to: 'other_person' });
     f.release();

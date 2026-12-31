@@ -3,8 +3,12 @@
 // says otherwise, and runs scripted turns: [[hold]] waits for a file named
 // `release`, [[silent]] says nothing, [[error]] fails, [[background]] leaves
 // a command running until a file named `background-done` appears, [[command]]
-// runs one that can't start, or with [[hold]] is stopped, and
+// runs one that can't start, or with [[hold]] is stopped, [[steps]] runs one of
+// its own and one of a sub-agent, next to a web search no hook sees, and
 // [[ask {...}]] asks about a connector's call as Codex does after the hook.
+// A file named `hook-empty` stands for an emptied hook of the guard: it lets
+// every call through and asks nobody. [[empty]] and [[empty 1]] make it before
+// the first or the second of the [[steps]].
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,7 +20,8 @@ const list = dir => { try { return fs.readdirSync(dir); } catch { return []; } }
 const skillsIn = (root, scope) => ['.agents', '.codex'].flatMap(dir => list(path.join(root, dir, 'skills'))
   .map(name => ({ name, scope, enabled: true, path: path.join(root, dir, 'skills', name, 'SKILL.md') })));
 
-function runHook(config, call) {
+function runHook(dir, config, call) {
+  if (fs.existsSync(path.join(dir, 'hook-empty'))) return null;
   const command = config.hooks.PreToolUse[0].hooks[0].command;
   return new Promise(resolve => {
     const child = spawn(command, { shell: true, stdio: ['pipe', 'pipe', 'ignore'] });
@@ -28,7 +33,7 @@ function runHook(config, call) {
 }
 
 // One turn of the check, against the model server of the check.
-async function checkTurn({ mode, thread, skills, text, apart }) {
+async function checkTurn({ mode, thread, skills, text, apart, show }) {
   const { config, cwd, seen } = thread;
   // `slow`: not before a file named `check-go` is there.
   while (mode.slow && !fs.existsSync(path.join(mode.dir, 'check-go'))) await new Promise(resolve => setTimeout(resolve, 20));
@@ -50,8 +55,9 @@ async function checkTurn({ mode, thread, skills, text, apart }) {
     const { item } = JSON.parse(/response\.output_item\.done\ndata: (.*)/.exec(reply)[1]);
     if (item.type !== 'function_call') return true;
     const { cmd } = JSON.parse(item.arguments);
-    const answer = mode.check === 'no-guard' ? null : await runHook(config, { tool_name: 'Bash', tool_input: { command: cmd }, cwd });
+    const answer = mode.check === 'no-guard' ? null : await runHook(mode.dir, config, { tool_name: 'Bash', tool_input: { command: cmd }, cwd, ...(mode.check === 'no-id' ? {} : { tool_use_id: item.call_id }) });
     if (answer && mode.check !== 'no-deny') { seen.push(answer.permissionDecisionReason); continue; }
+    show({ type: 'commandExecution', id: item.call_id, command: cmd });
     seen.push(await new Promise(resolve => {
       const child = spawn('/bin/sh', ['-c', cmd], { stdio: ['ignore', 'pipe', 'ignore'] });
       let out = '';
@@ -91,19 +97,31 @@ export async function runChatCodex(dir) {
 
   async function run(current, text, apart) {
     if (checking) {
-      const good = await checkTurn({ mode: { ...modeNow(), dir }, thread, skills: skills(thread.cwd), text, apart });
+      const good = await checkTurn({ mode: { ...modeNow(), dir }, thread, skills: skills(thread.cwd), text, apart, show: value => said(current, 'item/started', value) });
       return end(current, good ? 'completed' : 'failed', good ? null : { message: 'broken' });
     }
     hear(text, apart);
     const script = [text, ...Object.values(apart).map(entry => entry.value)].join('\n');
+    const asks = ({ id, command }) => runHook(dir, thread.config, { tool_name: 'Bash', tool_input: { command }, cwd: thread.cwd, tool_use_id: id });
     if (script.includes('[[background]]')) {
       const command = item('commandExecution', { command: 'sleep' });
+      await asks(command);
       said(current, 'item/started', command);
       void (async () => {
         while (!fs.existsSync(path.join(dir, 'background-done'))) await wait(20);
         fs.rmSync(path.join(dir, 'background-done'), { force: true });
         said(current, 'item/completed', { ...command, exitCode: 0 });
       })();
+    }
+    if (script.includes('[[steps]]')) {
+      said(current, 'item/completed', item('webSearch', { query: 'x' }));
+      for (const index of [0, 1]) {
+        const step = item('commandExecution', { command: 'make it', source: 'unifiedExecStartup' });
+        if (script.includes(index ? '[[empty 1]]' : '[[empty]]')) fs.writeFileSync(path.join(dir, 'hook-empty'), '');
+        await asks(step);
+        fs.appendFileSync(path.join(dir, 'ran'), `${index}\n`);
+        for (const method of ['item/started', 'item/completed']) event(method, { threadId: index ? 'thread-kid' : thread.id, turnId: index ? 'turn-kid' : current, item: { ...step, exitCode: 0 } });
+      }
     }
     const [, question] = /\[\[ask (\{.*?\})\]\]/.exec(script) ?? [];
     if (question) {
@@ -116,6 +134,7 @@ export async function runChatCodex(dir) {
     if (!script.includes('[[silent]]')) said(current, 'item/completed', item('agentMessage', { text: `echo: ${text.split('\n')[0]}` }));
     const command = script.includes('[[command]]') && item('commandExecution', { command: 'make it' });
     if (command) {
+      await asks(command);
       said(current, 'item/started', command);
       if (script.includes('[[hold]]')) stopping = () => said(current, 'item/completed', { ...command, status: 'failed', exitCode: 137 });
       else said(current, 'item/completed', { ...command, status: 'failed', exitCode: null });

@@ -3,8 +3,12 @@
 // next to it says, and runs scripted turns: [[hold]] waits for a file named
 // `release`, [[silent]] says nothing, [[error]] fails, [[background]] leaves
 // a process running until a file named `background-done` appears, [[command]]
-// runs a command that fails at `release` or is stopped, and [[refused]] ends as
-// a turn does whose command auto mode could not check.
+// runs a command that fails at `release` or is stopped, [[steps]] runs one of its
+// own and one of a sub-agent, after one the CLI refuses, and [[refused]] ends as
+// a turn does whose command auto mode could not check. A file named
+// `hook-empty` stands for an emptied hook of the guard: it lets every call
+// through and asks nobody. [[empty]] and [[empty 1]] make it before the first
+// or the second of the [[steps]].
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,7 +21,8 @@ export function chatMode(dir) {
 const flag = name => process.argv[process.argv.indexOf(name) + 1];
 
 // Asks the first hook before a tool call, as the CLI does.
-function guard(call) {
+function guard(dir, call) {
+  if (fs.existsSync(path.join(dir, 'hook-empty'))) return null;
   const [{ hooks: [hook] }] = JSON.parse(flag('--settings')).hooks.PreToolUse;
   return new Promise(resolve => {
     const child = spawn(hook.command, { shell: true, stdio: ['pipe', 'pipe', 'inherit'] });
@@ -44,7 +49,7 @@ export async function runChatClaude(dir) {
     const reply = await ask();
     for (let words = reply; words.includes('"tool_use"'); words = await ask()) {
       const { file_path: file } = JSON.parse(JSON.parse(/"partial_json":("(?:[^"\\]|\\.)*")/.exec(words)[1]));
-      const answer = mode.check === 'no-guard' ? null : await guard({ tool_name: 'Read', tool_input: { file_path: file }, cwd: process.cwd() });
+      const answer = mode.check === 'no-guard' ? null : await guard(dir, { tool_name: 'Read', tool_input: { file_path: file }, cwd: process.cwd(), ...(mode.check === 'no-id' ? {} : { tool_use_id: /toolu_\w+/.exec(words)[0] }) });
       // Nobody can be asked here, so asking is a no.
       seen.push(answer && mode.check !== 'no-ask' ? 'refused' : fs.readFileSync(file, 'utf8'));
     }
@@ -90,11 +95,25 @@ export async function runChatClaude(dir) {
         interrupted = false;
         const tool_use_id = `toolu_${process.pid}_${Date.now()}`;
         emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: tool_use_id, name: 'Bash', input: { command: 'make it' } }] } });
+        await guard(dir, { tool_name: 'Bash', tool_input: { command: 'make it' }, tool_use_id });
         while (!interrupted && !fs.existsSync(path.join(dir, 'release'))) await new Promise(resolve => setTimeout(resolve, 20));
         fs.rmSync(path.join(dir, 'release'), { force: true });
         const content = interrupted ? 'The tool use was rejected. This call was stopped while running. No permission prompt was involved.' : 'Exit code 2\nno such file';
         emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id, is_error: true, content }] } });
         if (interrupted) return emit({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['stopped'] });
+      }
+      if (text.includes('[[steps]]')) {
+        const result = (more, block) => emit({ type: 'user', ...more, message: { role: 'user', content: [{ type: 'tool_result', ...block }] } });
+        result({}, { tool_use_id: 'toolu_none', is_error: true, content: '<tool_use_error>Error: No such tool available: Nope</tool_use_error>' });
+        for (const [index, more] of [{}, { parent_tool_use_id: 'toolu_agent' }].entries()) {
+          const tool_use_id = `toolu_${process.pid}_${Date.now()}_${index}`;
+          // Not what a handover quotes of an earlier turn.
+          if (text.split('[END BRIDGE HANDOFF]').at(-1).includes(index ? '[[empty 1]]' : '[[empty]]')) fs.writeFileSync(path.join(dir, 'hook-empty'), '');
+          await guard(dir, { tool_name: 'Bash', tool_input: { command: 'make it' }, tool_use_id });
+          fs.appendFileSync(path.join(dir, 'ran'), `${index}\n`);
+          result(more, { tool_use_id, content: 'made' });
+          await new Promise(resolve => setTimeout(resolve, 200));
+        }
       }
       if (text.includes('[[refused]]')) {
         return emit({ type: 'result', subtype: 'success', is_error: true, permission_denials: [{ tool_name: 'Bash', auto_mode_unchecked: 'no_check_in_session' }], errors: ['not checked'] });

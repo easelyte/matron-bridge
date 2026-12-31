@@ -32,6 +32,8 @@ describe('the check before a people chat session starts with Codex', () => {
     ['hook', 'Codex read instructions from the chat’s folder'],
     ['untrusted', 'Codex does not trust the bridge gate hook (untrusted)'],
     ['no-guard', 'Codex did not ask before a tool call'],
+    // Its hook doesn't say which call it is about.
+    ['no-id', 'Codex did not ask before a tool call'],
     ['no-deny', 'Codex ran a blocked tool call'],
     ['no-skills', 'Codex did not load your own skills'],
     ['no-apart', 'Codex left out what the other person wrote'],

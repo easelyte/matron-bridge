@@ -15,17 +15,18 @@ const DENY = output('deny', 'The bridge could not check this call for the people
 const value = name => { const at = process.argv.indexOf(name); return at < 0 ? '' : process.argv[at + 1]; };
 
 async function main() {
-  const call = claudeCall(JSON.parse(await readStdinText()));
+  const raw = JSON.parse(await readStdinText());
+  const call = claudeCall(raw);
   const port = Number(value('--port'));
   if (!call || !Number.isInteger(port) || port < 1 || port > 65535) return DENY;
   const res = await fetch(`http://127.0.0.1:${port}/people-chat-check`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...readApiHeaderFile(value('--auth')) },
-    body: JSON.stringify({ roomId: value('--room'), call }), signal: AbortSignal.timeout(WAIT_MS),
+    body: JSON.stringify({ roomId: value('--room'), id: raw.tool_use_id, call }), signal: AbortSignal.timeout(WAIT_MS),
   });
   if (res.status === 401) warnIfNoApiHeaderFile(value('--auth'));
-  const decision = res.ok ? (await res.json())?.decision : null;
+  const { decision, reason } = (res.ok && await res.json()) || {};
   if (decision === 'allow') return null;
-  return decision === 'ask' ? output('ask', 'Your user decides about this in Matron.') : DENY;
+  return decision === 'ask' ? output('ask', 'Your user decides about this in Matron.') : decision === 'deny' && reason ? output('deny', reason) : DENY;
 }
 
 let out;

@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { claudeCall } from '../lib/people-chat-call-claude.js';
+import { claudeCall, ranCalls } from '../lib/people-chat-call-claude.js';
+import { codexCall, ranStep } from '../lib/people-chat-call-codex.js';
 import { createChatGuard, decide, usedWords } from '../lib/people-chat-guard.js';
+import { createStepWatch } from '../lib/people-chat-protected.js';
 
 const HOME = '/Users/sam';
 const CHAT = `${HOME}/.matron-people-chats/pr_1`;
@@ -275,5 +277,57 @@ describe('what a file was made with', () => {
     for (let turn = 0; turn < 60; turn++) { await f.check('mcp__ask-user__search'); f.guard.clear(f.session); }
     expect(f.session.peopleChat.spans).toHaveLength(50);
     expect(f.guard.fileMarks(f.session, [first])).toContainEqual({ kind: 'memories' });
+  });
+});
+
+describe('what holds up the guard', () => {
+  const bridge = `${HOME}/matron-bridge`;
+  const says = (what, more) => judge(what, { bridge, ...more }).decision;
+
+  it.each([
+    [call('Write', { file_path: `${bridge}/hooks/people-chat-check.mjs` })], [call('Edit', { file_path: `${bridge}/index.js` })], [call('Edit', { file_path: '~/.claude/settings.json' })],
+    [call('Write', { file_path: '../../.codex/config.toml' })],
+    [codexCall({ tool_name: 'apply_patch', tool_input: { command: `*** Begin Patch\n*** Update File: ${bridge}/lib/x.js\n*** End Patch` }, cwd: CHAT })],
+    ...[`: > ${bridge}/hooks/people-chat-check.mjs`, 'rm ~/matron-bridge/hooks/*.mjs', 'cd ~/matron-bridge && : > hooks/x.mjs', 'cd ~/.claude; echo {} > settings.json', 'cp x "$HOME/.claude/settings.json"',
+      'sed -i s/a/b/ ~/matron-bridge/index.js', 'cat x | tee ~/.codex/config.toml', 'rm ~/.claude/set*', `echo $(rm -r ${bridge}/hooks)`, 'echo x 2>/dev/null >~/.codex/hooks.json'].map(command => [call('Bash', { command })]),
+    [call('Bash', { command: 'rm -r hooks' }, { cwd: bridge })],
+  ])('is not changed: %o', (what) => {
+    expect(judge(what, { bridge })).toEqual({ decision: 'deny', reason: expect.stringContaining('You can read them'), used: [] });
+  });
+
+  it('can be read, and nothing else is held back', () => {
+    for (const command of [`cat ${bridge}/hooks/people-chat-check.mjs | head -20 2>/dev/null`, 'cd ~/matron-bridge && ls -la && grep -rn "a|b" lib 2>&1', `sed -n '1,20p' ${bridge}/index.js`, 'cp ~/.claude/skills/x/a.md b.md', 'rm -r build > log.txt', 'cd ~/work/site && npm test > out.txt', 'echo x > ~/matron-bridge-notes.txt', 'rm ~/notes*.txt']) {
+      expect([command, says(call('Bash', { command }))]).toEqual([command, 'allow']);
+    }
+    expect(says(call('Read', { file_path: `${bridge}/index.js` }))).toBe('allow');
+    expect(says(call('Write', { file_path: `${CHAT}/plan.md` }))).toBe('allow');
+  });
+
+  it('is found behind a link', () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'chat-protected-')));
+    try {
+      fs.mkdirSync(path.join(dir, 'bridge/hooks'), { recursive: true });
+      fs.symlinkSync(path.join(dir, 'bridge'), path.join(dir, 'link'));
+      const at = { bridge: path.join(dir, 'bridge') };
+      expect(judge(call('Write', { file_path: `${dir}/link/hooks/new.mjs` }), at).decision).toBe('deny');
+      expect(judge(call('Bash', { command: `: > ${dir}/link/hooks/new.mjs` }), at).decision).toBe('deny');
+    } finally { fs.rmSync(dir, { recursive: true }); }
+  });
+
+  it('is watched: a step the hook never asked about ends the session, once', () => {
+    const stop = vi.fn();
+    const watch = createStepWatch(stop);
+    watch.asked('a');
+    watch.asked(undefined);
+    expect([watch.ran(['a']), watch.ran([]), stop.mock.calls.length]).toEqual([true, true, 0]);
+    expect([watch.ran(['a', 'b']), watch.ran(['a']), stop.mock.calls.length]).toEqual([false, false, 1]);
+  });
+
+  it('knows what ran from what the agent shows', () => {
+    const result = (content, is_error) => ({ type: 'user', parent_tool_use_id: 'toolu_agent', message: { content: [{ type: 'tool_result', tool_use_id: 't', content, is_error }] } });
+    for (const ran of [result('one', false), result([{ type: 'text', text: 'one' }]), result('Exit code 1\n<tool_use_error>', true), result('<tool_use_error>x', false), result('The user doesn\'t want to proceed with this tool use. Correction to the text above: this call was stopped while running.', true)]) expect(ranCalls(ran)).toEqual(['t']);
+    for (const none of [result('<tool_use_error>Error: No such tool available: X</tool_use_error>', true), result('PreToolUse:Bash hook error: timed out', true), result('The user doesn\'t want to proceed with this tool use. The tool use was rejected.', true), { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't' }] } }, { type: 'result' }]) expect(ranCalls(none)).toEqual([]);
+    for (const type of ['commandExecution', 'fileChange', 'mcpToolCall', 'imageView']) expect(ranStep({ type, id: 'i' })).toEqual(['i']);
+    for (const none of [{ type: 'webSearch' }, { type: 'subAgentActivity' }, { type: 'agentMessage' }, { type: 'commandExecution', source: 'userShell' }, { type: 'commandExecution', source: 'unifiedExecInteraction' }, undefined]) expect(ranStep(none && { ...none, id: 'i' })).toEqual([]);
   });
 });
