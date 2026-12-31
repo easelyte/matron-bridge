@@ -520,6 +520,23 @@ describe('a request from the chat, in the running bridge', () => {
     await vi.waitFor(() => expect(journal.reports.at(-1)).toEqual([asked, 'done']), 8000);
   }, 90_000);
 
+  it('keeps its folder out of the folders and sessions to pick from', async () => {
+    const f = await chat();
+    f.ask('one');
+    await heard(1);
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_1', 'done']), 8000);
+    const offeredFolders = async () => (await bridge.rpc('recent_folders', {})).result.folders.map(({ path: dir }) => dir);
+    const file = path.join(bridge.home, '.matron-bridge-folders.json');
+    const work = path.join(bridge.home, 'work');
+    expect(await offeredFolders()).toEqual([work]);
+    // An older bridge wrote it down.
+    await bridge.terminate();
+    fs.writeFileSync(file, JSON.stringify({ [folder()]: Date.now(), [bridge.home]: 5 }));
+    await restart();
+    expect(await offeredFolders()).toEqual([bridge.home, work]);
+    expect(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')))).toEqual([bridge.home]);
+  }, 60_000);
+
   it('ends with what the agent posted, or else its last words for its person', async () => {
     const f = await chat();
     f.ask('first [[hold]]');

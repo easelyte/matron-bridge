@@ -283,7 +283,7 @@ import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
 import { chatWorkFeatures, createChatWork } from './lib/chat-work.js';
 import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime, peopleChatWorkEnabled } from './lib/people-chat-bridge.js';
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
-import { chatIdOfFolder, chatPrompt, chatRestartWords, chatTitle, endChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
+import { chatPrompt, chatRestartWords, chatTitle, endChatFolder, isChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
 import { claudeCall, ranCalls } from './lib/people-chat-call-claude.js';
 import { codexCall } from './lib/people-chat-call-codex.js';
 import { createTrackerShares } from './lib/people-chat-tracker.js';
@@ -2368,7 +2368,7 @@ function savePersistedSessions(data) {
 // Folder history store, seeded once per boot from whatever the session
 // store still knows — after that, folders survive on their own even when
 // their session records are deleted.
-const recentFolders = createRecentFolders({ file: RECENT_FOLDERS_FILE });
+const recentFolders = createRecentFolders({ file: RECENT_FOLDERS_FILE, leaveOut: dir => isChatFolder(dir) });
 recentFolders.seedFrom(Object.values(loadPersistedSessions()).map((rec) => ({
   path: rec?.workdir,
   lastUsed: rec?.lastUsed,
@@ -2527,11 +2527,12 @@ function getPersistedSession(roomId) {
 // Codex stores rollouts in a date-partitioned tree rather than Claude's
 // per-workdir directory. For bridge-owned Codex conversations, the bridge's
 // persistence file is the authoritative bounded index and also carries the
-// workdir/summary needed by /sessions and /resume.
+// workdir/summary needed by /sessions and /resume. People chats are not in it:
+// their sessions belong to their chat.
 function listPersistedAgentSessions(agent, workdir = null) {
   const byId = new Map();
   for (const entry of Object.values(loadPersistedSessions())) {
-    if (!entry) continue;
+    if (!entry || isChatFolder(entry.workdir)) continue;
     if (workdir && entry.workdir !== workdir) continue;
     const historyLength = Array.isArray(entry.chatHistory) ? entry.chatHistory.length : 0;
     const state = getPersistedAgentState(entry, agent, historyLength);
@@ -3892,7 +3893,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   }
   // A session started by hand in the folder of a people chat must not take
   // the other person's files for instructions either.
-  const inChatFolder = !!peopleChat || chatIdOfFolder(workdir) !== null;
+  const inChatFolder = !!peopleChat || isChatFolder(workdir);
   const interactive = !inChatFolder && resolveInteractive({
     option: options.interactive,
     persisted: persistedMode?.interactiveMode,
@@ -4476,7 +4477,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   // The session of a people chat, and any other one in the folder of a chat:
   // no memories, MATRON.md or worktree notice, but what the chat is.
   const peopleChat = options.peopleChat || persisted?.peopleChat || null;
-  const inChatFolder = CODEX_APP_SERVER && (!!peopleChat || chatIdOfFolder(cwd) !== null);
+  const inChatFolder = CODEX_APP_SERVER && (!!peopleChat || isChatFolder(cwd));
   if (inChatFolder) {
     Object.assign(matronMd, { files: [], truncated: false });
     Object.assign(codexCoord, codexCoordinatorOptions({ coordinator: false, baseInstructions: trackerLinksNow(CODEX_BRIDGE_PROMPT), baseSandbox: CODEX_SANDBOX_MODE, noticesBlock: noticesBlockNow({ coordinator: false }), matronMdBlock: peopleChat ? chatPrompt(peopleChat) : '' }));
@@ -9788,12 +9789,16 @@ async function runCodexControl(session, text, reply = journalSessionCommandCtx(s
   });
 }
 
+// The folder whose sessions /sessions and /resume list.
+const listedWorkdir = dir => (dir && !isChatFolder(dir) ? dir : DEFAULT_WORKDIR);
+
 async function availableCodexThreads(workdir, { cached = false, roomId = '' } = {}) {
   const key = `${roomId}:${workdir || '*'}`;
   if (cached && codexThreadLists.has(key)) return codexThreadLists.get(key);
   const persisted = listPersistedAgentSessions(AGENT_CODEX, workdir);
   if (!CODEX_APP_SERVER) return persisted;
-  const merged = mergeCodexThreads(await listCodexThreads(workdir), persisted);
+  const native = (await listCodexThreads(workdir)).filter(thread => !isChatFolder(thread.workdir));
+  const merged = mergeCodexThreads(native, persisted);
   const items = workdir ? merged.slice(0, 15) : merged;
   if (codexThreadLists.size >= 100) codexThreadLists.delete(codexThreadLists.keys().next().value);
   codexThreadLists.set(key, items);
@@ -10140,7 +10145,7 @@ async function handleCommand(roomId, text, sendReply) {
 
       const currentSession = sessions.get(roomId);
       const prev = getPersistedSession(roomId);
-      const resumeWorkdir = currentSession?.workdir || prev?.workdir || DEFAULT_WORKDIR;
+      const resumeWorkdir = listedWorkdir(currentSession?.workdir || prev?.workdir);
       let resumeSessionId;
       let actualWorkdir = resumeWorkdir;
       let resumePersisted = null;
@@ -10551,7 +10556,7 @@ async function handleCommand(roomId, text, sendReply) {
     case '!sessions': {
       const currentSession = sessions.get(roomId);
       const prev = getPersistedSession(roomId);
-      const workdir = currentSession?.workdir || prev?.workdir || DEFAULT_WORKDIR;
+      const workdir = listedWorkdir(currentSession?.workdir || prev?.workdir);
       const sessionAgentFlags = extractAgentFlag(parts.slice(1));
       if (sessionAgentFlags.error) {
         await sendReply(sessionAgentFlags.error);

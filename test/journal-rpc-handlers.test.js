@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createRpcRequestHandler, composeSpawnOpeningTurn, composeTalkOpeningTurn } from '../lib/journal-rpc.js';
 import { modelOptions, isValidModelArg } from '../lib/model-aliases.js';
+import { chatsRoot } from '../lib/people-chat-session.js';
 
 const silentLog = { warn: () => {}, error: () => {} };
 const REQ = (method, params, id = 'r1') => ({ request_id: id, from_device_id: 7, method, params });
@@ -41,6 +42,15 @@ describe('recent_folders', () => {
     expect(result.folders[0]).toEqual({ path: '/w/24', last_used: 1024 });
     expect(result.folders[19]).toEqual({ path: '/w/5', last_used: 1005 });
     expect(result.folders[20]).toEqual({ path: '/home/alice', last_used: null });
+  });
+
+  it('never offers the folder of a people chat, whichever list has it', () => {
+    const { handler, responses } = harness({
+      listPersistedSessions: () => [{ workdir: `${chatsRoot()}/fr_sample`, lastUsed: 99 }, { workdir: '/w/a', lastUsed: 5 }],
+      listRememberedFolders: () => [{ path: `${chatsRoot()}/pr_sample/files`, lastUsed: 98 }],
+    });
+    handler(REQ('recent_folders', {}));
+    expect(responses[0].result.folders.map(f => f.path)).toEqual(['/w/a', '/home/alice']);
   });
 
   it('does not duplicate the default workdir when history already has it', () => {

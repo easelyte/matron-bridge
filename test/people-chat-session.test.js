@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { chatIdOfFolder, chatPrompt, chatsRoot, endChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, sweepChatFolders } from '../lib/people-chat-session.js';
+import { chatIdOfFolder, chatPrompt, chatsRoot, endChatFolder, isChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, sweepChatFolders } from '../lib/people-chat-session.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 let home;
@@ -54,6 +54,7 @@ describe('the folder of a chat', () => {
     expect(chatIdOfFolder(dir, home)).toBe('pr_1');
     expect(chatIdOfFolder(path.join(dir, 'files'), home)).toBe('pr_1');
     for (const other of [home, chatsRoot(home), path.join(home, 'work'), '/']) expect(chatIdOfFolder(other, home)).toBe(null);
+    expect([dir, path.join(dir, 'files'), home, undefined].map(each => isChatFolder(each, home))).toEqual([true, true, false, false]);
   });
 
   it('is never a link or inside a Git repository', () => {

@@ -53,15 +53,18 @@ describe('Codex native controls', () => {
     const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
     const start = source.indexOf('async function availableCodexThreads(');
     const context = vm.createContext({ codexThreadLists: new Map(), AGENT_CODEX: 'codex', CODEX_APP_SERVER: true,
-      listPersistedAgentSessions: () => [], mergeCodexThreads,
-      listCodexThreads: vi.fn(async () => Array.from({ length: 20 }, (_, i) => ({ sessionId: `thread-${i}`, modified: 20 - i }))),
+      listPersistedAgentSessions: () => [], mergeCodexThreads, isChatFolder: dir => dir === '/people-chat',
+      listCodexThreads: vi.fn(async () => [{ sessionId: 'chat-thread', workdir: '/people-chat', modified: 99 },
+        ...Array.from({ length: 20 }, (_, i) => ({ sessionId: `thread-${i}`, modified: 20 - i }))]),
     });
     vm.runInContext(source.slice(start, source.indexOf('\n}\n', start) + 2), context);
     const first = await context.availableCodexThreads('/workspace', { cached: true, roomId: 'room' });
     const cached = await context.availableCodexThreads('/workspace', { cached: true, roomId: 'room' });
     expect(first).toHaveLength(15); expect(cached).toEqual(first);
     expect(context.listCodexThreads).toHaveBeenCalledTimes(1);
-    expect(await context.availableCodexThreads(null)).toHaveLength(20);
+    const all = await context.availableCodexThreads(null);
+    expect(all).toHaveLength(20);
+    expect(all.some(thread => thread.sessionId === 'chat-thread')).toBe(false);
   });
   it('uses device login, cancel, and account logout rather than model prompts', async () => {
     const h = setup(); h.session.codex.rpc.mockResolvedValue({ verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'ABCD', loginId: 'login' });
