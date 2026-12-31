@@ -4427,12 +4427,15 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   // A bridge-made worktree adds its notice ahead of the repository's MATRON.md.
   const worktreeInfo = worktreeService.info(cwd);
   matronMd.block = [worktreeNoticeBlock(worktreeInfo), matronMd.block].filter(Boolean).join('\n\n');
+  const codexCoord = codexCoordinatorOptions({ coordinator: !!options.coordinator, baseInstructions: trackerLinksNow(CODEX_BRIDGE_PROMPT), block: trackerLinksNow(COORDINATOR_BLOCK), baseSandbox: CODEX_SANDBOX_MODE, memoryBlock: memoryBlockNow({ coordinator: !!options.coordinator, workdir: cwd }), noticesBlock: noticesBlockNow({ coordinator: !!options.coordinator }), matronMdBlock: matronMd.block });
   // The session of a people chat, and any other one in the folder of a chat:
   // no memories, MATRON.md or worktree notice, but what the chat is.
   const peopleChat = options.peopleChat || persisted?.peopleChat || null;
   const inChatFolder = CODEX_APP_SERVER && (!!peopleChat || chatIdOfFolder(cwd) !== null);
-  if (inChatFolder) Object.assign(matronMd, { files: [], truncated: false, block: peopleChat ? chatPrompt(peopleChat) : '' });
-  const codexCoord = codexCoordinatorOptions({ coordinator: !!options.coordinator, baseInstructions: trackerLinksNow(CODEX_BRIDGE_PROMPT), block: trackerLinksNow(COORDINATOR_BLOCK), baseSandbox: CODEX_SANDBOX_MODE, memoryBlock: inChatFolder ? '' : memoryBlockNow({ coordinator: !!options.coordinator, workdir: cwd }), noticesBlock: noticesBlockNow({ coordinator: !!options.coordinator }), matronMdBlock: matronMd.block });
+  if (inChatFolder) {
+    Object.assign(matronMd, { files: [], truncated: false });
+    Object.assign(codexCoord, codexCoordinatorOptions({ coordinator: false, baseInstructions: trackerLinksNow(CODEX_BRIDGE_PROMPT), baseSandbox: CODEX_SANDBOX_MODE, noticesBlock: noticesBlockNow({ coordinator: false }), matronMdBlock: peopleChat ? chatPrompt(peopleChat) : '' }));
+  }
   // Shared by the session object below and MATRON_CONVO_ID in the child env.
   const codexJournalConvoId = options.journalConvoId || persisted?.journalConvoId || resumeSessionId || newSessionConvoId();
   const Adapter = CODEX_APP_SERVER ? CodexAppServerSession : CodexExecSession;
@@ -4959,7 +4962,7 @@ function finishCodexTurn(session, {
   // A turn another person started ends here: disarm the gate before anything
   // else (queued input, room flush) can start the next turn.
   if (CODEX_FOREIGN_TURNS) foreignSessions.end(session);
-  if (!discardOutput) endChatTurn(session, { is_error: !!error }, causesForAsk(session));
+  if (session.peopleChat && !discardOutput) endChatTurn(session, { is_error: !!error }, causesForAsk(session));
   endTurn(session);
   // Authoritative Codex turn-end (idempotent via _codexTurnFinished above) —
   // but ONLY for a turn that actually ended on its own terms. discardOutput is
