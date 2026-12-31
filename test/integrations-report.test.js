@@ -17,6 +17,7 @@ const configuration = {
   },
   mcpExtras: {
     connectors: {},
+    share: { 'show-file': { command: 'show-file' } },
     browser: { _meta: { needsSecret: true } },
     records: {
       _meta: { description: 'Search records' },
