@@ -1,0 +1,254 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  CODEX_INTEGRATIONS_REFRESH_MS, codexServiceRows, codexToolAllowed, createCodexIntegrationsRefresher, readCodexApps,
+} from '../lib/codex-integrations.js';
+import { parseConnectorPolicy } from '../lib/claudeai-connectors.js';
+import { createIntegrationsReportStore } from '../lib/integrations-report.js';
+
+const tool = (title, {
+  service = 'Gmail', connector = `connector_${service}`, link = 'link_made_up', name = `${service}.${title}`,
+  readOnly, destructive, openWorld,
+} = {}) => ({
+  name,
+  title,
+  annotations: {
+    ...(readOnly === undefined ? {} : { readOnlyHint: readOnly }),
+    ...(destructive === undefined ? {} : { destructiveHint: destructive }),
+    ...(openWorld === undefined ? {} : { openWorldHint: openWorld }),
+  },
+  _meta: { connector_id: connector, connector_name: service, link_id: link },
+});
+const harmless = { destructive: false, openWorld: false };
+const rows = (tools, apps) => codexServiceRows({ config: { apps }, tools }, 7);
+
+describe('which tools Codex allows', () => {
+  const send = tool('send', { connector: 'c', name: 'mail.send', destructive: true, openWorld: true });
+  const app = (settings, defaults = null) => ({ _default: defaults, c: settings });
+
+  it.each([
+    ['no apps config', null, true],
+    ['nothing set', app({ enabled: null }), true],
+    ['app off beats an enabled tool', app({ enabled: false, tools: { send: { enabled: true } } }), false],
+    ['_default off reaches an app with no entry', { _default: { enabled: false } }, false],
+    ['the app being on beats _default off', app({ enabled: true }, { enabled: false }), true],
+    ['tool off by name', app({ tools: { 'mail.send': { enabled: false } } }), false],
+    ['tool off by title', app({ tools: { send: { enabled: false } } }), false],
+    ['the name entry wins over the title one', app({ tools: { 'mail.send': { enabled: true }, send: { enabled: false } } }), true],
+    ['a name entry hides the title one even when it sets nothing', app({ tools: { 'mail.send': { enabled: null }, send: { enabled: false } } }), true],
+    ['default_tools_enabled off', app({ default_tools_enabled: false }), false],
+    ['default_tools_enabled beats the hints', app({ default_tools_enabled: true, destructive_enabled: false }), true],
+    ['an enabled tool beats default_tools_enabled', app({ default_tools_enabled: false, tools: { send: { enabled: true } } }), true],
+    ['destructive off for the app', app({ destructive_enabled: false }), false],
+    ['open world off for the app', app({ open_world_enabled: false }), false],
+    ['destructive off in _default', app({ destructive_enabled: null }, { destructive_enabled: false }), false],
+    ['open world off in _default', app({ open_world_enabled: null }, { open_world_enabled: false }), false],
+    ['the app overrides _default', app({ destructive_enabled: true, open_world_enabled: true }, { destructive_enabled: false, open_world_enabled: false }), true],
+  ])('%s', (_case, apps, allowed) => {
+    expect(codexToolAllowed({ apps }, send)).toBe(allowed);
+  });
+
+  it('counts a missing hint as true and lets a harmless tool through', () => {
+    for (const setting of ['destructive_enabled', 'open_world_enabled']) {
+      const apps = { c: { [setting]: false } };
+      expect(codexToolAllowed({ apps }, tool('unhinted', { connector: 'c' }))).toBe(false);
+      expect(codexToolAllowed({ apps }, tool('safe', { connector: 'c', ...harmless }))).toBe(true);
+    }
+  });
+
+  it('allows nothing with the apps feature off', () => {
+    expect(codexToolAllowed({ features: { apps: false } }, send)).toBe(false);
+  });
+});
+
+describe('Codex service rows', () => {
+  const read = tool('search', { readOnly: true, ...harmless });
+  const draft = tool('create_draft', { readOnly: false, ...harmless });
+
+  it('reports Gmail limited to reading, and write once drafting is allowed', () => {
+    const settings = { default_tools_enabled: false, tools: { search: { enabled: true } } };
+    expect(rows([read, draft], { connector_Gmail: settings })).toEqual([
+      { id: 'gmail', agent: 'codex', name: 'Gmail', connected: true, checked_at: 7, when: 'every_chat', access: 'read', blocked: null },
+    ]);
+    settings.tools.create_draft = { enabled: true };
+    expect(rows([read, draft], { connector_Gmail: settings })[0]).toMatchObject({ access: 'write' });
+  });
+
+  it('reports an unlimited service as write, an unhinted one as unknown and a disabled one as off', () => {
+    const calendar = tool('create_event', { service: 'Google Calendar', readOnly: false });
+    expect(rows([calendar])[0]).toMatchObject({ id: 'google_calendar', access: 'write' });
+    expect(rows([read, tool('other')])[0]).toMatchObject({ access: 'unknown' });
+    expect(rows([calendar], { 'connector_Google Calendar': { enabled: false } })[0])
+      .toMatchObject({ connected: true, when: 'off', access: null });
+  });
+
+  it('leaves out built-ins and names it cannot report', () => {
+    expect(rows([
+      tool('a', { service: 'Built In', link: 'implicit_link::connector_made_up' }),
+      tool('b', { service: 'Other Built In', connector: 'connector_openai_thing' }),
+      tool('c', { service: 'x'.repeat(65) }),
+      tool('d', { service: '  ' }),
+      { name: 'bare', annotations: {} },
+    ])).toEqual([]);
+  });
+
+  it('merges connectors of one name and sorts by id, whatever order the list came in', () => {
+    const tools = [
+      tool('write', { service: 'Zeta', readOnly: false }),
+      tool('search', { connector: 'first', readOnly: true }),
+      tool('send', { service: 'gmail', connector: 'second', readOnly: false }),
+    ];
+    const merged = rows(tools);
+    expect(merged.map((row) => [row.id, row.name, row.access])).toEqual([['gmail', 'Gmail', 'write'], ['zeta', 'Zeta', 'write']]);
+    expect(rows([...tools].reverse())).toEqual(merged);
+  });
+
+  it('puts neither account, connector, link nor tool names in a row', () => {
+    expect(JSON.stringify(rows([draft]))).not.toMatch(/connector_|link_made_up|create_draft/);
+  });
+});
+
+describe('Codex rows in the report', () => {
+  const connectors = { Gmail: { allow: ['get_message'] }, Records: { allow: [] } };
+  const store = () => createIntegrationsReportStore({ config: { connectors }, policy: parseConnectorPolicy(connectors) });
+  const codexOnly = (report) => report.services.filter((row) => row.agent === 'codex');
+  const codex = (tools) => ({ checked_at: 7, rows: rows(tools) });
+
+  it('has no Codex rows before a successful read', () => {
+    expect(codexOnly(store().build())).toEqual([]);
+    expect(codexOnly(store().build({ codex: null }))).toEqual([]);
+  });
+
+  it('adds an off row for each service only Claude has', () => {
+    const report = store().build({ codex: codex([tool('search', { readOnly: true })]) });
+    expect(codexOnly(report)).toEqual([
+      expect.objectContaining({ id: 'gmail', connected: true, access: 'read' }),
+      { id: 'records', agent: 'codex', name: 'Records', connected: false, checked_at: 7, when: 'off', access: null, blocked: null },
+    ]);
+    expect(report.services.map((row) => row.agent)).toEqual(['claude', 'claude', 'codex', 'codex']);
+  });
+
+  it('keeps configured Claude services, then connected Codex ones, when the list is full', () => {
+    const report = (count) => {
+      const full = store();
+      full.noteInit({
+        type: 'system', subtype: 'init',
+        mcp_servers: Array.from({ length: count }, (_, i) => ({ name: `claude.ai Extra${i}`, status: 'connected' })),
+      }, { connectorsOn: true, at: 1 });
+      return full.build({ codex: codex([tool('search', { service: 'Notes' })]) });
+    };
+    const crowded = report(64).services;
+    expect(crowded).toHaveLength(64);
+    expect(crowded.filter((row) => row.agent === 'codex').map((row) => row.id)).toEqual(['notes']);
+    expect(crowded.map((row) => row.id)).toEqual(expect.arrayContaining(['gmail', 'records']));
+    // Room for one off row only.
+    const nearly = report(60).services;
+    expect(nearly).toHaveLength(64);
+    expect(codexOnly({ services: nearly }).map((row) => row.connected)).toEqual([true, false]);
+  });
+});
+
+describe('reading Codex apps', () => {
+  const server = (extra) => ({ name: 'codex_apps', runtimeStatus: null, toolsError: null, tools: { 'a.b': tool('b') }, ...extra });
+  const query = (status, config = { config: { apps: null } }) => async (callback) => callback(
+    async (method) => (method === 'config/read' ? config : status),
+  );
+
+  it('asks for the two lists with room for a large one, and returns settings and tools', async () => {
+    const request = vi.fn(async (method) => (method === 'config/read' ? { config: {} } : { data: [server()] }));
+    const run = vi.fn((callback) => callback(request));
+    await expect(readCodexApps({ cwd: '/work', query: run })).resolves.toEqual({ config: {}, tools: [tool('b')] });
+    expect(request.mock.calls).toEqual([
+      ['config/read', { cwd: '/work', includeLayers: false }],
+      ['mcpServerStatus/list', { serverName: 'codex_apps', detail: 'toolsAndAuthOnly' }],
+    ]);
+    expect(run.mock.calls[0][1]).toEqual({ cwd: '/work', timeoutMs: 45_000, maxBuffer: 16 * 1024 * 1024 });
+  });
+
+  it('reads no apps server as nothing connected, and a connected one as its tools', async () => {
+    await expect(readCodexApps({ query: query({ data: [] }) })).resolves.toMatchObject({ tools: [] });
+    await expect(readCodexApps({ query: query({ data: [server({ runtimeStatus: 'connected' })] }) }))
+      .resolves.toMatchObject({ tools: [tool('b')] });
+  });
+
+  it.each([
+    ['a list error', { data: [server({ toolsError: 'startup failed', tools: {} })] }],
+    ...['notStarted', 'starting', 'authenticationRequired', 'failed', 'cancelled', 'disabled']
+      .map((runtimeStatus) => [`a ${runtimeStatus} server`, { data: [server({ runtimeStatus, tools: {} })] }]),
+    ['an unread page', { data: [], nextCursor: '1' }],
+    ['a reply without a list', {}],
+  ])('fails on %s', async (_case, status) => {
+    await expect(readCodexApps({ query: query(status) })).rejects.toThrow('not readable');
+  });
+
+  it('fails without settings', async () => {
+    await expect(readCodexApps({ query: query({ data: [] }, {}) })).rejects.toThrow('not readable');
+  });
+});
+
+describe('Codex apps refresher', () => {
+  const apps = { config: {}, tools: [tool('search', { readOnly: true })] };
+  function refresher(options = {}) {
+    const state = { now: 100, enabled: true, available: true };
+    const read = vi.fn(async () => apps);
+    const onFresh = vi.fn();
+    const warn = vi.fn();
+    const made = createCodexIntegrationsRefresher({
+      read, onFresh, warn, now: () => state.now,
+      enabled: () => state.enabled, available: () => state.available, ...options,
+    });
+    return { ...made, state, read, onFresh, warn };
+  }
+
+  it('reads at most every 30 minutes and hands over the rows', async () => {
+    const codex = refresher();
+    expect(codex.snapshot()).toBeNull();
+    await codex.refresh();
+    expect(codex.snapshot()).toMatchObject({ checked_at: 100, rows: [{ id: 'gmail', checked_at: 100 }] });
+    expect(codex.onFresh).toHaveBeenCalledTimes(1);
+    codex.state.now += CODEX_INTEGRATIONS_REFRESH_MS - 1;
+    expect(codex.refresh()).toBeNull();
+    codex.state.now++;
+    await codex.refresh();
+    expect(codex.read).toHaveBeenCalledTimes(2);
+    expect(CODEX_INTEGRATIONS_REFRESH_MS).toBe(30 * 60 * 1000);
+  });
+
+  it('runs one read at a time', async () => {
+    let finish;
+    const read = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
+    const codex = refresher({ read });
+    const first = codex.refresh();
+    codex.state.now += CODEX_INTEGRATIONS_REFRESH_MS;
+    expect(codex.refresh()).toBe(first);
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(1);
+    finish(apps);
+    await first;
+  });
+
+  it('keeps the last rows through failed reads and warns once without details', async () => {
+    const codex = refresher();
+    await codex.refresh();
+    const held = codex.snapshot();
+    codex.read.mockRejectedValue(new Error('sample-private-detail'));
+    for (let i = 0; i < 2; i++) {
+      codex.state.now += CODEX_INTEGRATIONS_REFRESH_MS;
+      await codex.refresh();
+    }
+    expect(codex.snapshot()).toBe(held);
+    expect(codex.onFresh).toHaveBeenCalledTimes(1);
+    expect(codex.warn.mock.calls).toEqual([['[integrations-report] codex read failed']]);
+  });
+
+  it('reads nothing while the report is not wanted, and drops rows where Codex cannot run', async () => {
+    const codex = refresher();
+    codex.state.enabled = false;
+    expect(codex.refresh()).toBeNull();
+    codex.state.enabled = true;
+    await codex.refresh();
+    codex.state.available = false;
+    expect(codex.refresh()).toBeNull();
+    expect(codex.snapshot()).toBeNull();
+    expect(codex.read).toHaveBeenCalledTimes(1);
+  });
+});

@@ -67,7 +67,7 @@ async function randomPort() {
 // generated MCP config beside index.js. Where available, bwrap adds a read-only
 // filesystem view, private /tmp and PID namespace. Otherwise own a process group.
 export async function startBridge({ confine = true, interactive = true, env: extraEnv = {}, beforeRelaunch,
-  journalRequest, journalFeatures, localMcpConfig, claudeServers, claudeVersion = '2.1.400', postTimeoutMs = 1000, chatClaude = null, chatCodex = null } = {}) {
+  journalRequest, journalFeatures, localMcpConfig, claudeServers, claudeVersion = '2.1.400', postTimeoutMs = 1000, chatClaude = null, chatCodex = null, codexStub = null } = {}) {
   const confined = confine && bwrapAvailable;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-process-'));
   const checkout = path.join(home, 'bridge');
@@ -193,6 +193,8 @@ setInterval(() => { if (fs.existsSync(path.join(process.env.HOME, 'crash-' + pro
 process.stdout.write('\\n? for shortcuts\\n');
 }\n`;
     fs.writeFileSync(path.join(home, 'bin', 'claude'), shim, { mode: 0o755 });
+    // Ahead of any installed `codex` on PATH.
+    if (codexStub) fs.writeFileSync(path.join(home, 'bin', 'codex'), `#!${process.execPath}\n${codexStub}`, { mode: 0o755 });
     if (chatClaude) {
       // The stand-in for sessions behind people chats, with its state next to it.
       const helpers = path.join(checkout, 'test', 'helpers');
