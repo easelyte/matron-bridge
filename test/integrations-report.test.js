@@ -83,6 +83,44 @@ describe('integrations report', () => {
     expect(service(store, 'project_notes')).toMatchObject({ connected: null, checked_at: null });
   });
 
+  it('forgets what it saw under another Claude login', () => {
+    const store = makeStore();
+    store.noteInit(init(['claude.ai Gmail', 'connected'], ['claude.ai Reference', 'connected']), { connectorsOn: true, at: 10, login: 'a' });
+    expect(store.build({ login: 'a' }).services.find((row) => row.id === 'gmail')).toMatchObject({ connected: true });
+    const restored = makeStore({ state: store.snapshot() });
+    const after = restored.build({ login: 'b' }).services;
+    expect(after.find((row) => row.id === 'gmail')).toMatchObject({ connected: null, checked_at: null });
+    expect(after.some((row) => row.id === 'reference')).toBe(false);
+    store.noteInit(init(['claude.ai Google Drive', 'connected']), { connectorsOn: true, at: 11, login: 'b' });
+    expect(store.snapshot()).toEqual({ login: 'b', services: [{ id: 'google_drive', name: 'Google Drive', connected: true, checked_at: 11 }] });
+  });
+
+  it('reports no access for an entry the gate would not match', () => {
+    const store = makeStore({ config: { connectors: { gmail: { allow: ['send_message'] } } } });
+    expect(service(store)).toMatchObject({ when: 'per_chat', access: 'write', connected: null });
+    store.noteInit(init(['claude.ai Gmail', 'connected']), { connectorsOn: true, at: 10 });
+    expect(service(store)).toMatchObject({ name: 'Gmail', when: 'off', access: null, connected: true });
+  });
+
+  it('keeps configured services when other connectors fill the list, and drops ones that are gone', () => {
+    const store = makeStore();
+    const others = Array.from({ length: 64 }, (_, i) => [`claude.ai A${i}`, 'connected']);
+    store.noteInit(init(['claude.ai Gmail', 'connected'], ...others), { connectorsOn: true, at: 10 });
+    expect(store.build().services).toHaveLength(64);
+    expect(service(store)).toMatchObject({ connected: true });
+    store.noteInit(init(['claude.ai Gmail', 'connected']), { connectorsOn: true, at: 11 });
+    expect(store.build().services.map((row) => row.id)).toEqual(['gmail', 'google_calendar', 'google_drive', 'project_notes']);
+  });
+
+  it('asks for no key on behalf of a server that is left out', () => {
+    const store = makeStore({ config: { mcpExtras: { mixed: {
+      works: { command: 'works' },
+      remote: { url: 'https://example.com/mcp', bearerToken: { secret: 'remote-credential' } },
+    } } } });
+    expect(store.requiredSecrets).toEqual([]);
+    expect(store.build().tools).toMatchObject([{ id: 'mixed', needs_key: false }]);
+  });
+
   it.each(['failed', 'needs-auth', 'disabled'])('checks an explicit %s status', (status) => {
     const store = makeStore();
     store.noteInit(init(['claude.ai Gmail', status]), { connectorsOn: true, at: 10 });
@@ -136,12 +174,13 @@ describe('integrations report', () => {
     try {
       const file = path.join(dir, 'state.json');
       const read = () => readIntegrationsState(() => fs.readFileSync(file, 'utf8'));
-      expect(read()).toEqual([]);
-      expect(readIntegrationsState(() => { throw new Error('unreadable'); })).toEqual([]);
+      const empty = { login: '', services: [] };
+      expect(read()).toEqual(empty);
+      expect(readIntegrationsState(() => { throw new Error('unreadable'); })).toEqual(empty);
       atomicWriteFileSync(file, '{broken');
       expect(service(makeStore({ state: read() }))).toMatchObject({ connected: null, checked_at: null });
-      atomicWriteFileSync(file, JSON.stringify([{ name: 'Gmail', connected: 'true', checked_at: 18 }]));
-      expect(read()).toEqual([]);
+      atomicWriteFileSync(file, JSON.stringify({ login: '', services: [{ name: 'Gmail', connected: 'true', checked_at: 18 }] }));
+      expect(read()).toEqual(empty);
 
       const store = makeStore();
       store.noteInit(init(['claude.ai Gmail', 'connected']), { connectorsOn: true, at: 20 });

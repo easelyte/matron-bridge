@@ -67,7 +67,7 @@ async function randomPort() {
 // generated MCP config beside index.js. Where available, bwrap adds a read-only
 // filesystem view, private /tmp and PID namespace. Otherwise own a process group.
 export async function startBridge({ confine = true, interactive = true, env: extraEnv = {}, beforeRelaunch,
-  journalRequest, journalFeatures, localMcpConfig, claudeServers } = {}) {
+  journalRequest, journalFeatures, localMcpConfig, claudeServers, claudeVersion = '2.1.400' } = {}) {
   const confined = confine && bwrapAvailable;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-process-'));
   const checkout = path.join(home, 'bridge');
@@ -152,7 +152,7 @@ catch (error) {
     // Adapt the existing PTY stub to the transcript location the real bridge tails.
     const shim = `#!${process.execPath}\nimport fs from 'node:fs';
 import path from 'node:path';
-${claudeServers ? "if (process.argv.includes('--version')) { console.log('2.1.400 (Claude Code)'); process.exit(0); }" : ''}
+${claudeServers ? "if (process.argv.includes('--version')) { console.log('__VERSION__ (Claude Code)'); process.exit(0); }".replace('__VERSION__', claudeVersion) : ''}
 fs.appendFileSync(process.env.HOME + '/stub-launches', JSON.stringify({ pid: process.pid, args: process.argv.slice(2) }) + '\\n');
 const { transcriptPathFor } = await import('../bridge/lib/transcript-dir.js');
 const flag = process.argv.findIndex(arg => arg === '--session-id' || arg === '--resume');

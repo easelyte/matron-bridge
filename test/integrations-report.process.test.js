@@ -13,9 +13,9 @@ const claudeServers = [
 const reports = (bridge) => bridge.frames.filter((frame) => frame.op === 'integrations_report');
 const gmail = (report) => report?.services.find((row) => row.id === 'gmail');
 
-async function boot({ connectors, journalFeatures = { integrations_v1: true } }) {
+async function boot({ connectors, journalFeatures = { integrations_v1: true }, ...options }) {
   const bridge = await startBridge({
-    interactive: false, journalFeatures, localMcpConfig, claudeServers,
+    interactive: false, journalFeatures, localMcpConfig, claudeServers, ...options,
     env: { BRIDGE_CLAUDEAI_CONNECTORS: connectors ? '1' : '0' },
   });
   await bridge.startSession();
@@ -31,7 +31,7 @@ describe('integrations report from a running bridge', () => {
       await expect.poll(() => gmail(reports(bridge).at(-1))?.connected).toBe(true);
       expect(reports(bridge).at(-1).services.find((row) => row.id === 'reference')).toMatchObject({ connected: false, when: 'off' });
       const saved = JSON.parse(fs.readFileSync(path.join(bridge.home, '.matron-bridge-integrations.json'), 'utf8'));
-      expect(saved.find((row) => row.id === 'gmail')?.connected).toBe(true);
+      expect(saved.services.find((row) => row.id === 'gmail')?.connected).toBe(true);
     } finally {
       await bridge.close();
     }
@@ -43,6 +43,20 @@ describe('integrations report from a running bridge', () => {
       expect(reports(bridge).length).toBeGreaterThan(0);
       for (const report of reports(bridge)) expect(gmail(report)).toMatchObject({ connected: null, when: 'per_chat' });
       expect(fs.existsSync(path.join(bridge.home, '.matron-bridge-integrations.json'))).toBe(false);
+    } finally {
+      await bridge.close();
+    }
+  }, 30000);
+
+  it('says why connectors are off when Claude Code is too old, and starts the session without them', async () => {
+    const bridge = await boot({ connectors: true, claudeVersion: '2.1.294' });
+    try {
+      await expect.poll(() => gmail(reports(bridge).at(-1))?.blocked).toBe('agent_too_old');
+      for (const report of reports(bridge)) expect(gmail(report)).toMatchObject({ connected: null });
+      const launches = fs.readFileSync(path.join(bridge.home, 'stub-launches'), 'utf8').trim().split('\n').map((line) => JSON.parse(line).args)
+        .filter((args) => args.includes('--session-id'));
+      expect(launches.length).toBeGreaterThan(0);
+      for (const args of launches) expect(args).toContain('--strict-mcp-config');
     } finally {
       await bridge.close();
     }

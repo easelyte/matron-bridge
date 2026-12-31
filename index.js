@@ -146,7 +146,7 @@ import { createWorktreeService, WorktreeRemovedError } from './lib/worktree-serv
 import { createCleanupService, discardQuestion, verifyDiscardTap } from './lib/worktree-cleanup-service.js';
 import { extractWorktreeFlag, worktreeHeaderLine, worktreeNoticeBlock } from './lib/worktree.js';
 import { createServer } from 'http';
-import { createHmac, randomUUID, randomBytes } from 'crypto';
+import { createHash, createHmac, randomUUID, randomBytes } from 'crypto';
 import { fileURLToPath } from 'url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import os from 'os';
@@ -1949,9 +1949,12 @@ const integrationsReport = createIntegrationsReportStore({
   defaultExtras: DEFAULT_MCP_EXTRAS,
   state: readIntegrationsState(() => fs.readFileSync(INTEGRATIONS_STATE_FILE, 'utf8')),
 });
+// Which Claude login the report's observations belong to, without naming it on disk.
+const integrationsLogin = () => createHash('sha256').update(accountKey(getAccountIdentity())).digest('hex');
 const publishIntegrationsReport = createIntegrationsReporter({
   publisher: journalPublisher,
   build: () => integrationsReport.build({
+    login: integrationsLogin(),
     storedSecrets: new Set(integrationsReport.requiredSecrets.filter((name) => MCP_SECRET_STORE.has(name))),
   }),
   warn: (message) => console.warn(message),
@@ -1959,7 +1962,7 @@ const publishIntegrationsReport = createIntegrationsReporter({
 let integrationsStateWarned = false;
 function noteIntegrationsInit(event, connectorsOn) {
   try {
-    if (!integrationsReport.noteInit(event, { connectorsOn, at: Date.now() })) return;
+    if (!integrationsReport.noteInit(event, { connectorsOn, at: Date.now(), login: integrationsLogin() })) return;
     atomicWriteFileSync(INTEGRATIONS_STATE_FILE, JSON.stringify(integrationsReport.snapshot()), { mode: 0o600 });
   } catch {
     if (!integrationsStateWarned) console.warn('[integrations-report] state update failed');
