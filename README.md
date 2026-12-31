@@ -982,7 +982,7 @@ matron-bridge/
 ├── BRIDGE_CODEX.md       # Extra instructions for bridge-spawned Codex turns
 ├── BRIDGE_NOTICES.md     # Notices block, appended while the user's notices setting is on
 ├── docs/codex.md         # Codex setup, switching, security, and troubleshooting
-├── docs/people-chats.md  # Work from a people chat linked to a shared mission
+├── docs/people-chats.md  # People chats: work for a shared mission, and your own agent as a session
 ├── mcp-config.json       # MCP server config for Claude Code
 ├── viewer/               # HMAC-signed file viewer
 ├── setup/                # OS-dispatching installer, service, optional local whisper

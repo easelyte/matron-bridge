@@ -282,6 +282,8 @@ import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
 import { chatWorkFeatures, createChatWork } from './lib/chat-work.js';
 import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime, peopleChatWorkEnabled } from './lib/people-chat-bridge.js';
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
+import { chatIdOfFolder, chatPrompt, chatTitle, endChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
+import { chatSettings, createStartCheck, START_ARGS, START_ENV } from './lib/people-chat-session-claude.js';
 import { createPeopleChatBlockedCard, createPeopleChatSignInCard } from './lib/people-chat-sign-in.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
 import { createSessionStateLatch } from './lib/journal-session-state.js';
@@ -1836,6 +1838,56 @@ const chatWork = createChatWork({
   convoIdFor: (session) => journalConvoIdFor(session),
   carriesOn: async (convoId) => { await restartCarryOnDecided; return restartCarryOnConvos.has(convoId); },
 });
+// The person's own agent in a people chat, as an ordinary session
+// (lib/people-chat-session.js). It starts only while the check of the
+// installed CLI holds.
+const CHAT_SESSION_KIND = peopleChatSessionKind();
+const chatStartCheck = createStartCheck({
+  file: path.join(bridgeStateDir(), 'people-chat-session-check.json'),
+  onChange: () => journalPublisher.refreshFeatures(),
+});
+const chatMayStart = () => CHAT_SESSION_KIND !== null && chatStartCheck.passed();
+const chatSessionsChecked = () => (CHAT_SESSION_KIND === null ? null : chatStartCheck.ensure());
+const chatSessionHelloFeatures = () => (chatMayStart() && RAW_MCP_CONFIG.mcpServers?.['ask-user']?.command ? [SESSION_FEATURES[CHAT_SESSION_KIND]] : []);
+const CHAT_NOT_CHECKED = 'Your agent for this chat can\'t start safely with the installed CLI. A newer version may help.';
+// Chats that ended while this process runs: nothing saves their session again.
+const endedChatRooms = new Set();
+
+// The saved session behind a people chat: [room, record], or null.
+function chatSessionRecord(chatId) {
+  return Object.entries(loadPersistedSessions()).find(([, record]) => record?.peopleChat?.chatId === chatId) ?? null;
+}
+
+// Before a start: the conversation the chat has already, the folder for a new
+// session, or the reason there can be none.
+async function prepareChatSession(chat) {
+  const problem = CHAT_SESSION_KIND === null ? 'People chat sessions are off on this computer.' : await chatStartCheck.ensure() && CHAT_NOT_CHECKED;
+  if (problem) return { problem };
+  const record = chatSessionRecord(chat.chatId)?.[1];
+  const convoId = record?.journalConvoId || record?.sessionId;
+  return convoId ? { convoId } : { workdir: openChatFolder(chat.chatId) };
+}
+
+function endChatSession(chatId, convoId) {
+  const [roomId, record] = chatSessionRecord(chatId) ?? [];
+  if (!roomId || (record.journalConvoId || record.sessionId) !== convoId) return;
+  endedChatRooms.add(roomId);
+  const session = sessions.get(roomId);
+  if (session) stopSessionForRpc(session);
+  const data = loadPersistedSessions();
+  delete data[roomId];
+  savePersistedSessions(data);
+  endChatFolder(chatId);
+}
+
+// The process of a chat's session went away, and the CLI is not the checked
+// one any more: it comes back with the next message, after the check.
+function noteChatNotChecked(session) {
+  if (!session.peopleChat || chatMayStart()) return;
+  session._resumeFailed = true;
+  void chatStartCheck.ensure();
+}
+
 function reconcileChatWork() {
   void chatWork.reconcile(journalPublisher.startSeq).catch(() => console.warn('Could not look for lost people chat requests.'));
 }
@@ -1879,6 +1931,13 @@ function peopleChatHelloFeatures() {
 }
 
 function onPeopleChatFrame(frame) {
+  if (chatSessionRecord(frame.link_id)) {
+    if (frame.event !== 'called') return deliverPeopleChatFrame(frame);
+    const { link_id, agent_ref, call_seq } = frame;
+    void journalPublisher.requestPeopleChat({ op: 'people_chat_turn', link_id, agent_ref, seen_seq: call_seq, outcome: 'failed' })
+      .catch(() => console.warn('Could not refuse a people chat call.'));
+    return;
+  }
   const binding = peopleChats.binding(frame.link_id);
   if (binding) deliverRoomFrameTo(binding, frame);
   else deliverPeopleChatFrame(frame);
@@ -1892,7 +1951,8 @@ async function startPeopleChatForRpc(request) {
   let ok = false;
   try {
     if (request.from_device_id === 0 && request.method === 'start') {
-      ok = await peopleChats.start(request.params.people_chat);
+      // Never both agents: a chat with a session has no other one.
+      ok = !chatSessionRecord(request.params.people_chat.link_id) && await peopleChats.start(request.params.people_chat);
     }
   } catch {
     console.warn('Could not bind the people chat agent.');
@@ -1928,7 +1988,7 @@ const journalPublisher = createJournalPublisher({
   // approval_kinds: said only by a box whose keys file pins at least one
   // browser passkey. The journal then hands this box a passkey's signed tap
   // to check (lib/approval-gate.js); to every other box it never does.
-  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE, ...peopleChatHelloFeatures(), ...chatWorkHelloFeatures()], ...approvalKindsReport(approvalGate) }),
+  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE, ...peopleChatHelloFeatures(), ...chatWorkHelloFeatures(), ...chatSessionHelloFeatures()], ...approvalKindsReport(approvalGate) }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
   // The display mode in them can pick the silent notice kinds (noticeSilent).
@@ -1949,7 +2009,7 @@ const journalPublisher = createJournalPublisher({
     ? void startPeopleChatForRpc(request) : journalRpcHandler(request),
   ...(peopleChatEnabled ? {
     onHelloSent: () => { if (!peopleChatCapability) return peopleChats.capability(); },
-    onPeopleChatHello: peopleChats.hello,
+    onPeopleChatHello: chats => peopleChats.hello(Array.isArray(chats) ? chats.filter(chat => !chatSessionRecord(chat?.link_id)) : chats),
     onPeopleChatFrame,
   } : {}),
   // Agent-chat invite lifecycle (kind:'invite' ephemerals and room-op error
@@ -2200,6 +2260,7 @@ const worktreeCleanup = createCleanupService({
 });
 
 function persistSession(roomId, sessionId, workdir, originRoomId, extra) {
+  if (endedChatRooms.has(roomId)) return;
   recentFolders.touch(workdir, Date.now());
   const data = loadPersistedSessions();
   const existing = data[String(roomId)] || {};
@@ -2212,6 +2273,7 @@ function persistSession(roomId, sessionId, workdir, originRoomId, extra) {
   if (live && Array.isArray(live.mcpExtras)) derived.mcpExtras = live.mcpExtras;
   if (typeof live?.bypassMode === 'boolean') derived.bypassMode = live.bypassMode;
   if (live?.agent) derived.agent = live.agent;
+  if (live?.peopleChat) derived.peopleChat = live.peopleChat;
   if (live?.journalConvoId) derived.journalConvoId = live.journalConvoId;
   // A usage-limit stall must survive a restart (a fleet deploy lands exactly
   // when a stalled session is idle): carried here, restored on resume, and
@@ -2379,7 +2441,7 @@ const subagentRunningStore = createSubagentRunningStore({ log: console });
 // origin-room replies — an RPC start has no origin chat room. Returns the
 // session; the RPC handler answers with its claudeSessionId (the journal
 // convo id — NOT the room key, which is bridge-internal).
-function journalStartSessionForRpc({ workdir, mcpExtras, model = null, agent = null, effort = null }) {
+function journalStartSessionForRpc({ workdir, mcpExtras, model = null, agent = null, effort = null, peopleChat = null }) {
   const sessionRoomId = newSessionConvoId();
   const sessionSendReply = (reply, options) => sendToRoom(sessionRoomId, reply, options);
   const sessionSendButtons = (prompt, buttons, mode, payload) =>
@@ -2395,6 +2457,7 @@ function journalStartSessionForRpc({ workdir, mcpExtras, model = null, agent = n
     // A Claude-only level the RPC handler validated: the spawn's --effort,
     // persisted with the room through the live snapshot (claudeEffort).
     ...(effort ? { effort } : {}),
+    ...(peopleChat ? { peopleChat } : {}),
   });
   session.originRoomId = null;
   session.sendCallback = sessionSendReply;
@@ -2410,11 +2473,23 @@ function journalStartSessionForRpc({ workdir, mcpExtras, model = null, agent = n
   // not model.
   if (model) session.currentModel = model;
   // Persist requested settings before the native thread starts as well.
-  if ((mcpExtras.length > 0 || model || effort || mintedConvoId) && (session.claudeSessionId || mintedConvoId)) {
+  if ((mcpExtras.length > 0 || model || effort || mintedConvoId || peopleChat) && (session.claudeSessionId || mintedConvoId)) {
     persistSession(sessionRoomId, session.claudeSessionId, session.workdir, null,
       model ? { model, ...explicitModelFlag(model) } : undefined);
   }
   return session;
+}
+
+// The !stop teardown for a session the journal wants gone: kill, drop from the
+// sessions map (keyed by room id — scan, this path is rare), evict input.
+function stopSessionForRpc(session) {
+  // A deliberate stop, like !stop: the marker goes before the kill.
+  inflightMarker.noteTurnEnd(journalConvoIdFor(session));
+  killSession(session);
+  for (const [key, value] of sessions) {
+    if (value === session) { sessions.delete(key); break; }
+  }
+  journalEvictConvoInput(session);
 }
 
 const pluginsReport = () => (journalRpcHandler.plugins?.length ? { plugins: journalRpcHandler.plugins } : {});
@@ -2424,17 +2499,8 @@ const journalRpcHandler = createRpcRequestHandler({
   plugins: bridgePlugins,
   respondRpc: (args) => journalPublisher.respondRpc(args),
   startSession: journalStartSessionForRpc,
-  // The !stop teardown for the unsupported_mode orphan: kill, drop from the
-  // sessions map (keyed by room id — scan, this path is rare), evict input.
-  stopSession: (session) => {
-    // A deliberate stop, like !stop: the marker goes before the kill.
-    inflightMarker.noteTurnEnd(journalConvoIdFor(session));
-    killSession(session);
-    for (const [key, value] of sessions) {
-      if (value === session) { sessions.delete(key); break; }
-    }
-    journalEvictConvoInput(session);
-  },
+  stopSession: stopSessionForRpc,
+  peopleChat: { read: readChatStart, prepare: prepareChatSession, end: endChatSession, kind: CHAT_SESSION_KIND },
   listPersistedSessions: () => Object.values(loadPersistedSessions()),
   listRememberedFolders: () => recentFolders.list(),
   describeWorktrees: () => worktreeCleanup.describe(),
@@ -2660,6 +2726,7 @@ const {
 } = createQueuedReleaseRetry({ releaseOutbox, journalPublisher });
 
 function journalUpsertConvo(session, opts, options) {
+  if (opts.title !== undefined && session.peopleChat) opts = { ...opts, title: chatTitle(session.peopleChat) };
   if (opts.title !== undefined && opts.title !== session._journalTitleHint) {
     session._journalTitleHint = opts.title;
     // Mirror the hint into the session record: the in-memory carry
@@ -3596,13 +3663,19 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   // worktree pruned). Node reports a missing spawn cwd as `spawn claude
   // ENOENT`, so degrade to a fallback dir here — before any agent branch —
   // instead of letting every spawn path discover it the hard way.
+  const persistedMode = getPersistedSession(roomId);
+  const peopleChat = options.peopleChat || persistedMode?.peopleChat || null;
+  if (peopleChat) {
+    // The session of a people chat keeps its folder, its agent and its ways.
+    workdir = openChatFolder(peopleChat.chatId);
+    options = { ...options, agent: peopleChat.kind, interactive: false, bypass: false };
+  }
   const guarded = resolveSpawnCwd(expandHome(workdir || DEFAULT_WORKDIR), [DEFAULT_WORKDIR, os.homedir()]);
   if (guarded.fellBack) {
     console.warn(`[spawn-guard] workdir ${guarded.missing} no longer exists for ${roomId}; using ${guarded.cwd}`);
     Promise.resolve(sendToRoom(roomId, `Workdir ${guarded.missing} no longer exists — using ${guarded.cwd} instead. Use !workdir to move the session.`)).catch(() => {});
   }
   workdir = guarded.cwd;
-  const persistedMode = getPersistedSession(roomId);
   let agent = resolveAgent({ option: options.agent, persisted: persistedMode?.agent, fallback: defaultAgentNow() });
   if (agent === AGENT_CODEX && process.platform === 'win32') {
     // Codex is Linux/macOS-only (Windows design spec, non-goals). Fall back
@@ -3615,6 +3688,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   }
   const coordinator = coordinatorRoleAtSpawn(roomId, resumeSessionId, options, persistedMode);
   options = { ...options, coordinator };
+  if (peopleChat) options.coordinator = false;
   options.roleKnown = coordinatorLookup.snapshot().known === true;
   // A Claude session that changes cwd mid-flight (EnterWorktree is the common
   // case) has its transcript relocated to the NEW cwd's project dir, while the
@@ -3666,7 +3740,10 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     journalSpawnStatus(codexSession);
     return codexSession;
   }
-  const interactive = resolveInteractive({
+  // A session started by hand in the folder of a people chat must not take
+  // the other person's files for instructions either.
+  const inChatFolder = !!peopleChat || chatIdOfFolder(workdir) !== null;
+  const interactive = !inChatFolder && resolveInteractive({
     option: options.interactive,
     persisted: persistedMode?.interactiveMode,
     fallback: INTERACTIVE_MODE,
@@ -3746,7 +3823,13 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   // A bridge-made worktree adds its notice ahead of the repository's MATRON.md.
   const worktreeInfo = worktreeService.info(cwd);
   matronMd.block = [worktreeNoticeBlock(worktreeInfo), matronMd.block].filter(Boolean).join('\n\n');
+  const printSettings = buildPrintSessionSettings({ bypass: bypassMode, hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, connectors: connectorFence, foreignFlag: foreignFlagPath(roomId), apiHeaderFile: apiHeaderFileFor(roomId) });
   const printCoord = claudeCoordinatorArgs({ coordinator: !!options.coordinator, basePrompt: trackerLinksNow(BRIDGE_SYSTEM_PROMPT), block: trackerLinksNow(COORDINATOR_BLOCK), baseDisallowed: ['AskUserQuestion'], memoryBlock: memoryBlockNow({ coordinator: !!options.coordinator, workdir: cwd }), noticesBlock: noticesBlockNow({ coordinator: !!options.coordinator }), matronMdBlock: matronMd.block });
+  if (inChatFolder) {
+    // No memories, MATRON.md or worktree notice: what the chat is, instead.
+    Object.assign(matronMd, { files: [], truncated: false });
+    Object.assign(printCoord, claudeCoordinatorArgs({ basePrompt: trackerLinksNow(BRIDGE_SYSTEM_PROMPT), baseDisallowed: ['AskUserQuestion'], noticesBlock: noticesBlockNow({ coordinator: false }), matronMdBlock: peopleChat ? chatPrompt(peopleChat) : '' }));
+  }
   const args = [
     '--print',
     '--verbose',
@@ -3762,7 +3845,8 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     '--mcp-config', printMcp.path,
     // Additive inline settings: the bridge's hooks (and, when gated, the MCP
     // permission gate hook) merge with the on-disk settings, which all load.
-    '--settings', JSON.stringify(buildPrintSessionSettings({ bypass: bypassMode, hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, connectors: connectorFence, foreignFlag: foreignFlagPath(roomId), apiHeaderFile: apiHeaderFileFor(roomId) })),
+    '--settings', JSON.stringify(inChatFolder ? chatSettings(printSettings) : printSettings),
+    ...(inChatFolder ? START_ARGS : []),
   ];
   const printModel = options.model === null
     ? undefined
@@ -3801,7 +3885,9 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     showBashOutput: showBashOutputAtSpawn,
     showFileToken,
     claudeaiConnectors: connectorsOn,
+    peopleChat: !!peopleChat,
   });
+  if (inChatFolder) Object.assign(spawnEnv, START_ENV);
 
   const proc = launchWithCodexSinkEnv({
     spawnEnv,
@@ -3829,6 +3915,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     agent: AGENT_CLAUDE,
     proc,
     roomId,
+    ...(peopleChat ? { peopleChat } : {}),
     coordinator: !!options.coordinator,
     // The flag's level, else what the room or the saved Claude default says
     // (lib/effort-tracker.js).
@@ -4026,6 +4113,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     // auto-restart.
     sweepToolStreams(session);
     noteWorktreeGone(session);
+    noteChatNotChecked(session);
     clearPendingInterrupt(session);
     // Only a restart can retry input the CLI never started.
     const orphanSteers = takeUnstartedSteers(session);
@@ -9227,7 +9315,8 @@ const { maybeSummarizeAtTurnEnd } = createTitleSummary({
   journalUpsertConvo,
   journalPublish,
   debug,
-  isCoordinator: (session, convoId) => session?.coordinator === true || (!!convoId && coordinatorLookup.snapshot().convoId === convoId),
+  // The session of a people chat is named after the chat, and shown only there.
+  isCoordinator: (session, convoId) => session?.coordinator === true || !!session?.peopleChat || (!!convoId && coordinatorLookup.snapshot().convoId === convoId),
 });
 
 // Path of a session's on-disk transcript. Extraction + bounded reading live
@@ -12593,6 +12682,7 @@ function sleepingConvoIdFor(roomId) {
 // -> true when the text was handed to the session, false when it was not.
 async function carryOnConvo(convoId, session, _sendReply, text = 'carry on', resumeNotice = undefined, { causes = null, keepRestartBudget = false } = {}) {
   try {
+    await chatSessionsChecked();
     let target = session && session.alive ? session : findSessionByClaudeSessionId(convoId);
     if (!target || !target.alive) target = journalResumeConvo(convoId, resumeNotice);
     if (!target) {
@@ -15118,6 +15208,11 @@ async function approvePlanBuild(session, { sendReply, causes = null }) {
 // skip Matron users would see both.
 function resumePersistedSession(roomId, prev, { skipJournalMirror = false } = {}) {
   const sendReply = (reply, options) => sendToRoom(roomId, reply, options);
+  if (prev.peopleChat && !chatMayStart()) {
+    void chatStartCheck.ensure();
+    journalPublishNotice(prev.journalConvoId || prev.sessionId || roomId, CHAT_NOT_CHECKED);
+    return null;
+  }
   const history = Array.isArray(prev.chatHistory) ? prev.chatHistory : [];
   // A legacy record with no agent ran as the env default; the live box
   // default is for new sessions only.
@@ -17347,6 +17442,11 @@ async function switchAgentSession(roomId, targetAgent, { sendReply }) {
     return null;
   }
 
+  if (existing.peopleChat) {
+    await sendReply('The agent of a people chat can\'t be switched here.');
+    return null;
+  }
+
   const target = decision.target;
   const persisted = getPersistedSession(roomId) || {};
   const history = Array.isArray(existing.chatHistory) ? existing.chatHistory : [];
@@ -17837,6 +17937,11 @@ function recreateSession(roomId, overrides, { sendReply }) {
   const removedWorktree = worktreeRemovedFor(existing.workdir);
   if (removedWorktree) {
     sendReply(worktreeRemovedMessage(removedWorktree));
+    return null;
+  }
+  if (existing.peopleChat && !chatMayStart()) {
+    void chatStartCheck.ensure();
+    sendReply(`${CHAT_NOT_CHECKED} If it was updated just now, try again.`);
     return null;
   }
   const sessionId = existing.claudeSessionId;
@@ -18858,6 +18963,11 @@ async function main() {
   }
   // Independent of the idle reaper: armed carry-ons must fire either way.
   startAutoResumeSweep();
+  if (CHAT_SESSION_KIND !== null) {
+    void chatStartCheck.ensure();
+    sweepChatFolders();
+    setInterval(sweepChatFolders, 24 * 60 * 60 * 1000).unref();
+  }
   // The pre-reap handoff rides the reaper tick, so it is off with the reaper.
   console.log(PRE_REAP_HANDOFF.enabled
     ? `Pre-reap handoff: at ${PRE_REAP_HANDOFF.idleMs}ms idle, compact at ${PRE_REAP_HANDOFF.compactPct > 0 ? `${PRE_REAP_HANDOFF.compactPct}% of the context window` : 'never (MATRON_PRE_REAP_COMPACT_PCT)'}`

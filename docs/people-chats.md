@@ -24,3 +24,11 @@ The bridge announces `chat_work_answer` when it can start Claude sessions, and `
 Open requests are kept for seven days in `~/.matron-bridge-chat-work.json` (IDs only), so that an answer still finds its request after a restart.
 
 If the bridge drops a request, because its chat is stopped, its queued message is cancelled or the bridge restarts, it tells the journal, and the person reads at once that they have to ask again. After a restart it also asks the journal which requests were still open, which covers a crash.
+
+# Your own agent as a session
+
+With `MATRON_PEOPLE_CHAT_SESSION=1` (and `MATRON_PEOPLE_CHAT_AGENT=1`), the journal can run a person's agent in a people chat as an ordinary session of theirs, with its skills, web, shell, files and connectors. Its conversation is hidden; the app draws its steps, questions and Stop inside the people chat, for that person alone. It runs with Claude for now. A chat that has such a session never gets the chat agent above as well.
+
+**What is different at the start.** The session works in `~/.matron-people-chats/<chat>`, which holds the other person's files too, so Claude is kept from taking one for instructions: `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` keeps out every `CLAUDE.md`, and `--setting-sources user` the skills, settings and hooks of that folder. The person's own skills load; their own global `CLAUDE.md` and memories don't. It always runs in print mode and asks in `auto` mode, whatever the box or a saved choice says. A restart or resume gives it all of this again. A week after the chat ends, the folder goes.
+
+**The check.** Before the bridge offers `people_chat_session`, it runs the installed CLI once with these options, in an empty throwaway home folder with a made-up key, against a model server inside the bridge, and reads what the CLI sends: nothing from planted instruction files, skills or hooks may be in it. It takes about a second and costs nothing. The version it passed for is kept in `people-chat-session-check.json` in the bridge's state folder; another version is checked before the next start. If the check fails or can't run, the bridge offers nothing and refuses to start such a session.

@@ -236,9 +236,9 @@ describe('boot wiring (index.js)', () => {
       'if (pendingRestartAutoCarryOn.get(rec.convoId) !== timer) return;',
       'if (shuttingDown) return;',
       'dropRestartAutoCarryOn(rec.convoId, { ownTurn: true });',
-      'if (accountLock.isLocked()) { publishCard(rec); return; }',
+      'if (accountLock.isLocked()) { cardInstead(rec); return; }',
       'if (findSessionByClaudeSessionId(rec.convoId)?.alive) { showRestartAutoCarryOnNote(rec); return; }',
-      'if (!remember()) { publishCard(rec); return; }',
+      'if (!remember()) { cardInstead(rec); return; }',
       'carryOnConvo(rec.convoId, null, null, restartAutoCarryOnText(rec, frameSafeBody), notice, { causes })',
       'pendingRestartAutoCarryOn.set(rec.convoId, timer);',
     ].map(line => boot.indexOf(line));
@@ -262,7 +262,7 @@ describe('boot wiring (index.js)', () => {
     // Every way out of the wait goes through one function that also rewrites the file.
     expect(index).toMatch(/function dropRestartAutoCarryOn\(convoId, \{ ownTurn = false \} = \{\}\) \{\s*if \(restartAutoCarryOnBackEarly\) restartAutoCarryOnBackEarly\.add\(convoId\);\s*pendingRestartAutoCarryOn\.delete\(convoId\);[\s\S]{0,100}?if \(waitingRestartAutoCarryOn\.delete\(convoId\) \|\| restartAutoCarryOnWaitingUnsaved\) saveRestartAutoCarryOnWaitingNow\(\);/);
     // Written once the stagger is planned, before any timer can fire.
-    expect(boot).toMatch(/waitingRestartAutoCarryOn\.set\(rec\.convoId, rec\);\s*\}\);[\s\S]{0,300}?if \(!saveRestartAutoCarryOnWaitingNow\(\)\) \{\s*for \(const rec of unplanned\.auto\) \{\s*clearTimeout\(pendingRestartAutoCarryOn\.get\(rec\.convoId\)\);[\s\S]{0,200}?publishCard\(rec\);/);
+    expect(boot).toMatch(/waitingRestartAutoCarryOn\.set\(rec\.convoId, rec\);\s*\}\);[\s\S]{0,300}?if \(!saveRestartAutoCarryOnWaitingNow\(\)\) \{\s*for \(const rec of unplanned\.auto\) \{\s*clearTimeout\(pendingRestartAutoCarryOn\.get\(rec\.convoId\)\);[\s\S]{0,200}?cardInstead\(rec\);/);
     // A failed write is tried again.
     expect(index).toMatch(/restartAutoCarryOnWaitingUnsaved = !saved;/);
     // Taken in right after the markers, before notes, the stamp and the plan.
@@ -449,6 +449,8 @@ describe('restart notes across boots', () => {
       let restartAutoCarryOnWaitingUnsaved = false;
       const pendingRestartAutoCarryOn = new Map();
       const waitingRestartAutoCarryOn = new Map();
+      const restartCarryOnConvos = new Set();
+      const [reconcileChatWork, chatSessionsChecked] = [() => {}, () => null];
       ${functions}
       return { start: publishRestartCarryOnCards, registered: supersedeRestartAutoCarryOn, tap: carryOnFromButton };
     `)(...Object.values(deps));

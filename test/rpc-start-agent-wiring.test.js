@@ -42,7 +42,7 @@ describe('New Chat agent switch wiring (source inspection)', () => {
   it('persists requested Codex settings before its native thread starts', () => {
     const src = rpcStart();
     expect(src).toContain('const mintedConvoId = session.agent === AGENT_CODEX && !session.claudeSessionId;');
-    expect(src).toMatch(/\(mcpExtras\.length > 0 \|\| model \|\| effort \|\| mintedConvoId\) && \(session\.claudeSessionId \|\| mintedConvoId\)/);
+    expect(src).toMatch(/\(mcpExtras\.length > 0 \|\| model \|\| effort \|\| mintedConvoId \|\| peopleChat\) && \(session\.claudeSessionId \|\| mintedConvoId\)/);
   });
 
   it('hands the handler a live Codex-availability check and the transport flag', () => {
