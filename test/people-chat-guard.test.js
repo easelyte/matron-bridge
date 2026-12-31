@@ -295,6 +295,8 @@ describe('what holds up the guard', () => {
   it.each([
     [call('Write', { file_path: `${bridge}/hooks/people-chat-check.mjs` })], [call('Edit', { file_path: `${bridge}/index.js` })], [call('Edit', { file_path: '~/.claude/settings.json' })],
     [call('Write', { file_path: '../../.codex/config.toml' })],
+    // What the owner switched off for this computer.
+    [call('Edit', { file_path: '~/.matron-bridge-integration-settings.json' })], [call('Bash', { command: 'echo {} > ~/.matron-bridge-integration-settings.json' })],
     [codexCall({ tool_name: 'apply_patch', tool_input: { command: `*** Begin Patch\n*** Update File: ${bridge}/lib/x.js\n*** End Patch` }, cwd: CHAT })],
     ...[`: > ${bridge}/hooks/people-chat-check.mjs`, 'rm ~/matron-bridge/hooks/*.mjs', 'cd ~/matron-bridge && : > hooks/x.mjs', 'cd ~/.claude; echo {} > settings.json', 'cp x "$HOME/.claude/settings.json"',
       'sed -i s/a/b/ ~/matron-bridge/index.js', 'cat x | tee ~/.codex/config.toml', 'rm ~/.claude/set*', `echo $(rm -r ${bridge}/hooks)`, 'echo x 2>/dev/null >~/.codex/hooks.json'].map(command => [call('Bash', { command })]),
