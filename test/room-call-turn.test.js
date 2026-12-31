@@ -1,5 +1,5 @@
-// The tracker link check waits before a room message goes out. The message
-// still belongs to the turn that made the call (lib/agent-chat.js callTurn).
+// The tracker link check waits before a room message goes out, and an invite
+// into a room waits for the roster. The call still belongs to the turn that made the call (lib/agent-chat.js callTurn).
 import { describe, it, expect } from 'vitest';
 import { createAgentChatHandlers } from '../lib/agent-chat.js';
 import { createAgentRooms } from '../lib/agent-rooms.js';
@@ -43,7 +43,7 @@ function setup() {
 
 const refs = (list) => list.map((x) => x.ref);
 
-describe('a room call belongs to the turn that made it, though the link check waits', () => {
+describe('a room call belongs to the turn that made it, though it has to wait', () => {
   it('agent_chat_send', async () => {
     const f = setup();
     f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: KEY, peerDeviceId: 7 });
@@ -58,6 +58,14 @@ describe('a room call belongs to the turn that made it, though the link check wa
     const res = await f.callDuringTurnChange('chatStart', { target_convo_id: 'convo-remote', justification: 'needs their answer', message: 'hello' });
     expect(res.status).toBe(200);
     expect(refs(f.rooms.requestsFor(res.body.room_id, KEY))).toEqual([`${CONVO}:5`]);
+    expect(refs(f.invited[0].causes)).toEqual([`${CONVO}:5`]);
+  });
+
+  it('agent_chat_invite', async () => {
+    const f = setup();
+    f.rooms.record('room-1', { role: 'owner', state: 'joined', sessionRoomId: KEY, peerDeviceId: 8 });
+    const res = await f.callDuringTurnChange('chatInvite', { room_id: 'room-1', target_convo_id: 'convo-remote', justification: 'needs their answer' });
+    expect(res.status).toBe(200);
     expect(refs(f.invited[0].causes)).toEqual([`${CONVO}:5`]);
   });
 });
