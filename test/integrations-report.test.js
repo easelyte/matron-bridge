@@ -205,7 +205,11 @@ describe('integrations report', () => {
 
   it('wires the observer to Claude init and the publisher to reconnect and heartbeat', () => {
     const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-    expect(/session\.initData = event;\s+noteIntegrationsInit\(event, session\.claudeaiConnectors\);/.test(index)).toBe(true);
+    expect(/session\.initData = event;\s+noteIntegrationsInit\(event, session\.connectorsOn\);/.test(index)).toBe(true);
+    // Both launchers must put the launch verdict on the session the observer reads.
+    const sessions = index.split('const session = {\n    agent: AGENT_CLAUDE,').slice(1).map((part) => part.slice(0, part.indexOf('\n  };')));
+    expect(sessions).toHaveLength(2);
+    for (const literal of sessions) expect(literal).toMatch(/\n {4}connectorsOn,\n/);
     expect(/publishBoxStatus\('reconnect'\);\s+publishIntegrationsReport\(\{ reconnect: true \}\);/.test(index)).toBe(true);
     expect(/publishBoxStatus\('heartbeat'\);\s+publishIntegrationsReport\(\);/.test(index)).toBe(true);
     expect(index.includes('integrationsReport.noteBlocked(connectorsBlockedCode(hookPolicy, version))')).toBe(true);

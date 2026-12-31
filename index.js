@@ -3814,6 +3814,9 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     agent: AGENT_CLAUDE,
     proc,
     roomId,
+    // Whether this session runs with claude.ai connectors; only then does its
+    // init event list them (lib/integrations-report.js).
+    connectorsOn,
     coordinator: !!options.coordinator,
     // The flag's level, else what the room or the saved Claude default says
     // (lib/effort-tracker.js).
@@ -4957,6 +4960,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     proc: null,
     iv,
     roomId,
+    connectorsOn,
     coordinator: !!options.coordinator,
     // The flag's level, else what the room or the saved Claude default says
     // (lib/effort-tracker.js).
@@ -7058,7 +7062,7 @@ function handleClaudeEvent(session, event) {
     case 'system': {
       if (event.subtype === 'init') {
         session.initData = event;
-        noteIntegrationsInit(event, session.claudeaiConnectors);
+        noteIntegrationsInit(event, session.connectorsOn);
         debug('Captured init data: model=%s, tools=%d, mcp=%d',
           event.model, event.tools?.length, event.mcp_servers?.length);
         // The spawn-time frame (journalSpawnStatus) omits the model when none

@@ -67,7 +67,7 @@ async function randomPort() {
 // generated MCP config beside index.js. Where available, bwrap adds a read-only
 // filesystem view, private /tmp and PID namespace. Otherwise own a process group.
 export async function startBridge({ confine = true, interactive = true, env: extraEnv = {}, beforeRelaunch,
-  journalRequest, journalFeatures } = {}) {
+  journalRequest, journalFeatures, localMcpConfig, claudeServers } = {}) {
   const confined = confine && bwrapAvailable;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-process-'));
   const checkout = path.join(home, 'bridge');
@@ -127,6 +127,8 @@ catch (error) {
       'coordinator', 'BRIDGE_CLAUDE.md', 'BRIDGE_CODEX.md', 'BRIDGE_COORDINATOR.md', 'BRIDGE_NOTICES.md']) {
       fs.cpSync(path.join(repo, name), path.join(checkout, name), { recursive: true });
     }
+    // This box's own overlay, when a test needs one.
+    if (localMcpConfig) fs.writeFileSync(path.join(checkout, 'mcp-config.local.json'), JSON.stringify(localMcpConfig));
     const gitEnv = { HOME: home, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' };
     for (const args of [['init'], ['add', '.'], ['-c', 'user.name=alice', '-c', 'user.email=alice',
       '-c', 'commit.gpgsign=false', 'commit', '-m', 'Disposable checkout']]) {
@@ -150,6 +152,7 @@ catch (error) {
     // Adapt the existing PTY stub to the transcript location the real bridge tails.
     const shim = `#!${process.execPath}\nimport fs from 'node:fs';
 import path from 'node:path';
+${claudeServers ? "if (process.argv.includes('--version')) { console.log('2.1.400 (Claude Code)'); process.exit(0); }" : ''}
 fs.appendFileSync(process.env.HOME + '/stub-launches', JSON.stringify({ pid: process.pid, args: process.argv.slice(2) }) + '\\n');
 const { transcriptPathFor } = await import('../bridge/lib/transcript-dir.js');
 const flag = process.argv.findIndex(arg => arg === '--session-id' || arg === '--resume');
@@ -166,6 +169,8 @@ if (process.argv.includes('--print')) {
     console.log(JSON.stringify(event));
   };
   createInterface({ input: process.stdin }).on('line', line => {
+    const servers = ${JSON.stringify(claudeServers ?? null)};
+    if (servers) emit({ type: 'system', subtype: 'init', model: 'stub', tools: [], mcp_servers: servers });
     const event = JSON.parse(line);
     const text = Array.isArray(event.message.content)
       ? event.message.content.filter(block => block.type === 'text').map(block => block.text).join('')
