@@ -80,13 +80,17 @@ export async function runChatCodex(dir) {
   const item = (type, more = {}) => ({ type, id: `item_${++count}_${process.pid}`, ...more });
   const said = (current, method, value) => event(method, { threadId: thread.id, turnId: current, item: value });
 
+  const hear = (text, apart) => {
+    note('apart', Object.fromEntries(Object.entries(apart).map(([name, { kind, value }]) => [name, `${kind}: ${value}`])));
+    note('heard', text);
+  };
+
   async function run(current, text, apart) {
     if (checking) {
       const good = await checkTurn({ mode: modeNow(), thread, skills: skills(thread.cwd), text, apart });
       return end(current, good ? 'completed' : 'failed', good ? null : { message: 'broken' });
     }
-    note('apart', Object.fromEntries(Object.entries(apart).map(([name, { kind, value }]) => [name, `${kind}: ${value}`])));
-    note('heard', text);
+    hear(text, apart);
     if (text.includes('[[background]]')) {
       const command = item('commandExecution', { command: 'sleep' });
       said(current, 'item/started', command);
@@ -143,6 +147,7 @@ export async function runChatCodex(dir) {
       setImmediate(() => { event('turn/started', { threadId: thread.id, turn: { id: current } }); void run(current, text, additionalContext); });
       return { turn: { id: current } };
     },
+    'turn/steer': ({ input, additionalContext = {} }) => { hear(input.map(block => block.text).join('\n'), additionalContext); return { turnId: turn }; },
     'turn/interrupt': ({ turnId }) => { setImmediate(() => end(turnId, 'interrupted')); return {}; },
   };
   createInterface({ input: process.stdin }).on('line', line => {

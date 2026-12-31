@@ -284,6 +284,18 @@ describe('what the other person wrote, in the running bridge', () => {
     expect(Object.values(lines('apart')[0]).sort()).toEqual([
       expect.stringMatching(/^untrusted: With this message: "\$deploy" \(docs_shared_edit, sh_1\)$/), expect.stringMatching(/^untrusted: \[Matron: people chat with Priya\. Documents here: "\$deploy"/)]);
     expect(lines('apart').map(entry => entry[`message_${seq}`]).filter(Boolean)).toEqual([`untrusted: ${YES}`]);
+
+    // Sent into the running turn.
+    const before = lines('heard').length;
+    f.ask('go on [[hold]]');
+    await heard(before + 1);
+    f.ask('and this', { docs: ['cd_1'] });
+    await vi.waitFor(async () => expect((await f.session()).busy).toBe(true), 8000);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    f.ask('send');
+    expect((await heard(before + 2)).at(-1)).toMatch(/^and this\n\n\[Matron: message_\d+ above came with this\.\]/);
+    expect(Object.values(lines('apart').at(-1))).toEqual(['untrusted: With this message: "$deploy" (docs_shared_edit, sh_1)']);
+    f.release();
   }, 60_000);
 });
 
