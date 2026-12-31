@@ -7,6 +7,7 @@ import { InteractiveSession } from '../lib/interactive-session.js';
 import { INCOMPLETE_PROMPT_NOTICE, promptButtons } from '../lib/prompt-buttons.js';
 import { isIdleReadyScreen, isLoginSelectPrompt } from '../lib/prompt-detector.js';
 import { classifyScreenCommand, runScreenCommand } from '../lib/screen-commands.js';
+import { TerminalScreen } from '../lib/terminal-screen.js';
 
 // Recorded from Claude 2.1.358 with a made-up chat: what it draws for
 // `--resume` of a chat that quotes a menu, then for `/login`. The quoted menu
@@ -152,6 +153,16 @@ it('does not type the waiting /login into a menu it cannot read', async () => {
   expect(session.pendingUnclassifiedPrompt).toBe(true);
   expect(session.sendCallback).toHaveBeenCalledWith(INCOMPLETE_PROMPT_NOTICE);
   expect(writes).toEqual([]);
+});
+
+it('still types the waiting /login after a quoted menu without the terminal emulator', async () => {
+  const { iv, feed, session, writes } = harness();
+  iv.screen = new TerminalScreen({ TerminalImpl: null });
+  feed(resumed);
+  await vi.advanceTimersByTimeAsync(600);
+  expect(session.pendingUnclassifiedPrompt).toBe(true);
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(writes).toEqual(['\x1b[200~/login\x1b[201~', '\r']);
 });
 
 it('sees that Esc closed a prompt when the chat above quotes a menu', async () => {

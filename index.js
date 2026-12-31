@@ -241,7 +241,7 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, userMessageCause, itemCause, plainCause, noteInputRead, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, replyRelayedFor, userMessageCause, itemCause, plainCause, noteInputRead, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
@@ -2852,7 +2852,7 @@ function journalOnReconnect() {
   // retry triggers. Safe on the FIRST hello_ok of a fresh boot — inherited
   // records are already `pending_inherited` (relabelled at load), which the
   // driver skips (state gate, not timing).
-  republishPendingReleases();
+  republishPendingReleases({ reconnected: true });
   // Boot reconciliation (spec §5): expire every `pending_inherited` orphan.
   // DEFERRED behind a quiet-period timer, re-armed by every inbound journal
   // frame (journalHandleInboundEvent), so it fires only AFTER the reconnect
@@ -5752,10 +5752,12 @@ async function handleInteractivePrompt(session, prompt) {
         // The agent's own words before its question: a reply like any
         // other, tagged with its turn's causes (see flushResponse).
         flushingReplyCauses = replyTurnCauses(session);
+        flushingRelayedFor = relayedForReply(session);
         try {
           withMessageModel(session, sessionMessageModel(session), () => session.sendCallback(preamble));
         } finally {
           flushingReplyCauses = null;
+          flushingRelayedFor = null;
         }
       }
     } catch (e) { debug('extractPreamble failed:', e?.message); }
@@ -7847,6 +7849,7 @@ function flushResponse(session) {
     // The callback drives sendToRoom synchronously (see armReplyRef above),
     // which tags each chunk's text event with these causes.
     flushingReplyCauses = replyTurnCauses(session);
+    flushingRelayedFor = relayedForReply(session);
     try {
       withMessageModel(session, stamp, () => {
         for (const chunk of chunks) {
@@ -7855,6 +7858,7 @@ function flushResponse(session) {
       });
     } finally {
       flushingReplyCauses = null;
+      flushingRelayedFor = null;
     }
   }
   // Remember which ref this reply's text event carried (session._lastReplyRef)
@@ -8602,8 +8606,9 @@ function startResumeReadyWatcher(session) {
     // A surfaced TUI prompt (e.g. the resume-summary picker) means claude
     // wants a structured answer, not a free message — let the prompt flow
     // handle it and keep holding; the user's answer produces more PTY data
-    // that re-arms this check. The same goes for a menu the bridge can't read.
-    if (session.pendingInteractivePrompt || session.pendingUnclassifiedPrompt) return;
+    // that re-arms this check. The same goes for a menu the bridge can't read,
+    // if the terminal can tell it from quoted text (see above).
+    if (session.pendingInteractivePrompt || (iv.screen?.available && session.pendingUnclassifiedPrompt)) return;
     if (isIdleReadyScreen(buf)) finish('idle');
   };
 
@@ -9276,6 +9281,27 @@ function deduplicateFilename(dir, filename) {
 // The causes of the reply flushResponse is sending right now (null
 // otherwise): set around its synchronous sendCallback loop.
 let flushingReplyCauses = null;
+// The user's requests that reply answers through a room (null otherwise),
+// for showing it under them: display only, never a cause of anything.
+let flushingRelayedFor = null;
+
+// `relayed_for` for the reply `session` is flushing: the requests it wrote
+// into the rooms whose messages started this turn (lib/turn-cause.js).
+// Display bookkeeping, so a failure costs the tag and never the reply.
+function relayedForReply(session) {
+  try {
+    const key = session?.roomId;
+    if (!key) return null;
+    return replyRelayedFor(session, {
+      convoId: journalConvoIdFor(session),
+      requestsFor: (roomId) => agentRooms.requestsFor(roomId, key),
+      answered: (roomId, refs) => agentRooms.noteAnswered(roomId, key, refs),
+    });
+  } catch (e) {
+    debug('relayedForReply failed:', e?.message);
+    return null;
+  }
+}
 
 async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = null, failed = notice?.failed, silenceKind = notice?.kind } = {}) {
   // Journal mirror: every session reply and bridge notice that flows through
@@ -9291,6 +9317,10 @@ async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = nu
       // here without a notice tag do not), and they are the causes of the
       // session that produced it, read when it flushed.
       if (!notice && flushingReplyCauses) payload.turn_causes = flushingReplyCauses;
+      // A reply relaying a room's answer also names the user's requests it
+      // answers, in a field of its own: `turn_causes` still says a room
+      // message started the turn.
+      if (!notice && flushingRelayedFor) payload.relayed_for = flushingRelayedFor;
       // Thread the streaming overlay's ref into the durable message so a
       // viewing client retires its overlay by ref (payload.message_ref is the
       // only channel the server exposes to a client — the durable event shape

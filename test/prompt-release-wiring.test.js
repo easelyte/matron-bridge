@@ -54,7 +54,8 @@ describe('queued-message cards', () => {
     const emitEnd = retry.indexOf('\n  function ', emitStart);
     expect(emitEnd, 'end of emitRelease not found in lib/queued-release-retry.js').toBeGreaterThan(emitStart);
     const emit = retry.slice(emitStart, emitEnd);
-    expect(emit).toMatch(/publishPromptReply\(convoId, \{\s*kind: 'queued_release',\s*prompt_id: promptId,/);
+    expect(emit).toMatch(/publishRelease\(\{ convoId, promptId,/);
+    expect(retry).toMatch(/function publishRelease\([^]*?publishPromptReply\(convoId, \{\s*kind: 'queued_release',\s*prompt_id: promptId,/);
   });
 
   it('a batch dropped because the session ended releases its cards as expired', () => {
