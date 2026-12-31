@@ -27,7 +27,7 @@ If the bridge drops a request, because its chat is stopped, its queued message i
 
 # Your own agent as a session
 
-With `MATRON_PEOPLE_CHAT_SESSION=1` (and `MATRON_PEOPLE_CHAT_AGENT=1`), the journal can run a person's agent in a people chat as an ordinary session of theirs, with its skills, web, shell, files and connectors. Its conversation is hidden; the app draws its steps, questions and Stop inside the people chat, for that person alone. It runs with Claude for now. A chat that has such a session never gets the chat agent above as well.
+With `MATRON_PEOPLE_CHAT_SESSION=1` (and `MATRON_PEOPLE_CHAT_AGENT=1` for Claude, or `codex` for Codex), the journal can run a person's agent in a people chat as an ordinary session of theirs, with its skills, web, shell, files and connectors. Its conversation is hidden; the app draws its steps, questions and Stop inside the people chat, for that person alone. What follows describes Claude where it names a setting; [Codex](codex.md#session-behind-a-people-chat) does the same in its own way. A chat that has such a session never gets the chat agent above as well.
 
 **What is different at the start.** The session works in `~/.matron-people-chats/<chat>`, which holds the other person's files too, so Claude is kept from taking one for instructions: `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` keeps out every `CLAUDE.md`, and `--setting-sources user` the skills, settings and hooks of that folder. The person's own skills load; their own global `CLAUDE.md` and memories don't. It always runs in print mode and asks in `auto` mode, whatever the box or a saved choice says. A restart or resume gives it all of this again. A week after the chat ends, the folder goes.
 

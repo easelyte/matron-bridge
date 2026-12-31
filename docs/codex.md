@@ -233,6 +233,25 @@ The Codex process itself runs as the bridge's user and reaches the network, as t
 
 `node scripts/probe-people-chat.mjs --codex --init-only` runs all of this against the installed Codex with private markers planted, without an account. Leave out `--init-only` for one real answer with the agent's sign-in.
 
+## Session behind a people chat
+
+With `MATRON_PEOPLE_CHAT_SESSION=1` and `MATRON_PEOPLE_CHAT_AGENT=codex`, the person's own Codex works in the chat as an ordinary session: their sign-in, skills, connectors, shell and web. What such a session does in the chat is in [People chats](people-chats.md#your-own-agent-as-a-session). It needs Codex **0.177.1 or newer** and the app server (`MATRON_CODEX_TRANSPORT=exec` turns it off). It is not the read-only agent above, and has no sign-in of its own.
+
+**How it starts.** Without a sandbox and with approval `on-request`, whatever `CODEX_SANDBOX_MODE` says. All settings are in the thread's config, so the person's own files stay as they are:
+
+- The chat's folder is untrusted and its instruction files are off, so no `AGENTS.md`, `.codex/config.toml` or hook from there counts. Codex finds skills in an untrusted folder as well: before every turn the bridge asks Codex for the list, turns off each one from that folder, and builds the thread again when there is a new one.
+- Memories are off. So are goals, with which Codex begins turns by itself.
+- The global `~/.codex/AGENTS.md` of the person is still read: Codex has no switch for it.
+- There is no Plan mode here, as it turns hooks and tools off.
+
+**The guard.** `hooks/people-chat-check-codex.mjs` is asked before every call Codex shows to a hook: commands, patches, pictures, MCP tools, also those called inside `exec` or by a sub-agent. Codex can't ask the person after a hook, so the hook shows the permission card itself and holds the call until it is answered. Codex asks about some connector calls once more; the bridge answers that one with the yes the person gave already. Codex skips a hook it doesn't trust without a word. The bridge therefore asks before every turn (`hooks/list`) whether its own hook is loaded, trusted and unchanged. If not, the turn doesn't start and the chat says so.
+
+**Not seen by the guard:** Codex's own web search, and JavaScript in `exec` that calls no tool.
+
+**The check.** As for Claude, the installed Codex runs in an empty home folder with a made-up key against a model server inside the bridge, once in a new thread and once in the same one resumed. Nothing from planted files may be in its requests, the hook must be asked, and a call it blocks must not run. Only then does the bridge offer `people_chat_session_codex`. Another version is checked before the next turn.
+
+**Stop** ends the turn, also while a card is open: that call never runs. A command that already runs goes on, as in any Codex chat.
+
 ## Sandbox and approvals
 
 Matron defaults to YOLO: `danger-full-access` with `approval_policy="never"`, disabling Codex sandbox restrictions and approval prompts. An explicit `CODEX_SANDBOX_MODE=workspace-write` or `read-only` enables sandboxing and native `approval_policy="on-request"` with `approvals_reviewer="user"`. Existing explicit sandbox settings remain effective.
