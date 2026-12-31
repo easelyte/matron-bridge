@@ -278,9 +278,9 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
 
 // The bridge's side of a session, by kind of agent, each with its stand-in.
 const AGENTS = {
-  claude: { name: 'Claude', offers: ['people_chat_session'], next: { version: '2.0.1' }, bridge: { chatClaude: { version: '2.0.0', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_CODEX_TRANSPORT: 'exec' },
+  claude: { name: 'Claude', offers: ['people_chat_session', 'people_chat_levels'], next: { version: '2.0.1' }, bridge: { chatClaude: { version: '2.0.0', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_CODEX_TRANSPORT: 'exec' },
     hook: ({ args }) => JSON.parse(args[args.indexOf('--settings') + 1]).hooks.PreToolUse[0].hooks[0].command },
-  codex: { name: 'Codex', offers: ['people_chat_session_codex'], next: { version: '0.178.0' }, bridge: { chatCodex: { version: '0.177.1', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' },
+  codex: { name: 'Codex', offers: ['people_chat_session_codex', 'people_chat_levels'], next: { version: '0.178.0' }, bridge: { chatCodex: { version: '0.177.1', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' },
     hook: ({ config }) => config.hooks.PreToolUse[0].hooks[0].command },
 };
 (knowsSessions ? it : it.skip).each([['one journal', 'claude'], ['two journals', 'claude'], ['one journal', 'codex'], ['two journals', 'codex']])('the running bridge and a real journal: a session behind a people chat (%s, %s)', async (where, kind) => {
@@ -499,7 +499,10 @@ const AGENTS = {
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
     await j.own(priya, 'and strict [[hold]]');
     await heard(11);
-    expect([await bash(), await guard('mcp__ask-user__docs_edit', { doc_id: made.doc.id })]).toEqual(['deny', 'goes on']);
+    // Sam can open the plan, so a change waits for the tap; nobody else can open the notes.
+    const notes = await docs('create', { title: 'Notes', markdown: 'one' });
+    expect([await bash(), await guard('mcp__ask-user__docs_edit', { doc_id: made.doc.id }), await guard('mcp__ask-user__docs_edit', { doc_id: notes.doc.id })])
+      .toEqual(['deny', 'ask', 'goes on']);
     chatServices(priya.s.db).fullTools = fullTools;
     expect(await bash()).toBe('deny');
     chatServices(priya.s.db).fullTools = [];
