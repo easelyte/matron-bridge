@@ -324,7 +324,7 @@ describe('review follow-ups', () => {
   });
 
   it('reads the installed Claude Code version before dropping strict mode', () => {
-    expect(indexSource).toContain('connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion(cwd))');
+    expect(indexSource).toMatch(/const hookPolicy = managedHookPolicy\(\);\s+const version = installedClaudeVersion\(cwd\);\s+const refusal = connectorsBlockedReason\(hookPolicy, version\);/);
   });
 });
 
@@ -494,7 +494,7 @@ describe('index.js wiring (source inspection)', () => {
   });
 
   it('refuses the opt-in (stays strict, says why) when the managed settings stop inline hooks', () => {
-    expect(indexSource).toContain('connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion(cwd))');
+    expect(body('connectorsEnabledFor')).toContain('connectorsBlockedReason(hookPolicy, version)');
     expect(indexSource).toMatch(/function connectorsEnabledFor[\s\S]*on: !refusal/);
   });
 
