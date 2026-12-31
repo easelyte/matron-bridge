@@ -899,6 +899,20 @@ describe('what the other person asked, in the running bridge', () => {
 
 describe('the guard of a people chat, in the running bridge', () => {
   const memories = [{ kind: 'memories' }];
+  // A turn that begins before the bridge has seen that nothing of the last one
+  // still runs has its marks to the end. So it asks until one began later.
+  async function unmarked(f, body, text) {
+    for (let pause = 500; ; pause *= 2) {
+      const work = f.ask(`${body} [[hold]]`);
+      await heard(lines('heard').length + 1);
+      await f.tool('/chat-post', { text });
+      if (!journal.posts.at(-1).private || pause > 8000) return expect(journal.posts.at(-1)).toMatchObject({ text, private: false, used: [] });
+      journal.posts.pop();
+      f.release();
+      await vi.waitFor(() => expect(journal.reports).toContainEqual([work, 'done']), 8000);
+      await new Promise(resolve => setTimeout(resolve, pause));
+    }
+  }
 
   it('keeps what used something private with its person, also in a document and after a restart', async () => {
     const f = await chat();
@@ -912,9 +926,7 @@ describe('the guard of a people chat, in the running bridge', () => {
     f.release();
     await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_1', 'done']), 8000);
     await vi.waitFor(() => expect(records()[0].peopleChat.used).toBeUndefined(), 8000);
-    f.ask('and the budget? [[hold]]');
-    await heard(2);
-    await f.tool('/chat-post', { text: 'Fine.' });
+    await unmarked(f, 'and the budget?', 'Fine.');
     expect(await f.guard('mcp__ask-user__docs_read', { doc_id: 'doc_1' })).toBe('goes on');
     journal.post = () => ({ status: 200, data: { seq: 91, shown_to: 'only_you', docs: [] } });
     expect((await f.tool('/chat-post', { text: 'From the plan.' })).message).toBe('Only Sam sees this, because you used Sam\'s memories. Sam can show it to Priya.');
@@ -933,17 +945,17 @@ describe('the guard of a people chat, in the running bridge', () => {
     f.ask('is it done? [[hold]]');
     await heard(2);
     await f.tool('/chat-post', { text: 'Nearly.' });
+    // The session keeps when something was left running, and when it was over.
+    // The bridge looks again after 2, 5 and then every 15 seconds.
+    const leftRunning = () => records()[0].peopleChat.spans?.some(span => span.to === undefined) ?? false;
+    await vi.waitFor(() => expect(leftRunning()).toBe(true), 8000);
     f.release('background-done');
-    // Longer than the bridge takes to see that it is over.
-    await new Promise(resolve => setTimeout(resolve, 14_000));
+    await vi.waitFor(() => expect(leftRunning()).toBe(false), { timeout: 45_000, interval: 200 });
     await f.tool('/chat-post', { text: 'Yes.' });
     expect(journal.posts.filter(post => !post.auto).map(post => [post.text, post.used])).toEqual([['Nearly.', memories], ['Yes.', memories]]);
     f.release();
     await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_2', 'done']), 8000);
-    f.ask('something else [[hold]]');
-    await heard(3);
-    await f.tool('/chat-post', { text: 'Fine.' });
-    expect(journal.posts.at(-1)).toMatchObject({ text: 'Fine.', used: [] });
+    await unmarked(f, 'something else', 'Fine.');
   }, 90_000);
 
   it('keeps a file private that such a turn made, also after a restart', async () => {
