@@ -21,6 +21,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   fs.appendFileSync(process.env.HOME + '/stub-codex-requests', method + '\\n');
   const result = {
     initialize: {},
+    'app/installed': { apps: [{ id: 'connector_made_up', runtimeName: 'Notes', enabled: true, callable: true }] },
     'config/read': { config: {} },
     'mcpServerStatus/list': { data: [{ name: 'codex_apps', runtimeStatus: null, toolsError: null, tools: {
       'notes.search': { name: 'notes.search', title: 'search', annotations: { readOnlyHint: true },

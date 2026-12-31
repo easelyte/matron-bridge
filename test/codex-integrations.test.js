@@ -19,7 +19,9 @@ const tool = (title, {
   _meta: { connector_id: connector, connector_name: service, link_id: link },
 });
 const harmless = { destructive: false, openWorld: false };
-const rows = (tools, apps) => codexServiceRows({ config: { apps }, tools }, 7);
+const installed = (tools, callable = true) => [...new Set(tools.map((entry) => entry._meta?.connector_id))]
+  .map((id) => ({ id, runtimeName: null, enabled: callable, callable }));
+const rows = (tools, apps, list = installed(tools)) => codexServiceRows({ apps: list, config: { apps }, tools }, 7);
 
 describe('which tools Codex allows', () => {
   const send = tool('send', { connector: 'c', name: 'mail.send', destructive: true, openWorld: true });
@@ -77,8 +79,19 @@ describe('Codex service rows', () => {
     const calendar = tool('create_event', { service: 'Google Calendar', readOnly: false });
     expect(rows([calendar])[0]).toMatchObject({ id: 'google_calendar', access: 'write' });
     expect(rows([read, tool('other')])[0]).toMatchObject({ access: 'unknown' });
-    expect(rows([calendar], { 'connector_Google Calendar': { enabled: false } })[0])
-      .toMatchObject({ connected: true, when: 'off', access: null });
+  });
+
+  it('takes on or off from Codex, not from the settings it can read itself', () => {
+    expect(rows([draft], undefined, installed([draft], false))[0]).toMatchObject({ connected: true, when: 'off', access: null });
+    expect(rows([draft], { connector_Gmail: { enabled: false } })[0]).toMatchObject({ when: 'every_chat', access: 'unknown' });
+    expect(rows([draft], undefined, [])).toEqual([]);
+  });
+
+  it('ignores tools the model is never offered', () => {
+    const only = (visibility) => ({ ...draft, _meta: { ...draft._meta, ui: { visibility } } });
+    expect(rows([read, only(['app'])])[0]).toMatchObject({ access: 'read' });
+    expect(rows([read, only(['app', 'model'])])[0]).toMatchObject({ access: 'write' });
+    expect(rows([read, { ...draft, _meta: { ...draft._meta, _codex_apps: { synthetic_link: true } } }])[0]).toMatchObject({ access: 'read' });
   });
 
   it('leaves out built-ins and names it cannot report', () => {
@@ -154,15 +167,18 @@ describe('Codex rows in the report', () => {
 
 describe('reading Codex apps', () => {
   const server = (extra) => ({ name: 'codex_apps', runtimeStatus: null, toolsError: null, tools: { 'a.b': tool('b') }, ...extra });
-  const query = (status, config = { config: { apps: null } }) => async (callback) => callback(
-    async (method) => (method === 'config/read' ? config : status),
+  const query = (status, config = { config: { apps: null } }, list = { apps: [] }) => async (callback) => callback(
+    async (method) => ({ 'app/installed': list, 'config/read': config, 'mcpServerStatus/list': status }[method]),
   );
 
-  it('asks for the two lists with room for a large one, and returns settings and tools', async () => {
-    const request = vi.fn(async (method) => (method === 'config/read' ? { config: {} } : { data: [server()] }));
+  it('refreshes Codex\'s apps first, then asks for settings and tools with room for a large list', async () => {
+    const request = vi.fn(async (method) => ({
+      'app/installed': { apps: [{ id: 'c' }] }, 'config/read': { config: {} }, 'mcpServerStatus/list': { data: [server()] },
+    }[method]));
     const run = vi.fn((callback) => callback(request));
-    await expect(readCodexApps({ cwd: '/work', query: run })).resolves.toEqual({ config: {}, tools: [tool('b')] });
+    await expect(readCodexApps({ cwd: '/work', query: run })).resolves.toEqual({ apps: [{ id: 'c' }], config: {}, tools: [tool('b')] });
     expect(request.mock.calls).toEqual([
+      ['app/installed', { forceRefresh: true }],
       ['config/read', { cwd: '/work', includeLayers: false }],
       ['mcpServerStatus/list', { serverName: 'codex_apps', detail: 'toolsAndAuthOnly' }],
     ]);
@@ -181,17 +197,20 @@ describe('reading Codex apps', () => {
       .map((runtimeStatus) => [`a ${runtimeStatus} server`, { data: [server({ runtimeStatus, tools: {} })] }]),
     ['an unread page', { data: [], nextCursor: '1' }],
     ['a reply without a list', {}],
+    ['a server without a tool list', { data: [server({ tools: undefined })] }],
   ])('fails on %s', async (_case, status) => {
     await expect(readCodexApps({ query: query(status) })).rejects.toThrow('not readable');
   });
 
-  it('fails without settings', async () => {
+  it('fails without settings or without Codex\'s own list', async () => {
     await expect(readCodexApps({ query: query({ data: [] }, {}) })).rejects.toThrow('not readable');
+    await expect(readCodexApps({ query: query({ data: [] }, undefined, {}) })).rejects.toThrow('not readable');
   });
 });
 
 describe('Codex apps refresher', () => {
-  const apps = { config: {}, tools: [tool('search', { readOnly: true })] };
+  const tools = [tool('search', { readOnly: true })];
+  const apps = { apps: installed(tools), config: {}, tools };
   function refresher(options = {}) {
     const state = { now: 100, enabled: true, available: true };
     const read = vi.fn(async () => apps);
@@ -248,7 +267,7 @@ describe('Codex apps refresher', () => {
   });
 
   it('knows nothing about services Codex does not list while its apps are off', async () => {
-    const codex = refresher({ read: async () => ({ config: { features: { apps: false } }, tools: [] }) });
+    const codex = refresher({ read: async () => ({ apps: [], config: { features: { apps: false } }, tools: [] }) });
     await codex.refresh();
     expect(codex.snapshot()).toMatchObject({ rows: [], unlisted: null });
   });
