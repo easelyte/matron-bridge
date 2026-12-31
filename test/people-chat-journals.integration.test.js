@@ -16,7 +16,7 @@ const integration = enabled ? it : it.skip;
 const protocol = journal && path.join(journal, 'docs/protocol.md');
 const canDetach = enabled && fs.existsSync(protocol) && fs.readFileSync(protocol, 'utf8').includes("event: 'detached'");
 const sessionWorld = journal && path.join(journal, 'test/people-chat-session-world.js');
-const knowsSessions = enabled && fs.existsSync(sessionWorld);
+const knowsSessions = enabled && fs.existsSync(sessionWorld) && fs.existsSync(path.join(journal, 'test/people-chat-yes.test.js'));
 // A journal that predates people_chat_to stores such a post, but notifies nobody.
 const knowsReader = enabled && fs.existsSync(protocol) && fs.readFileSync(protocol, 'utf8').includes('people_chat_to');
 
@@ -377,17 +377,34 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
     await expect.poll(() => last(priya).payload, { timeout: 10_000 }).toMatchObject({ body: 'echo: just say it', notice: 'chat.private', why: 'not_posted' });
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
 
+    // What the other person asks runs after a yes, and may change a document
+    // they put in the chat.
+    await j.putIn(sam, await j.makes(sam, { title: 'Budget', markdown: 'ten', convo: j.elsewhere(sam) }));
+    await j.own(sam, 'Claude, make it eleven [[hold]]', { to: 'peer' });
+    await c.flush();
+    const asked = priya.texts().filter(({ sender }) => sender.startsWith('person:')).at(-1).seq;
+    const yes = await priya.http(`/people-chats/${priya.half().id}/asks`, { method: 'POST', body: { seqs: [asked], decision: 'yes' } });
+    expect(yes.status).toBe(200);
+    const words = await heard(4);
+    expect(words.startsWith('[Sam wrote this. Priya said yes to exactly this, one time:]\n> Claude, make it eleven')).toBe(true);
+    const [, share] = /"Budget" v1, Sam's \(docs_shared_edit, ([\w-]+)\)/.exec(words);
+    await docs('available', {});
+    const { base } = await docs('shared-read', { doc_id: share });
+    expect(await docs('shared-edit', { doc_id: share, base, markdown: 'eleven' })).toMatchObject({ status: 200, version: 2 });
+    release();
+    await expect.poll(() => j.work(priya).at(-1), { timeout: 5000 }).toMatchObject({ id: yes.json.work_id, asked_by: 'peer', state: 'done' });
+
     // A command, then a restart in the middle of a turn: one session through all.
     await j.own(priya, '/status');
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
     await j.own(priya, 'the last one [[hold]]');
-    await heard(4);
+    await heard(5);
     await bridge.terminate();
     bridge.supervisor.restart();
     // The bridge carries on by itself, and it is still the same request.
-    expect(await heard(5, 30_000)).toContain('auto-continue');
+    expect(await heard(6, 30_000)).toContain('auto-continue');
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
-    expect(j.work(priya)).toHaveLength(5);
+    expect(j.work(priya)).toHaveLength(6);
     expect(j.sessionOf(priya).convo_id).toBe(convo);
 
     // The end of the chat ends the session.
