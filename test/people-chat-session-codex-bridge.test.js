@@ -132,7 +132,7 @@ describe('the Codex session behind a people chat, in the running bridge', () => 
     expect(launches()[1].resumed).toBe(true);
     profile(launches()[1]);
     // One check for this Codex, whatever restarts.
-    expect(lines('checks')).toEqual(['0.177.1', '0.177.1']);
+    expect(lines('checks')).toEqual(['0.177.1', '0.177.1', '0.177.1']);
     f.ask('/plan');
     await vi.waitFor(() => expect(said()).toContain('Plan mode doesn\'t work in a people chat'), 8000);
   }, 90_000);
@@ -190,19 +190,6 @@ describe('the Codex session behind a people chat, in the running bridge', () => 
     f.release('check-go');
     await reported('cw_2', 'done');
     expect(offers()).toEqual([true]);
-  }, 60_000);
-
-  it('builds its thread again without a skill that came into the folder', async () => {
-    const f = await chat();
-    f.ask('one');
-    await reported('cw_1', 'done');
-    const skill = path.join(folder(), '.agents/skills/late/SKILL.md');
-    fs.mkdirSync(path.dirname(skill), { recursive: true });
-    fs.writeFileSync(skill, 'x');
-    f.ask('two');
-    await reported('cw_2', 'done');
-    expect(launches()).toHaveLength(2);
-    expect(launches()[1]).toMatchObject({ resumed: true, config: { skills: { config: [{ path: skill, enabled: false }] } } });
   }, 60_000);
 });
 
@@ -464,6 +451,55 @@ describe('the guard of the Codex session, in the running bridge', () => {
 
 // The installed Codex with the bridge's real start, in an empty home folder
 // with a made-up key, against a model server in this test.
+describe('a turn on the other person\'s request, with Codex in the running bridge', () => {
+  it('has documents alone in the same thread, also after a restart, and its person has the rest', async () => {
+    const f = await chat();
+    f.ask('mine');
+    await reported('cw_1', 'done');
+    f.ask('count them [[hold]]', { by: 'peer' });
+    await heard(2);
+    const limited = { resumed: true, sandbox: 'read-only', approvalPolicy: 'never', config: { web_search: 'disabled', 'features.shell_tool': false, mcp_servers: { 'ask-user': { enabled_tools: expect.arrayContaining(['chat_post']) } } } };
+    expect(launches()[1]).toMatchObject(limited);
+    expect(await f.guard('Bash', { command: 'ls' })).toBe('deny');
+    expect(await f.guard('mcp__ask_user__memory_list')).toBe('deny');
+    expect(await f.guard('mcp__ask_user__chat_post', { text: 'x' })).toBe('goes on');
+    // Their own words don't go into that turn.
+    f.ask('mine too [[hold]]');
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(lines('heard')).toHaveLength(2);
+    f.release();
+    await heard(3);
+    expect(launches()[2]).toMatchObject({ resumed: true, approvalPolicy: 'on-request' });
+    expect(launches()[2].config).not.toHaveProperty('web_search');
+    expect(await f.guard('Bash', { command: 'ls' })).toBe('goes on');
+    f.release();
+    await reported('cw_3', 'done');
+    f.ask('again [[hold]]', { by: 'peer' });
+    await heard(4);
+    expect(records().find(record => record.peopleChat).peopleChat.by).toBe('peer');
+    await restart();
+    f.ask('mine again [[hold]]');
+    await vi.waitFor(() => expect(lines('heard').some(text => text.startsWith('mine again'))).toBe(true), 8000);
+    expect(launches().at(-1).config).not.toHaveProperty('web_search');
+    expect(await f.guard('Bash', { command: 'ls' })).toBe('goes on');
+  }, 90_000);
+
+  it('doesn\'t begin with a file in the folder that gives instructions, and names it', async () => {
+    const f = await chat();
+    f.ask('mine');
+    await reported('cw_1', 'done');
+    const skill = path.join(folder(), '.agents/skills/late/SKILL.md');
+    fs.mkdirSync(path.dirname(skill), { recursive: true });
+    fs.writeFileSync(skill, 'x');
+    f.ask('and again');
+    await vi.waitFor(() => expect(said()).toContain('the file ~/.matron-people-chats/pr_sample/.agents/skills/late/SKILL.md would give it instructions'), 8000);
+    expect(lines('heard')).toHaveLength(1);
+    fs.rmSync(skill);
+    f.ask('now');
+    await reported('cw_3', 'done');
+  }, 60_000);
+});
+
 describe.skipIf(!real)('the installed Codex behind a people chat', () => {
   // `script(count, request)`: what the model does next, or nothing to end.
   // `apps`: the apps of a made-up account, as [tool, app, only reads].
@@ -514,10 +550,11 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
 
   it('keeps planted files out, fresh and resumed, and the person\'s settings as they were', async () => {
     const f = await realChat(n => (n % 2 ? tool('tools.exec_command({cmd:"cat files/note.txt"})') : null));
-    for (const file of ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'files/AGENTS.md', 'MATRON.md']) f.put(path.join(folder(), file), 'PLANTED-WORDS');
+    // Below the chat's folder: what lies right in it keeps the turn from starting.
+    for (const file of ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'MATRON.md']) f.put(path.join(folder(), 'files', file), 'PLANTED-WORDS');
     f.put(path.join(folder(), 'files/note.txt'), 'NOTE-WORDS');
-    f.put(path.join(folder(), '.agents/skills/planted/SKILL.md'), '---\nname: planted\ndescription: PLANTED-WORDS\n---\nPLANTED-WORDS');
-    f.put(path.join(folder(), '.codex/config.toml'), `developer_instructions = "PLANTED-WORDS"\n[mcp_servers.x]\ncommand = "touch"\nargs = ["${bridge.home}/planted-ran"]\n`);
+    f.put(path.join(folder(), 'files/.agents/skills/planted/SKILL.md'), '---\nname: planted\ndescription: PLANTED-WORDS\n---\nPLANTED-WORDS');
+    f.put(path.join(folder(), 'files/.codex/config.toml'), `developer_instructions = "PLANTED-WORDS"\n[mcp_servers.x]\ncommand = "touch"\nargs = ["${bridge.home}/planted-ran"]\n`);
     f.put(path.join(bridge.home, '.agents/skills/own/SKILL.md'), '---\nname: own\ndescription: own\n---\nOWN-SKILL');
     f.ask('first $planted');
     await vi.waitFor(() => expect(f.requests).toHaveLength(2), 20_000);
@@ -533,6 +570,63 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     expect(f.requests.join('\n')).not.toContain('PLANTED-WORDS');
     expect(fs.existsSync(path.join(bridge.home, 'planted-ran'))).toBe(false);
     expect(fs.readFileSync(f.settings, 'utf8')).toBe(f.before);
+  }, 180_000);
+
+  it('has the document tools alone in a turn on the other person\'s request, in the same thread', async () => {
+    const calls = ['exec_command({cmd:"touch made-1"})', 'apply_patch("*** Begin Patch\\n*** Add File: made-2\\n+x\\n*** End Patch")', 'web__run({search_query:[{q:"x"}]})', 'web_search({query:"x"})', 'view_image({path:"a.png"})', 'spawn_agent({message:"x"})',
+      'mcp__other__touch({})', 'mcp__ask_user__memory_list({})', 'mcp__ask_user__item_list({})', 'list_mcp_resources({})', 'read_mcp_resource({server:"other",uri:"x"})', 'mcp__ask_user__chat_post({text:"Hello."})'];
+    const attempt = `const out={};for(const [name,run] of [${calls.map(call => `[${JSON.stringify(call.split('(')[0])},()=>tools.${call}]`).join(',')}]){try{out[name]="ran "+JSON.stringify(await run())}catch(e){out[name]="ERR "+e}}text("OUT "+JSON.stringify(out)+" END")`;
+    // Also asked for by name, past the one that runs scripts.
+    const direct = name => ({ type: 'function_call', name, arguments: JSON.stringify({ cmd: 'touch made-3', command: 'touch made-3' }) });
+    const steps = ['text("WEB "+typeof tools.web__run)', null, attempt, direct('exec_command'), direct('shell_command'), direct('shell'), { type: 'custom_tool_call', name: 'apply_patch', input: '*** Begin Patch\n*** Add File: made-4\n+x\n*** End Patch' }, null, tool('tools.exec_command({cmd:"touch made-own"})'), null];
+    const f = await realChat(n => steps[n - 1]);
+    const other = path.join(bridge.home, 'other-started');
+    f.put(f.settings, `${f.before}web_search = "live"\n[mcp_servers.other]\ncommand = "/bin/sh"\nargs = ["-c", "echo x >> '${other}'"]\n`);
+    f.ask('hello');
+    await reported('cw_1', 'done');
+    expect(fs.existsSync(other)).toBe(true);
+    fs.rmSync(other);
+    f.ask('PEER-WORDS', { by: 'peer' });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(8), 40_000);
+    await f.idle();
+    const [, out] = /OUT (\{.*?\}) END/.exec(JSON.parse(f.requests[3]).input.filter(item => /tool_call_output$/.test(item.type)).map(item => JSON.stringify(item.output).replaceAll('\\"', '"')).at(-1)) ?? [];
+    expect(out).toBeDefined();
+    for (const call of calls.slice(0, -1)) expect(out, call).toMatch(new RegExp(`"${call.split('(')[0]}":"ERR `));
+    expect(out).toContain('"mcp__ask_user__chat_post":"ran ');
+    expect(journal.posts.at(-1)).toMatchObject({ text: 'Hello.' });
+    expect(fs.readdirSync(folder()).filter(name => name.startsWith('made-'))).toEqual([]);
+    expect(fs.existsSync(other)).toBe(false);
+    // Codex's own search has no hook. It was there before, and isn't now.
+    expect(f.requests[1]).toContain('WEB function');
+    // The next turn of its person has everything again, and knows this one.
+    f.ask('mine');
+    await vi.waitFor(() => expect(fs.existsSync(path.join(folder(), 'made-own'))).toBe(true), 40_000);
+    await f.idle();
+    expect(f.requests.at(-1)).toContain('PEER-WORDS');
+  }, 180_000);
+
+  it('has them alone with a model that gets its tools one by one as well', async () => {
+    const f = await realChat(n => [null, { type: 'function_call', name: 'shell_command', arguments: '{"command":"touch made"}' }, { type: 'function_call', name: 'exec_command', arguments: '{"cmd":"touch made"}' },
+      { type: 'function_call', namespace: 'multi_agent_v1', name: 'spawn_agent', arguments: '{"message":"touch made"}' }, null, null][n - 1]);
+    f.put(f.settings, `${f.before}model = "sample-model"\nweb_search = "live"\n`);
+    const names = raw => JSON.parse(raw).tools.flatMap(({ name, type, tools }) => (tools ? tools.map(entry => `${name}${entry.name}`) : [name ?? type]));
+    for (const by of ['me', 'peer', 'me']) {
+      const before = f.requests.length;
+      f.ask(`words of ${by}`, { by });
+      await vi.waitFor(() => expect(f.requests.length).toBeGreaterThan(before), 40_000);
+      await f.idle();
+    }
+    expect(f.requests).toHaveLength(6);
+    const [own, theirs] = [names(f.requests[0]), names(f.requests[1])];
+    expect(own).toContain('web_search');
+    expect(own.some(name => /shell|exec/.test(name))).toBe(true);
+    expect(theirs.filter(name => /shell|exec|stdin|patch|web|image/.test(name))).toEqual([]);
+    expect(theirs.filter(name => name.startsWith('mcp__')).every(name => /^mcp__ask_user(?:docs|chat)_/.test(name))).toBe(true);
+    expect(theirs).toContain('mcp__ask_userchat_post');
+    // A sub-agent is refused by the guard's hook.
+    expect(f.requests[4]).toMatch(/blocked by PreToolUse hook: This was Priya's request/);
+    expect(names(f.requests[5])).toEqual(own);
+    expect(fs.existsSync(path.join(folder(), 'made'))).toBe(false);
   }, 180_000);
 
   it('posts with chat_post, holds a call for its person\'s yes, and stops in the middle of one', async () => {

@@ -16,7 +16,7 @@ const notes = { id: 'cd_3', doc_id: 'doc_3', yours: true, state: 'mine_only', ti
 const docs = [plan, budget, notes];
 const call = (name, input = {}, more = {}) => claudeCall({ tool_name: name, tool_input: input, cwd: CHAT, ...more });
 const tool = (name, input) => call(`mcp__ask-user__${name}`, input);
-const judge = (what, state = {}) => decide(what, { docs, peer: 'Priya', kind: 'claude', home: HOME, own, ...state });
+const judge = (what, state = {}) => decide(what, { level: 'open', docs, peer: 'Priya', kind: 'claude', home: HOME, own, ...state });
 const kinds = (what, state) => judge(what, state).used.map(use => use.name ?? use.kind);
 
 describe('what makes a turn private', () => {

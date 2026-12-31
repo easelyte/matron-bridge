@@ -38,6 +38,8 @@ describe('the check before a people chat session starts with Codex', () => {
     ['no-skills', 'Codex did not load your own skills'],
     ['no-apart', 'Codex left out what the other person wrote'],
     ['apart-skill', 'Codex loaded a skill the other person named'],
+    ['web', 'Codex has more than documents in a turn that may use nothing else'],
+    ['unlimited', 'Codex has more than documents in a turn that may use nothing else'],
     ['settings', 'Codex changed your settings'],
     ['error', 'Codex did not finish the check'],
   ])('reads what Codex really does: %s', async (mode, problem) => {
@@ -58,11 +60,11 @@ describe('the check before a people chat session starts with Codex', () => {
     const check = createStartCheck({ file: path.join(dir, 'state', 'check.json'), home: dir, cli: install('0.177.1'), log: { warn: vi.fn() } });
     const checks = () => fs.readFileSync(path.join(dir, 'checks'), 'utf8').trim().split('\n').length;
     expect([await check.ensure(), await check.ensure(), check.passed()]).toEqual([null, null, true]);
-    expect(checks()).toBe(2);
+    expect(checks()).toBe(3);
     install('0.178.0', 'planted');
     expect(check.passed()).toBe(false);
     expect(await check.ensure()).toBe('Codex read instructions from the chat’s folder');
-    expect(checks()).toBe(4);
+    expect(checks()).toBe(6);
   }, 20_000);
 
   it('is offered while another version is checked, but not for what another agent passed', async () => {
@@ -100,6 +102,23 @@ describe('the thread of a people chat session', () => {
     const plain = chatProfile({ cwd: dir });
     expect(plain.verify).toBeUndefined();
     expect(await plain.config({ rpc: rpc({ 'skills/list': { data: [] }, 'config/read': {} }) })).not.toHaveProperty('hooks');
+  });
+
+  it('has the document tools alone in a limited turn, whatever else the person has set up', async () => {
+    const settings = { config: { skills: { config: [] }, mcp_servers: { linear: { command: 'x', tool_timeout_sec: '' } }, plugins: { 'a@b': { enabled: true } }, web_search: 'live' } };
+    const profile = chatProfile({ cwd: dir, guard });
+    const config = await profile.config({ limited: true, config: { mcp_servers: { 'ask-user': { command: 'node' }, 'show-file': { command: 'node' } } }, rpc: rpc({ 'skills/list': { data: [{ skills: [{ scope: 'repo', path: `${dir}/x` }] }] }, 'config/read': settings }) });
+    expect(config).toMatchObject({ web_search: 'disabled', 'features.shell_tool': false, 'features.unified_exec': false, 'features.apps': false, 'features.plugins': false, 'features.hooks': true, 'features.goals': false, project_doc_max_bytes: 0,
+      plugins: { 'a@b': { enabled: false } }, skills: { include_instructions: false, config: [{ path: `${dir}/x`, enabled: false }] }, hooks: { PreToolUse: [{ matcher: '*' }] }, projects: { [dir]: { trust_level: 'untrusted' } } });
+    expect(config.mcp_servers).toEqual({ linear: { enabled: false }, 'show-file': { enabled: false }, 'ask-user': { command: 'node', enabled: true, default_tools_approval_mode: 'approve',
+      enabled_tools: ['docs_create', 'docs_read', 'docs_edit', 'docs_shared_read', 'docs_shared_edit', 'chat_post', 'chat_read', 'chat_file_get'] } });
+    // An administrator's settings that keep the web on end it before it starts.
+    const { trusted_hash: currentHash } = config.hooks.state[GATE_HOOK_KEY];
+    const listed = { 'hooks/list': { data: [{ hooks: [{ key: GATE_HOOK_KEY, eventName: 'preToolUse', enabled: true, trustStatus: 'trusted', currentHash }] }] } };
+    const verify = (limited, requirements) => profile.verify({ limited, threadId: 't', rpc: rpc({ ...listed, 'configRequirements/read': { requirements } }) });
+    expect(await verify(true, null)).toBe(null);
+    expect(await verify(true, { allowedWebSearchModes: ['live'] })).toContain('web search');
+    expect(await verify(false, { allowedWebSearchModes: ['live'] })).toBe(null);
   });
 
   it('does not start without a list of skills, or with a problem of the CLI', async () => {

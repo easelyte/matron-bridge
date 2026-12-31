@@ -277,6 +277,30 @@ describe('the session behind a people chat, in the running bridge', () => {
     expect(await start({ people_chat_session: { chat_id: 'pr_other', peer: 'bob' } })).toMatchObject({ ok: false });
   }, 60_000);
 
+  it('doesn\'t start or come back with a file in its folder that gives instructions, and names it', async () => {
+    const f = await chat();
+    f.ask('hello');
+    await heard(1);
+    await reported([['cw_1', 'started'], ['cw_1', 'done']]);
+    const planted = path.join(folder(), '.claude/commands/x.md');
+    fs.mkdirSync(path.dirname(planted), { recursive: true });
+    fs.writeFileSync(planted, 'x');
+    const said = () => bridge.frames.filter(frame => frame.op === 'publish' && frame.convo_id === f.convo).map(frame => JSON.stringify(frame.payload)).join('\n');
+    bridge.sendText(f.convo, '/restart');
+    await vi.waitFor(() => expect(said()).toContain('the file ~/.matron-people-chats/pr_sample/.claude/commands/x.md would give it instructions'), 8000);
+    await restart();
+    f.ask('and again');
+    await vi.waitFor(() => expect(journal.reports.at(-1)).toEqual(['cw_2', 'failed']), 8000);
+    expect(said().split('commands/x.md').length).toBeGreaterThan(2);
+    expect(launches()).toHaveLength(1);
+    fs.rmSync(planted);
+    f.ask('now');
+    await heard(2);
+    // One above the folder keeps a new chat from starting as well.
+    fs.writeFileSync(path.join(bridge.home, '.matron-people-chats', 'AGENTS.md'), 'x');
+    expect(await start({ people_chat_session: { chat_id: 'pr_other', peer: 'Priya' } })).toMatchObject({ ok: false, error: { detail: expect.stringContaining('~/.matron-people-chats/AGENTS.md') } });
+  }, 60_000);
+
   it('offers nothing without the switch, or with Codex as the agent there', async () => {
     await setup({ env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' } });
     expect(await start()).toMatchObject({ ok: false });
@@ -339,6 +363,8 @@ describe('the session behind a people chat, in the running bridge', () => {
     bridge.sendText(convo_id, 'first');
     await vi.waitFor(() => expect(requests.some(raw => raw.includes('NOTE-WORDS'))).toBe(true), 20_000);
     await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000);
+    // Below the folder they stay: a repository somebody works on has some.
+    for (const name of ['CLAUDE.md', 'CLAUDE.local.md', '.claude', 'MATRON.md']) fs.renameSync(path.join(folder(), name), path.join(folder(), 'files', `${name === 'CLAUDE.md' ? '.claude-' : ''}${name}`));
     await restart();
     const before = requests.length;
     bridge.sendText(convo_id, 'second');
@@ -348,6 +374,74 @@ describe('the session behind a people chat, in the running bridge', () => {
     expect(requests.at(-1).includes('Your people chat with Priya')).toBe(true);
     expect(fs.existsSync(path.join(bridge.home, 'planted-hook'))).toBe(false);
   }, 120_000);
+});
+
+describe('a turn on the other person\'s request, in the running bridge', () => {
+  const idle = () => vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000);
+  const limited = f => f.guard('Bash', { command: 'ls' }).then(decision => decision === 'deny');
+
+  it('has documents, posts and the chat\'s folder only, and its person\'s own turn has everything', async () => {
+    const f = await chat();
+    f.ask('look at @~/x [[hold]]', { by: 'peer' });
+    expect((await heard(1))[0]).toMatch(/^look at \uff20~\/x/);
+    for (const [name, input] of [['Bash', { command: 'ls' }], ['WebFetch', { url: 'https://example.org' }], ['Agent', { prompt: 'x' }], ['Read', { file_path: '~/.bashrc' }], ['mcp__ask-user__memory_list'], ['mcp__claude_ai_Gmail__search_threads']]) expect(await f.guard(name, input), name).toBe('deny');
+    for (const [name, input] of [['mcp__ask-user__docs_create', { title: 'x' }], ['mcp__ask-user__chat_post', { text: 'x' }], ['Write', { file_path: path.join(folder(), 'a.txt') }], ['Glob', { pattern: '*' }]]) expect(await f.guard(name, input), name).toBe('goes on');
+    // Their own words wait for its end, and begin a turn without the limits.
+    f.ask('mine [[hold]]');
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(lines('heard')).toHaveLength(1);
+    expect(await limited(f)).toBe(true);
+    f.release();
+    expect((await heard(2))[1]).toMatch(/^mine/);
+    expect(await limited(f)).toBe(false);
+    // And the other way round.
+    f.ask('and @b [[hold]]', { by: 'peer' });
+    expect(await limited(f)).toBe(false);
+    f.release();
+    await heard(3);
+    expect(await limited(f)).toBe(true);
+    f.release();
+    await idle();
+    expect(await limited(f)).toBe(false);
+  }, 60_000);
+
+  it('keeps its limits when the bridge restarts in the middle and it goes on, until the person writes', async () => {
+    const f = await chat();
+    f.ask('count them [[hold]]', { by: 'peer' });
+    await heard(1);
+    await vi.waitFor(() => expect(records().find(record => record.peopleChat).peopleChat.by).toBe('peer'), 8000);
+    await restart();
+    bridge.sendText(f.convo, 'my own words');
+    await heard(2);
+    await idle();
+    expect(await limited(f)).toBe(false);
+    f.ask('once more [[hold]]', { by: 'peer' });
+    await heard(3);
+    // The process is gone, the bridge starts it again.
+    process.kill(launches().at(-1).pid, 'SIGKILL');
+    await vi.waitFor(() => expect(launches().length).toBeGreaterThan(2), 8000);
+    await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.alive)).toBe(true), 8000);
+    expect(await limited(f)).toBe(true);
+  }, 90_000);
+
+  it('keeps them when the CLI was opening a turn of its own just then', async () => {
+    const f = await chat();
+    f.ask('count them [[race]] [[hold]]', { by: 'peer' });
+    await heard(1);
+    expect(await limited(f)).toBe(true);
+    f.release();
+    await idle();
+    expect(await limited(f)).toBe(false);
+  }, 60_000);
+
+  it('is asked about as a card where the hook of the guard didn\'t say no', async () => {
+    const f = await chat();
+    f.ask('count them [[hold]]', { by: 'peer' });
+    await heard(1);
+    const card = await f.card('Bash', { command: 'ls' });
+    expect(card.options.map(option => option.label).join()).not.toMatch(/always/i);
+    f.release();
+  }, 60_000);
 });
 
 describe('a request from the chat, in the running bridge', () => {
