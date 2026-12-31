@@ -622,7 +622,7 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   `mcp__claude_ai_<Name>__<tool>`); a name that matches nothing allows nothing. A connector, or a tool the provider adds later, that is not
   listed stays off. Then `!start --connectors` turns it on for a session, or
   `BRIDGE_CLAUDEAI_CONNECTORS=1` for every session on this machine (the flag
-  exists only while at least one tool is listed). Such a session drops
+  exists only while at least one tool is listed or switched on in the apps). Such a session drops
   `--strict-mcp-config`, forces `ENABLE_TOOL_SEARCH=true` (connector tool
   definitions are otherwise sent with every request), keeps `ask-user` and
   `show-file` fully loaded, and blocks every MCP call that is not a bridge
@@ -658,6 +658,20 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   write, and which optional MCP extras are configured or need a key. The box
   refreshes this information on reconnect and as it changes. Session permissions
   still come from the connector allow list and the extras selected for the session.
+
+  When the journal supports it, the owner can also set Gmail, Google Calendar and
+  Google Drive per box on the apps' Integrations page: off, per chat (only
+  sessions started with `--connectors`) or every chat. A service set there is
+  always read only and no longer follows `connectors` or
+  `BRIDGE_CLAUDEAI_CONNECTORS`; every other service still does. Turning a service
+  off, or allowing less, works at once, also in sessions already running. More
+  access starts with new sessions. The bridge keeps the settings in
+  `~/.matron-bridge-integration-settings.json` (0600), so they also hold after a
+  restart without the journal. The gate reads that file on every connector call,
+  and a missing or unreadable file blocks connector tools. If the file is
+  unreadable when the bridge starts, these three services stay off until the
+  journal sends the settings again. A process running as the bridge's user can
+  edit the file; for a running session that can only give back what it started with.
 
 - **Plugin MCP servers** (context7, serena, …) — disabled by default via an
   empty `CLAUDE_CODE_PLUGIN_CACHE_DIR`. Set `BRIDGE_PLUGIN_CACHE_DIR` to

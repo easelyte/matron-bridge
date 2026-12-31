@@ -67,7 +67,7 @@ async function randomPort() {
 // generated MCP config beside index.js. Where available, bwrap adds a read-only
 // filesystem view, private /tmp and PID namespace. Otherwise own a process group.
 export async function startBridge({ confine = true, interactive = true, env: extraEnv = {}, beforeRelaunch,
-  journalRequest, journalFeatures, localMcpConfig, claudeServers, claudeVersion = '2.1.400', postTimeoutMs = 1000, chatClaude = null, chatCodex = null, codexStub = null } = {}) {
+  journalRequest, journalFeatures, journalHello = {}, localMcpConfig, claudeServers, claudeVersion = '2.1.400', postTimeoutMs = 1000, chatClaude = null, chatCodex = null, codexStub = null } = {}) {
   const confined = confine && bwrapAvailable;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-process-'));
   const checkout = path.join(home, 'bridge');
@@ -243,7 +243,13 @@ import(${JSON.stringify(path.join(repo, 'test/helpers/stub-chat-codex.mjs'))}).t
           if (frame.type === 'prompt_reply') { socket._socket.pause(); setTimeout(() => socket._socket.resume(), 100); }
         }
         if (frame.op === 'hello') {
-          socket.send(JSON.stringify({ kind: 'control', op: 'hello_ok', seq: 0, features: journalFeatures }));
+          // As the journal does: the settings go only to a bridge that lists them.
+          const { integrations_settings, ...rest } = journalHello;
+          const { integrations_settings_v1, ...features } = journalFeatures ?? {};
+          const listed = frame.features?.includes('integrations_settings_v1');
+          socket.send(JSON.stringify({ kind: 'control', op: 'hello_ok', seq: 0, ...rest,
+            features: journalFeatures && { ...features, ...(listed ? { integrations_settings_v1 } : {}) },
+            ...(listed ? { integrations_settings } : {}) }));
         }
       });
     });
@@ -349,9 +355,9 @@ import(${JSON.stringify(path.join(repo, 'test/helpers/stub-chat-codex.mjs'))}).t
         return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(Number) : [];
       },
       get output() { return output; },
-      async startSession() {
+      async startSession(command = '/start') {
         const existing = new Set((await post('/sessions')).map(s => s.claudeSessionId));
-        sendText('harness-control', '/start');
+        sendText('harness-control', command);
         session = await waitFor(async () => (await post('/sessions')).find(s => s.alive && !existing.has(s.claudeSessionId)), diagnostics);
         return session;
       },

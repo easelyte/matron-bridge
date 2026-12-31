@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -441,6 +441,14 @@ describe('inline settings', () => {
     const e = connectorGateEntry({ hooksDir: 'C:\\h', gatePolicy: POLICY, platform: 'win32', execPath: 'node.exe' });
     expect(e.hooks[0]).toMatchObject({ command: 'node.exe', args: ['C:\\h\\connector-gate.mjs', '--policy', encodeGatePolicy(POLICY)] });
   });
+
+  it('hands the hook the settings file, and whether the chat chose connectors', () => {
+    const args = (extra) => connectorGateEntry({ hooksDir: 'C:\\h', gatePolicy: POLICY, platform: 'win32', execPath: 'node.exe', settingsFile: 'C:\\s.json', ...extra }).hooks[0].args.slice(3);
+    expect(args({ chosen: false })).toEqual(['--settings', 'C:\\s.json']);
+    expect(args({ chosen: true })).toEqual(['--settings', 'C:\\s.json', '--chosen']);
+    const fence = { gatePolicy: POLICY, settingsFile: "/it's/s.json", chosen: true };
+    expect(buildPrintSessionSettings({ ...base, connectors: fence }).hooks.PreToolUse[1].hooks[0].command).toMatch(/ --settings '\/it'\\''s\/s\.json' --chosen$/);
+  });
 });
 
 describe('tool search', () => {
@@ -503,11 +511,14 @@ describe('index.js wiring (source inspection)', () => {
     expect(indexSource).not.toMatch(/function connectorsEnabledFor[^}]*sendToRoom/);
     expect(indexSource.match(/postConnectorsRefusal\(roomId, connectors\.refusal\)/g)).toHaveLength(2);
     // Recorded like a skipped extra, so journalStatus and the start line filter it.
-    expect(indexSource.match(/\.concat\(connectors\.refusal \? \[CONNECTORS_EXTRA\] : \[\]\)/g)).toHaveLength(2);
+    expect(indexSource.match(/\.concat\(connectors\.leftOut \? \[CONNECTORS_EXTRA\] : \[\]\)/g)).toHaveLength(2);
+    expect(indexSource).toContain('leftOut: !!refusal');
     expect(indexSource).toContain('!session.skippedMcpExtras?.includes(extra) && (extra !== CONNECTORS_EXTRA || !isCodex)');
   });
 
-  it('offers the --connectors flag only when a connector lists a tool', () => {
+  it('offers the --connectors flag only while some chat could use a connector tool', () => {
+    expect(indexSource).toContain('const mcpExtraFlagsNow = () => [...knownMcpExtras(RAW_MCP_CONFIG), ...(integrationSettings.offered() ? [CONNECTORS_EXTRA] : [])]');
+    expect(indexSource.match(/extractMcpExtraFlags\(\w+, mcpExtraFlagsNow\(\)\)/g)).toHaveLength(4);
     expect(indexSource).toContain('const KNOWN_MCP_EXTRAS = [...knownMcpExtras(RAW_MCP_CONFIG), ...(CONNECTORS_AVAILABLE ? [CONNECTORS_EXTRA] : [])]');
     expect(CONNECTORS_EXTRA).toBe('connectors');
   });
@@ -536,8 +547,13 @@ describe('index.js wiring (source inspection)', () => {
 });
 
 describe('hooks/connector-gate.mjs', () => {
+  // A settings file that takes nothing away; test/integration-settings.test.js covers the rest.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-settings-'));
+  const settings = path.join(dir, 'settings.json');
+  fs.writeFileSync(settings, JSON.stringify({ v: 1, record: null, policy: { every: POLICY.servers, perChat: {} } }));
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
   const run = (toolName, policy = POLICY, args) => {
-    const r = spawnSync(process.execPath, [HOOK, ...(args ?? ['--policy', encodeGatePolicy(policy)])], { input: JSON.stringify({ tool_name: toolName }), encoding: 'utf-8' });
+    const r = spawnSync(process.execPath, [HOOK, ...(args ?? ['--policy', encodeGatePolicy(policy), '--settings', settings])], { input: JSON.stringify({ tool_name: toolName }), encoding: 'utf-8' });
     return { status: r.status, out: r.stdout ? JSON.parse(r.stdout) : null };
   };
 
