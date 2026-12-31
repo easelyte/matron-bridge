@@ -67,7 +67,7 @@ describe('integrations report from a running bridge', () => {
     const bridge = await boot({ connectors: true });
     try {
       await expect.poll(() => codexRows(reports(bridge).at(-1))?.map((row) => [row.id, row.connected, row.access]),
-        { timeout: 10_000 }).toEqual([['notes', true, 'read'], ['gmail', false, null], ['reference', false, null]]);
+        { timeout: 10_000 }).toEqual([['notes', true, 'read'], ['gmail', null, null], ['reference', null, null]]);
     } finally {
       await bridge.close();
     }

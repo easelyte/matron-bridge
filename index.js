@@ -4614,6 +4614,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     ...(peopleChat ? { saidYes: request => session.allowedCalls.take(request) } : {}),
     onLoginComplete: s => {
       void refreshCodexMetadata(s, { force: true });
+      codexIntegrations.refresh({ force: true });
       flushPendingSessionQueue(s);
     },
     publishText: (s, message) => { s.responseBuffer += message; flushResponse(s); }, enabled: JOURNAL_ENABLED,
@@ -9791,7 +9792,7 @@ async function runCodexControl(session, text, reply = journalSessionCommandCtx(s
     await reply('Plan mode doesn\'t work in a people chat. Ask for a plan in your own words instead.');
     return true;
   }
-  return handleCodexControl(session, text, {
+  const handled = await handleCodexControl(session, text, {
     beforeDispatch: () => journalPublisher.flushCursor(),
     reply,
     status: journalStatus,
@@ -9799,6 +9800,8 @@ async function runCodexControl(session, text, reply = journalSessionCommandCtx(s
     send: body => sendTextToSession(session, body, { skipJournalMirror: true }),
     ...(peopleChatAgent === 'codex' ? { peopleChatSignIn: peopleChatLogin } : {}),
   });
+  if (/^[/!]logout\b/i.test(text.trim())) codexIntegrations.refresh({ force: true });
+  return handled;
 }
 
 // The folder whose sessions /sessions and /resume list.
