@@ -306,6 +306,44 @@ describe('a request that was lost', () => {
     await slow.work.restarting([]);
   });
 
+  it('leaves the running request of a chat that carries on by itself, and its answer still counts', async () => {
+    const f = setup();
+    f.work.note('c-1', 5, payload());
+    begin(f);
+    f.work.note('c-1', 6, payload('cw_2'));
+    f.work.note('c-2', 7, payload('cw_3'));
+    f.work.begun({ convo: 'c-2' }, [userMessageCause('c-2', 7)]);
+    await settled();
+    f.request.mockClear();
+    await f.work.restarting([[userMessageCause('c-1', 5)], [userMessageCause('c-2', 7)]], convo => convo === 'c-1');
+    expect(f.sent()).toEqual([failed('restarted', 6, 'cw_2'), { ...failed('restarted', 7, 'cw_3'), convo_id: 'c-2' }]);
+    const g = setup({ dir: f.dir, answers: [waiting(['cw_1', 5, true])], carriesOn: async convo => convo === 'c-1' });
+    await g.work.reconcile(7);
+    expect(g.sent()).toHaveLength(1);
+    expect((await g.work.answer(g.session, { state: 'done', text: 'x' })).status).toBe(200);
+    expect(g.sent().at(-1).url).toBe('/chat-work/cw_1/answer');
+    // One that had not begun is not part of what carries on.
+    const h = setup({ dir: f.dir, answers: [waiting(['cw_2', 6])], carriesOn: () => true });
+    await h.work.reconcile(7);
+    expect(h.sent().slice(1)).toEqual([failed('restarted', 6, 'cw_2')]);
+  });
+
+  it('waits in every round for a request that may still be on its way', async () => {
+    const waits = [];
+    const f = setup({ answers: [waiting(['cw_1', 7]), waiting(['cw_1', 7], ['cw_2', 8]), waiting(['cw_2', 8]), waiting(['cw_2', 8])],
+      wait: ms => ms >= 30_000 ? new Promise(resolve => waits.push(resolve)) : Promise.resolve() });
+    const lostOnes = () => f.sent().filter(frame => frame.method === 'POST');
+    await f.work.reconcile(6);
+    expect(lostOnes()).toEqual([]);
+    waits.shift()();
+    await vi.waitFor(() => expect(lostOnes()).toEqual([failed('restarted', 7)]));
+    // cw_2 came in meanwhile: this round and a new connection both wait for it.
+    await f.work.reconcile(6);
+    await settled();
+    expect(lostOnes()).toHaveLength(1);
+    expect(waits.length).toBeGreaterThan(0);
+  });
+
   it('asks after a restart which ones are open, also without notes of its own', async () => {
     const f = setup({ answers: [waiting(['cw_1', 5, true], ['cw_2', 6])] });
     await f.work.reconcile(6);

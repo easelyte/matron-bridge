@@ -9,11 +9,11 @@ const payload = work_id => ({ body: words(work_id), not_typed: true, people_chat
 let bridge;
 afterEach(async () => { await bridge?.close(); bridge = null; });
 
-async function setup({ on = true, interactive = false, beforeStart } = {}) {
+async function setup({ on = true, interactive = false, env = {}, beforeStart } = {}) {
   const answers = [];
   const waiting = [];
   bridge = await startBridge({
-    interactive, env: { MATRON_CODEX_TRANSPORT: 'exec', ...(on ? { MATRON_PEOPLE_CHAT_WORK: '1' } : {}) },
+    interactive, env: { ...env, MATRON_CODEX_TRANSPORT: 'exec', ...(on ? { MATRON_PEOPLE_CHAT_WORK: '1' } : {}) },
     journalRequest(req, res) {
       if (req.url === '/chat-work' && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ work: waiting }));
@@ -78,7 +78,7 @@ describe('people chat work in the running bridge', () => {
     ['is stopped', 'stopped', f => bridge.sendText(f.convo, '/stop')],
     ['restarts', 'restarted', () => bridge.supervisor.stop('SIGTERM')],
   ])('tells the person when the bridge drops a waiting and a running request, because it %s', async (_name, reason, drop) => {
-    const f = await setup({ interactive: true });
+    const f = await setup({ interactive: true, env: { MATRON_RESTART_AUTO_CARRY_ON: '0' } });
     f.ask('cw_1');
     await vi.waitFor(() => expect(f.answers.map(answer => answer.state)).toEqual(['started']), 8000);
     await vi.waitFor(() => expect(f.heard('cw_1')).toBe(true), 8000);
@@ -95,7 +95,7 @@ describe('people chat work in the running bridge', () => {
   }, 60_000);
 
   it('tells the person after a crash, and holds on to what it still gets', async () => {
-    const f = await setup({ interactive: true });
+    const f = await setup({ interactive: true, env: { MATRON_RESTART_AUTO_CARRY_ON: '0' } });
     f.ask('cw_1');
     await vi.waitFor(() => expect(f.heard('cw_1')).toBe(true), 8000);
     f.waiting.push({ work_id: 'cw_1', convo_id: f.convo, state: 'started', begun: true, request_seq: 1 });
@@ -108,6 +108,25 @@ describe('people chat work in the running bridge', () => {
     bridge.supervisor.restart();
     await vi.waitFor(() => expect(f.answers.map(answer => [answer.url, answer.state, answer.reason])).toContainEqual(['/chat-work/cw_1/answer', 'failed', 'restarted']), 15_000);
   }, 60_000);
+
+  it.each(['SIGTERM', 'SIGKILL'])('does not tell the person to ask again when the chat carries on after %s', async signal => {
+    const f = await setup({ interactive: true });
+    f.ask('cw_1');
+    await vi.waitFor(() => expect(f.heard('cw_1')).toBe(true), 8000);
+    f.waiting.push({ work_id: 'cw_1', convo_id: f.convo, state: 'started', begun: true, request_seq: 1 });
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    const child = bridge.supervisor.child;
+    const gone = new Promise(resolve => child.once('exit', resolve));
+    bridge.supervisor.stop(signal);
+    await gone;
+    bridge.supervisor.restart();
+    await vi.waitFor(() => expect(JSON.stringify(bridge.transcript(f.convo))).toContain('auto-continue after bridge restart'), 40_000);
+    expect(f.answers.map(answer => answer.state)).toEqual(['started']);
+    const session = (await bridge.post('/sessions')).find(entry => entry.claudeSessionId === f.convo);
+    const reply = await bridge.postResponse('/chat-work-answer', { roomId: session.roomId, state: 'done', text: 'Finished.' });
+    expect(reply.status).toBe(200);
+    expect(f.answers.at(-1)).toMatchObject({ url: '/chat-work/cw_1/answer', state: 'done', text: 'Finished.' });
+  }, 90_000);
 
   it('is never taken as the answer to a question that is open in the work chat', async () => {
     const f = await setup({ beforeStart() {

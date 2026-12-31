@@ -1668,7 +1668,7 @@ function handleJournalReconnect() {
   // overflow-evicted releases, and arms the deferred boot reconcile. The codex
   // reemit lives in journalOnReconnect, so it is NOT duplicated here.
   reconcileStrandedSubagents('reconnect');
-  void chatWork.reconcile(journalPublisher.startSeq).catch(() => console.warn('Could not look for lost people chat requests.'));
+  reconcileChatWork();
   journalOnReconnect();
   // Every hello_ok is a fresh epoch for the journal's copy of this box's
   // status too (a box that just woke reports itself before anyone asks).
@@ -1824,12 +1824,21 @@ const peopleChatEnabled = peopleChatAgent !== null;
 // the chat agent's half is in lib/people-chat-bridge.js, the work session's
 // half here (lib/chat-work.js).
 const PEOPLE_CHAT_WORK = peopleChatWorkEnabled();
+// The chats this boot takes up again by itself (publishRestartCarryOnCards),
+// and when that is decided: their running request is not lost.
+const restartCarryOnConvos = new Set();
+let restartCarryOnIsDecided;
+const restartCarryOnDecided = new Promise(resolve => { restartCarryOnIsDecided = resolve; });
 const chatWork = createChatWork({
   enabled: PEOPLE_CHAT_WORK,
   file: path.join(os.homedir(), '.matron-bridge-chat-work.json'),
   request: createJournalRequester({ baseUrl: journalHttpBase, token: _journalToken }),
   convoIdFor: (session) => journalConvoIdFor(session),
+  carriesOn: async (convoId) => { await restartCarryOnDecided; return restartCarryOnConvos.has(convoId); },
 });
+function reconcileChatWork() {
+  void chatWork.reconcile(journalPublisher.startSeq).catch(() => console.warn('Could not look for lost people chat requests.'));
+}
 const chatWorkHelloFeatures = () => chatWorkFeatures({
   enabled: PEOPLE_CHAT_WORK,
   askUser: !!RAW_MCP_CONFIG.mcpServers?.['ask-user']?.command,
@@ -18571,6 +18580,7 @@ function publishRestartCarryOnCards() {
   // A chat that has come back already this boot is left alone.
   {
     const backEarly = restartAutoCarryOnBackEarly;
+    for (const convoId of backEarly) restartCarryOnConvos.add(convoId);
     restartAutoCarryOnBackEarly = null;
     const waiting = takeRestartAutoCarryOnWaiting(RESTART_AUTO_CARRY_ON_WAITING_FILE, { maxAgeMs: RESTART_CARRY_ON_MAX_AGE_MS })
       .filter(rec => {
@@ -18611,6 +18621,7 @@ function publishRestartCarryOnCards() {
     halted: () => shuttingDown,
   });
   restartNoteDelivery.start(noteResult.deliveries, taken, noteResult.held);
+  for (const { convoId } of noteResult.deliveries) restartCarryOnConvos.add(convoId);
   if (!stale.length) return;
   // The previous process's self-restart onto new code cut these turns off;
   // with the option on they carry on by themselves (lib/code-update-restart.js
@@ -18634,6 +18645,7 @@ function publishRestartCarryOnCards() {
     }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS);
   }
   const autoSet = new Set(autoResumable);
+  for (const { convoId } of autoResumable) restartCarryOnConvos.add(convoId);
   // Everything the stamp does not own was cut off by a restart nobody
   // planned. Those carry on by themselves as well, one after another, unless
   // the bridge keeps dying (lib/restart-auto-carry-on.js).
@@ -18681,8 +18693,14 @@ function publishRestartCarryOnCards() {
       }
       return remembered;
     };
+    // It gets the card after all, so nobody works on its request any more.
+    const cardInstead = (rec) => {
+      publishCard(rec);
+      if (restartCarryOnConvos.delete(rec.convoId)) reconcileChatWork();
+    };
     unplanned.auto.forEach((rec, i) => {
       autoSet.add(rec);
+      restartCarryOnConvos.add(rec.convoId);
       const timer = setTimeout(() => {
         // Superseded (journalResumeConvo cancels the wait when anything else
         // resumes the chat first): whoever did has said what to do, and a
@@ -18694,9 +18712,9 @@ function publishRestartCarryOnCards() {
         dropRestartAutoCarryOn(rec.convoId, { ownTurn: true });
         // Locked since boot: nothing may start, so the chat gets the card it
         // would have had.
-        if (accountLock.isLocked()) { publishCard(rec); return; }
+        if (accountLock.isLocked()) { cardInstead(rec); return; }
         if (findSessionByClaudeSessionId(rec.convoId)?.alive) { showRestartAutoCarryOnNote(rec); return; }
-        if (!remember()) { publishCard(rec); return; }
+        if (!remember()) { cardInstead(rec); return; }
         const was = rec.kind === 'background' ? 'had background work running' : 'was mid-turn';
         const notice = plain('restartAutoResumeOperator') ?? `🔄 The bridge stopped unexpectedly while this chat ${was} (interrupted ${formatInterruptedAgo(rec.ageMs)}) and has started again — resuming it to carry on automatically.`;
         // A turn that carries the note names what a delivered note would.
@@ -18718,7 +18736,7 @@ function publishRestartCarryOnCards() {
         clearTimeout(pendingRestartAutoCarryOn.get(rec.convoId));
         pendingRestartAutoCarryOn.delete(rec.convoId);
         waitingRestartAutoCarryOn.delete(rec.convoId);
-        publishCard(rec);
+        cardInstead(rec);
       }
     } else {
       // The waiting list has their notes now, so the notes file lets go of
@@ -18772,6 +18790,19 @@ function publishRestartCarryOnCards() {
       try { console.warn(`[inflight] carry-on card for convo=${rec.convoId} (age ${Math.round(rec.ageMs / 1000)}s) was NOT published — its marker is already cleared, so this interruption's card is lost`); } catch { /* logging must never throw */ }
     }
   }
+}
+
+// Whether a chat cut off by a restart now would be taken up again by itself:
+// the rule of publishRestartCarryOnCards, asked before the bridge goes down.
+// `selfRestart`: onto new code, which has a switch of its own.
+function chatCarriesOnAfterRestart(selfRestart) {
+  const persisted = new Set(Object.values(loadPersistedSessions()).flatMap(rec => [rec?.journalConvoId, rec?.sessionId]).filter(Boolean));
+  const history = loadRestartAutoCarryOnHistory(RESTART_AUTO_CARRY_ON_FILE);
+  return (convoId) => {
+    if (!persisted.has(convoId) || !isResumeConvoId(convoId) || findSessionByClaudeSessionId(convoId)?.foreignTurn) return false;
+    if (selfRestart) return CODE_UPDATE_AUTO_CARRY_ON;
+    return planRestartAutoCarryOn([{ convoId, kind: 'turn', ageMs: 0 }], { enabled: RESTART_AUTO_CARRY_ON && !accountLock.isLocked(), history }).auto.length > 0;
+  };
 }
 
 async function main() {
@@ -18889,7 +18920,7 @@ async function main() {
   // socket — the publisher is constructed (and connect()ed) at module load and
   // queues frames FIFO until hello_ok, exactly as the eager control-convo
   // upsert above relies on, so nothing is dropped by publishing here.
-  publishRestartCarryOnCards();
+  try { publishRestartCarryOnCards(); } finally { restartCarryOnIsDecided(); }
   // After the carry-on cards: a self-restart for new code must never land
   // before the previous process's interruptions have been surfaced.
   startCodeUpdateWatcher();
@@ -18931,7 +18962,7 @@ async function gracefulShutdown(signal, { exitCode = 0 } = {}) {
     for (const [, session] of sessions) {
       if (sessionStateLatch.latched(session)?.background) sessionStateLatch.setBackground(session, null);
     }
-    await chatWork.restarting([...sessions.values()].map(causesForAsk));
+    await chatWork.restarting([...sessions.values()].map(causesForAsk), chatCarriesOnAfterRestart(exitCode === CODE_UPDATE_EXIT_CODE));
     await peopleChats.stop();
     await refreshLimitsBeforeShutdown(signal);
     publishBoxStatus('shutdown');
