@@ -2358,3 +2358,33 @@ it('queues usage_tokens while offline and preserves turn identity', async () => 
     await server?.close();
   }
 });
+
+it('never lets usage numbers push a chat frame out of a full queue', async () => {
+  const port = await getFreePort();
+  const publisher = createJournalPublisher({ url: `ws://127.0.0.1:${port}/ws`, token: 'test', log: silentLog, queueLimit: 3, ...FAST_BACKOFF });
+  const usage = n => ({ convo_id: 'c', turn_id: `t${n}`, agent: 'codex', ts: 123, models: [] });
+  let server;
+  try {
+    const evicted = [], delivered = [];
+    const send = n => publisher.publishUsageTokens(usage(n), () => delivered.push(n), f => evicted.push(f.turn_id));
+    publisher.publishText('c1', { body: 'first', from: 'user' });
+    expect([send(1), send(2)]).toEqual([true, true]);
+    // Full, a chat frame at its head: no room for more numbers.
+    expect(send(3)).toBe(false);
+    // Chat frames that come later take the numbers' places, not the first one's.
+    publisher.publishText('c1', { body: 'second', from: 'user' });
+    publisher.publishText('c1', { body: 'third', from: 'user' });
+    expect(evicted).toEqual(['t1', 't2']);
+    expect(send(4)).toBe(false);
+    server = await startFakeServer({}, port);
+    await waitFor(() => server.received.filter(f => f.op === 'publish').length === 3);
+    expect(server.received.filter(f => f.op === 'publish').map(f => f.payload.body)).toEqual(['first', 'second', 'third']);
+    expect(delivered).toEqual([]);
+    // Room again.
+    await waitFor(() => publisher.publishUsageTokens(usage(5)));
+    await waitFor(() => server.received.some(f => f.turn_id === 't5'));
+  } finally {
+    publisher.close();
+    await server?.close();
+  }
+});

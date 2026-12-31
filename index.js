@@ -3172,6 +3172,10 @@ const codexTelemetryReader = new CodexTelemetryReader();
 // both agents' sub-agents.
 const cliUsage = createCliUsageScanner({
   stateFile: path.join(os.homedir(), '.matron-bridge-cli-usage.json'),
+  identity: () => {
+    const id = journalPublisher.identity();
+    return id && `${JOURNAL_WS_URL}#${id.deviceId}`;
+  },
   publish: (frame, onDelivered, onEvicted) => journalPublisher.publishUsageTokens(frame, onDelivered, onEvicted),
   chatThreads: () => new Set([
     ...Object.values(loadPersistedSessions()).flatMap(r => [r?.sessionId, r?.agentSessions?.[AGENT_CODEX]?.sessionId]),

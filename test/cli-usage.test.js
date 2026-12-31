@@ -16,11 +16,11 @@ const tokens = (min, total, last = total) => ({ timestamp: at(min), type: 'event
 const prose = min => ({ timestamp: at(min), type: 'response_item', payload: { text: 'PRIVATE "token_count" words' } });
 const jsonl = events => events.map(e => JSON.stringify(e) + '\n').join('');
 
-let dir, home, sent, chats, clock, scanner;
+let dir, home, sent, chats, clock, scanner, who;
 const make = (options = {}) => createCliUsageScanner({
   stateFile: path.join(dir, 'state.json'), codexHomes: () => [home], claudeProjects: path.join(dir, 'projects'),
   publish: (frame, delivered) => { sent.push(frame); delivered(); return true; },
-  chatThreads: () => chats, now: () => clock, warn: () => {}, ...options,
+  identity: () => who, chatThreads: () => chats, now: () => clock, warn: () => {}, ...options,
 });
 const rollout = (n, day = '2026/06/10') => path.join(home, 'sessions', day, `rollout-2026-06-10T10-00-00-${id(n)}.jsonl`);
 function put(file, events, { mtime = clock, append = false } = {}) {
@@ -41,7 +41,7 @@ const summed = (frames = sent) => {
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-usage-'));
   home = path.join(dir, 'codex');
-  sent = []; chats = new Set(); clock = NOW;
+  sent = []; chats = new Set(); clock = NOW; who = 'journal-a#1';
   scanner = make();
 });
 afterEach(() => { scanner.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -102,6 +102,22 @@ describe('Codex logs', () => {
     put(rollout(1), [meta(-20), model(-20), tokens(-19, [100, 0, 0, 10]), tokens(-18, [40, 0, 0, 4], [15, 0, 0, 2]), tokens(-17, [50, 0, 0, 5], null)]);
     await scanner.pass();
     expect(summed()).toEqual({ 'gpt-a': [125, 0, 0, 13] });
+  });
+
+  it('keeps its starting total when a record has no valid counters', async () => {
+    const broken = total => ({ ...tokens(-18, [0, 0, 0, 0]), payload: { type: 'token_count', info: { total_token_usage: total } } });
+    put(rollout(1), [meta(-20), model(-20), tokens(-19, [100, 0, 0, 10]), broken({}), broken({ input_tokens: 105, output_tokens: '11' }),
+      broken({ input_tokens: 105, output_tokens: 11, cached_input_tokens: -1 }), tokens(-17, [110, 0, 0, 11], [10, 0, 0, 1])]);
+    await scanner.pass();
+    expect(summed()).toEqual({ 'gpt-a': [110, 0, 0, 11] });
+  });
+
+  it('puts no more models in a frame than the journal takes', async () => {
+    put(rollout(1), [meta(-20), ...Array.from({ length: 33 }, (_, i) => [model(-19, `gpt-${i}`), tokens(-19, [i + 1, 0, 0, 0], [1, 0, 0, 0])]).flat()]);
+    await scanner.pass();
+    expect(sent.map(f => f.models.length)).toEqual([32, 1]);
+    expect(new Set(sent.map(f => f.turn_id)).size).toBe(2);
+    expect(Object.values(summed())).toEqual(Array(33).fill([1, 0, 0, 0]));
   });
 
   it('counts only newer use when a log is cut short or replaced', async () => {
@@ -181,6 +197,31 @@ describe('delivery', () => {
     evicted();
     await scanner.pass();
     expect(sent).toHaveLength(2);
+  });
+
+  it('waits until it knows who it sends to', async () => {
+    run();
+    who = null;
+    expect(await scanner.pass()).toBe(true);
+    expect(sent).toEqual([]);
+    who = 'journal-a#1';
+    await scanner.pass();
+    expect(summed()).toEqual({ 'gpt-a': [10, 0, 0, 1] });
+  });
+
+  it('tells a new journal or account nothing from before the pairing, waiting frames included', async () => {
+    run();
+    await make({ publish: () => false }).pass(); // saved, never delivered
+    who = 'journal-a#2';
+    clock += 60_000;
+    await scanner.pass();
+    expect(sent).toEqual([]);
+    // A restart later on does not move the start.
+    clock += 60_000;
+    put(rollout(1), [tokens(1.5, [30, 0, 0, 3], [20, 0, 0, 2])], { append: true });
+    scanner = make();
+    await scanner.pass();
+    expect(summed()).toEqual({ 'gpt-a': [20, 0, 0, 2] });
   });
 
   it('counts from now on when its saved positions are unreadable', async () => {

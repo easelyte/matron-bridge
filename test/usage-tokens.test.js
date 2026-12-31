@@ -32,6 +32,14 @@ it('counts one turn from its own API messages, not the session-wide modelUsage',
   expect(takeTurnUsage(session)).toEqual([]);
 });
 
+it('takes the cache writes of one turn from the rollout totals', () => {
+  const token = (input, cache, write) => ({ type: 'event_msg', payload: { type: 'token_count', info: {
+    total_token_usage: { input_tokens: input, output_tokens: 1, cached_input_tokens: cache, cache_write_input_tokens: write },
+  } } });
+  const t = parseCodexTelemetry([token(100, 50, 20), { type: 'turn_context', payload: { model: 'gpt' } }, token(200, 80, 45)].map(x => JSON.stringify(x)).join('\n'));
+  expect(codexModelUsage(t.model, t.turnUsage)[0]).toMatchObject({ inputTokens: 45, cacheReadInputTokens: 30, cacheCreationInputTokens: 25 });
+});
+
 it('takes Codex cache writes out of the input they are part of', () => {
   expect(codexModelUsage('gpt', { input_tokens: 100, cached_input_tokens: 60, cache_write_input_tokens: 30, output_tokens: 5 }))
     .toEqual([{ model: 'gpt', inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 60, cacheCreationInputTokens: 30 }]);
