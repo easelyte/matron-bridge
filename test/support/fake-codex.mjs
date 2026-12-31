@@ -25,6 +25,8 @@ if (argv[0] === 'debug') {
 const config = Object.fromEntries(argv.flatMap((arg, i) => arg === '-c' ? [argv[i + 1].split(/=(.*)/s).slice(0, 2)] : []));
 const catalog = config.model_catalog_json && JSON.parse(fs.readFileSync(JSON.parse(config.model_catalog_json), 'utf8')).models;
 const base = config.openai_base_url && JSON.parse(config.openai_base_url);
+// A stand-in never leaves the machine: it only talks to a test's own server.
+if (base && !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname)) throw new Error('fake codex: the address must be local');
 const signIn = path.join(process.env.CODEX_HOME, 'auth.json');
 note({ start: process.pid, env: process.env, cwd: process.cwd(), argv, entries: Object.fromEntries(['HOME'].map(name => [name, fs.readdirSync(process.env[name])])) });
 // A process of its own that would outlive it.
