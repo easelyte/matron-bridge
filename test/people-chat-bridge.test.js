@@ -814,7 +814,7 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     expect(peopleChatFeatures(false, 'codex')).toEqual([]);
     expect(peopleChatFeatures(false, 'codex', { signedOut: true })).toEqual(['people_chat_signed_out']);
     expect(peopleChatFeatures(true, 'codex', { signedOut: true })).not.toContain('people_chat_signed_out');
-    expect(index).toContain("code: peopleChats.signedOut() ? 'signed_out' : 'unavailable'");
+    expect(index).toContain("code: peopleChatSignedOut() ? 'signed_out' : 'unavailable'");
     expect(index).toContain('return peopleChatFeatures(peopleChatCapability, peopleChatAgent, {');
   });
 
