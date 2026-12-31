@@ -125,18 +125,19 @@ describe('what asks every time', () => {
     expect(judge(tool('docs_shared_edit', { doc_id: 'sh_9' }), { used }).question).toContain('Its owner can see it.');
   });
 
-  it('every change the other person can see, in a chat at its strictest', () => {
-    const strict = { level: 'strict' };
+  it('every change the other person can see, in a chat whose posts wait for a tap', () => {
+    const strict = { limits: { own: 'anything', theirs: 'files', posts: 'ok' } };
     expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), strict)).toEqual({ decision: 'ask', used: [], question: 'Change “Launch plan”? Priya can see it.' });
     expect(judge(tool('docs_shared_edit', { doc_id: 'sh_2' }), strict).question).toBe('Change “Budget”? Priya can see it.');
     expect(judge(codexCall({ tool_name: 'mcp__ask_user__docs_edit', tool_input: { doc_id: 'doc_1' }, cwd: CHAT }), { ...strict, kind: 'codex' }).decision).toBe('ask');
     expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), { ...strict, used: [{ kind: 'files' }] }).question).toBe('Claude used private files for this. Change “Launch plan”? Priya can see it.');
     expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), { ...strict, docs: null }).decision).toBe('ask');
     // One that only its person can open goes on, one shared from its own window doesn't.
-    for (const doc_id of ['doc_3', 'doc_9']) {
-      expect(judge(tool('docs_edit', { doc_id }), { ...strict, shared: { shared: false } })).toEqual({ decision: 'allow', used: [] });
-      for (const shared of [true, null]) expect(judge(tool('docs_edit', { doc_id }), { ...strict, shared: { shared } }).question).toBe('Change the document? Somebody else may see it.');
-    }
+    expect(judge(tool('docs_edit', { doc_id: 'doc_9' }), { ...strict, shared: { shared: false } })).toEqual({ decision: 'allow', used: [] });
+    for (const shared of [true, null]) expect(judge(tool('docs_edit', { doc_id: 'doc_9' }), { ...strict, shared: { shared } }).question).toBe('Change the document? Somebody else may see it.');
+    // Its person may be reading this one before they tap.
+    expect(judge(tool('docs_edit', { doc_id: 'doc_3' }), { ...strict, made: ['doc_3'], shared: { shared: false } })).toEqual({ decision: 'ask', used: [], question: 'Change “Notes”? It is in a post that Priya doesn\'t see yet.' });
+    expect(judge(tool('docs_edit', { doc_id: 'doc_3' }), { shared: { shared: false } }).decision).toBe('allow');
     expect(judge(tool('docs_create', { title: 'x' }), strict).decision).toBe('allow');
     for (const level of ['open', 'careful']) expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), { level }).decision).toBe('allow');
   });
@@ -148,6 +149,10 @@ describe('what asks every time', () => {
     expect(judge(tool(name), { used, shared: { shared: null } }).question).toContain('Somebody else may see it.');
     expect(judge(tool(name), { used, shared: { shared: false } }).decision).toBe('allow');
     expect(judge(tool(name), { shared: { shared: true } }).decision).toBe('allow');
+    // Where its person looks at everything first, they do at this.
+    const limits = { own: 'anything', theirs: 'files', posts: 'ok' };
+    expect(judge(tool(name), { limits, shared: { shared: true, people: ['Priya'] } }).question).toBe(`Save this in a ${kind}? Priya can see it.`);
+    expect(judge(tool(name), { limits, shared: { shared: false } }).decision).toBe('allow');
   });
 
   it('shows a title the other person chose as a title', () => {
@@ -170,9 +175,8 @@ describe('the marks of a session', () => {
   function setup() {
     const session = { peopleChat: { chatId: 'pr_1', peer: 'Priya', kind: 'claude' }, _chatView: { docs } };
     const save = vi.fn();
-    const docsOf = vi.fn(async () => { session._chatView = { docs }; return docs; });
-    const guard = createChatGuard({ docsOf, save, ownFolders: () => own, home: HOME });
-    return { session, save, docsOf, guard, check: (...args) => guard.check(session, tool(...args), 'open') };
+    const guard = createChatGuard({ save, ownFolders: () => own, home: HOME });
+    return { session, save, guard, check: (...args) => guard.check(session, tool(...args), 'open') };
   }
 
   it('are saved with it, once each, and go with the turn', async () => {
@@ -187,35 +191,6 @@ describe('the marks of a session', () => {
     expect(f.session.peopleChat).not.toHaveProperty('since');
     f.session.currentTurn = { causes: [{ kind: 'room_message' }] };
     expect(f.guard.marks(f.session)).toEqual([{ kind: 'chats' }]);
-  });
-
-  it('look at the chat again for a document they don\'t know', async () => {
-    const f = setup();
-    f.session._chatView = null;
-    await f.check('docs_read', { doc_id: 'doc_1' });
-    expect(f.guard.marks(f.session)).toEqual([]);
-    expect(f.docsOf).toHaveBeenCalledTimes(1);
-    await f.check('docs_read', { doc_id: 'sh_2' });
-    expect(f.guard.marks(f.session)).toEqual([{ kind: 'documents' }]);
-  });
-
-  it('look at the chat again before a change that may ask', async () => {
-    const f = setup();
-    f.session._chatView = { docs: [notes] };
-    f.docsOf.mockImplementation(async () => [{ ...notes, state: 'open' }]);
-    await f.check('search');
-    expect((await f.check('docs_edit', { doc_id: 'doc_3' })).question).toContain('Change “Notes”?');
-  });
-
-  it('look again too, and ask whether it is shared, in a chat at its strictest', async () => {
-    const f = setup();
-    f.session._chatView = { docs: [notes] };
-    const edit = level => f.guard.check(f.session, tool('docs_edit', { doc_id: 'doc_3' }), limitsOf({ level }));
-    expect((await edit('open')).decision).toBe('allow');
-    expect(f.docsOf).not.toHaveBeenCalled();
-    expect((await edit('strict')).decision).toBe('allow');
-    f.docsOf.mockImplementation(async () => [{ ...notes, state: 'open' }]);
-    expect((await edit('strict')).question).toBe('Change “Notes”? Priya can see it.');
   });
 
   it('stay on a document that was made or changed with something private', async () => {
@@ -248,7 +223,7 @@ describe('what a file was made with', () => {
   function setup() {
     const session = { peopleChat: { chatId: 'pr_1', peer: 'Priya', kind: 'claude' }, _chatView: { docs } };
     let held = [];
-    const guard = createChatGuard({ docsOf: async () => docs, ownFolders: () => [dir], held: () => held, home: HOME });
+    const guard = createChatGuard({ ownFolders: () => [dir], held: () => held, home: HOME });
     const put = name => { const file = path.join(dir, name); fs.writeFileSync(file, name); return file; };
     return { session, guard, put, hold: used => { held = used; }, check: (name, input) => guard.check(session, call(name, input, { cwd: dir }), 'open') };
   }

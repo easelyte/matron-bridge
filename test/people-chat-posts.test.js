@@ -16,10 +16,10 @@ function setup({ reply = () => ok(), background = [], redact, by, elsewhere = fa
   const request = vi.fn(async (_method, _path, { body }) => reply(body, request.mock.calls.length));
   const waits = [];
   const session = { busy: true, peopleChat: { chatId: 'pr_1', peer: 'Priya', kind: 'claude' } };
-  const guard = createChatGuard({ docsOf: async () => [], held: () => posts.heldMarks(session), home: '/Users/sam' });
+  const guard = createChatGuard({ held: () => posts.heldMarks(session), home: '/Users/sam' });
   const refresh = vi.fn(async () => {});
   const posts = createChatPosts({
-    guard, refresh, limitsNow: async () => limitsOf({ level }), work, request, convoIdFor: () => 'convo', names: () => ({ me: 'Sam', peer: 'Priya', elsewhere }), log: { warn: vi.fn() },
+    guard, refresh, stateNow: async () => ({ limits: limitsOf({ level }) }), work, request, convoIdFor: () => 'convo', names: () => ({ me: 'Sam', peer: 'Priya', elsewhere }), log: { warn: vi.fn() },
     hasBackground: vi.fn(async () => background.shift() ?? false), wait: ms => new Promise(resolve => { waits.push({ ms, resolve }); }), ...(redact ? { redact } : {}),
   });
   return {

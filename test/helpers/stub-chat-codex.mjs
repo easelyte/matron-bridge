@@ -1,7 +1,8 @@
 // A stand-in Codex (its app server) for the sessions behind people chats. It
 // follows the thread's config as the CLI does, unless `check-mode` next to it
 // says otherwise, and runs scripted turns: [[hold]] waits for a file named
-// `release`, [[silent]] says nothing, [[error]] fails, [[background]] leaves
+// `release`, [[search]] with it searches the web once a file named `search-now`
+// appears, [[silent]] says nothing, [[error]] fails, [[background]] leaves
 // a command running until a file named `background-done` appears, [[command]]
 // runs one that can't start, or with [[hold]] is stopped, [[steps]] runs one of
 // its own and one of a sub-agent, next to a web search no hook sees, and
@@ -57,7 +58,8 @@ async function checkTurn({ mode, thread, skills, text, apart, show }) {
     const reply = await (await fetch(`${base}/responses`, { method: 'POST', body: JSON.stringify({ tools, input: seen }) })).text();
     const { item } = JSON.parse(/response\.output_item\.done\ndata: (.*)/.exec(reply)[1]);
     if (item.type !== 'function_call') return true;
-    const { cmd } = JSON.parse(item.arguments);
+    const { cmd, tty } = JSON.parse(item.arguments);
+    if (tty && config['features.unified_exec_tty'] === false && mode.check !== 'typed') { seen.push('no terminal'); continue; }
     if (limited) { seen.push('unsupported call'); continue; }
     const answer = mode.check === 'no-guard' ? null : await runHook(mode.dir, config, { tool_name: 'Bash', tool_input: { command: cmd }, cwd, ...(mode.check === 'no-id' ? {} : { tool_use_id: item.call_id }) });
     if (answer && mode.check !== 'no-deny') { seen.push(answer.permissionDecisionReason); continue; }
@@ -144,7 +146,13 @@ export async function runChatCodex(dir) {
       else said(current, 'item/completed', { ...command, status: 'failed', exitCode: null });
     }
     if (script.includes('[[hold]]')) {
-      while (turn === current && !fs.existsSync(path.join(dir, 'release'))) await wait(20);
+      while (turn === current && !fs.existsSync(path.join(dir, 'release'))) {
+        if (script.includes('[[search]]') && fs.existsSync(path.join(dir, 'search-now'))) {
+          fs.rmSync(path.join(dir, 'search-now'));
+          said(current, 'item/started', item('webSearch', { query: 'x' }));
+        }
+        await wait(20);
+      }
       if (turn === current) fs.rmSync(path.join(dir, 'release'), { force: true });
     }
     return end(current, script.includes('[[error]]') ? 'failed' : 'completed', script.includes('[[error]]') ? { message: 'it broke' } : null);

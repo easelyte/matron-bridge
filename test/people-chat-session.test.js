@@ -52,7 +52,7 @@ it('leaves the records of Matron to what the person asks for', () => {
 });
 
 it('never lets the agent send its person for a restart, a flag or a browser', () => {
-  expect(chatPrompt({ peer: 'Priya' })).toMatch(/^- Some requests here allow only documents and files\..* say so in plain words\. Never suggest a restart, a flag or a browser/m);
+  expect(chatPrompt({ peer: 'Priya' })).toMatch(/^- Some requests here allow only documents, and reading files\..* say so in plain words\. Never suggest a restart, a flag or a browser/m);
 });
 
 describe('the switch', () => {

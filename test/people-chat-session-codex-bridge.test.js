@@ -135,7 +135,7 @@ describe('the Codex session behind a people chat, in the running bridge', () => 
     expect(launches()[1].resumed).toBe(true);
     profile(launches()[1]);
     // One check for this Codex, whatever restarts.
-    expect(lines('checks')).toEqual(['0.177.1', '0.177.1', '0.177.1']);
+    expect(lines('checks')).toEqual(Array(4).fill('0.177.1'));
     f.ask('/plan');
     await vi.waitFor(() => expect(said()).toContain('Plan mode doesn\'t work in a people chat'), 8000);
   }, 90_000);
@@ -491,10 +491,26 @@ describe('a turn on the other person\'s request, with Codex in the running bridg
     expect(await f.guard('Bash', { command: 'ls' })).toBe('goes on');
   }, 90_000);
 
+  it('is stopped at a step no hook is asked about once the chat allows less', async () => {
+    const f = await chat();
+    f.ask('one [[search]] [[hold]]');
+    await heard(1);
+    f.release('search-now');
+    await vi.waitFor(() => expect(fs.existsSync(path.join(bridge.home, 'search-now'))).toBe(false), 8000);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect((await f.session()).busy).toBe(true);
+    journal.level = 'careful';
+    f.release('search-now');
+    await vi.waitFor(async () => expect((await f.session()).busy).toBe(false), 8000);
+    expect(said()).toContain('this chat allows less since the turn began');
+  }, 60_000);
+
   it('has the same in its person\'s own turn at the strictest level, and asks more at `careful`', async () => {
     const f = await chat();
-    const turn = async (level) => { journal.level = level; f.ask('mine [[hold]]'); await heard(lines('heard').length + 1); return launches().at(-1); };
-    const over = async () => { f.release(); await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000); };
+    let work;
+    const turn = async (level) => { journal.level = level; const count = lines('heard').length; work = f.ask('mine [[hold]]'); await heard(count + 1); return launches().at(-1); };
+    // The next turn has the limits of a request that isn't reported yet as well.
+    const over = async () => { f.release(); await vi.waitFor(() => expect(journal.reports.some(([id, state]) => id === work && state !== 'started')).toBe(true), 8000); await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000); };
     expect((await turn('open')).config).not.toHaveProperty('web_search');
     await over();
     let cards = 0;
@@ -513,7 +529,7 @@ describe('a turn on the other person\'s request, with Codex in the running bridg
       await over();
     }
     const careful = await turn('careful');
-    expect(careful).toMatchObject({ approvalPolicy: 'on-request', config: { web_search: 'disabled' } });
+    expect(careful).toMatchObject({ approvalPolicy: 'on-request', config: { web_search: 'disabled', 'features.unified_exec_tty': false } });
     expect(careful.config).not.toHaveProperty(['features.shell_tool']);
     const waits = f.guard('Bash', { command: 'ls' });
     await f.tap(cards + 1, 0);
@@ -689,7 +705,7 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     expect(theirs).toContain('mcp__ask_userchat_post');
     // A sub-agent is refused by the guard's hook.
     expect(f.requests[4]).toMatch(/blocked by PreToolUse hook: This was Priya's request/);
-    expect(f.requests[1]).toContain('this chat allows only documents and files');
+    expect(f.requests[1]).toContain('this chat allows only the documents shared or made here');
     expect(names(f.requests[5])).toEqual(own);
     expect(fs.existsSync(path.join(folder(), 'made'))).toBe(false);
   }, 180_000);

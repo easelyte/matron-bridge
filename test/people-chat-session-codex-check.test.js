@@ -38,6 +38,7 @@ describe('the check before a people chat session starts with Codex', () => {
     ['no-skills', 'Codex did not load your own skills'],
     ['no-apart', 'Codex left out what the other person wrote'],
     ['apart-skill', 'Codex loaded a skill the other person named'],
+    ['typed', 'Codex has a terminal in a turn that asks before each command'],
     ['web', 'Codex has more than documents in a turn that may use nothing else'],
     ['unlimited', 'Codex has more than documents in a turn that may use nothing else'],
     ['settings', 'Codex changed your settings'],
@@ -60,11 +61,11 @@ describe('the check before a people chat session starts with Codex', () => {
     const check = createStartCheck({ file: path.join(dir, 'state', 'check.json'), home: dir, cli: install('0.177.1'), log: { warn: vi.fn() } });
     const checks = () => fs.readFileSync(path.join(dir, 'checks'), 'utf8').trim().split('\n').length;
     expect([await check.ensure(), await check.ensure(), check.passed()]).toEqual([null, null, true]);
-    expect(checks()).toBe(3);
+    expect(checks()).toBe(4);
     install('0.178.0', 'planted');
     expect(check.passed()).toBe(false);
     expect(await check.ensure()).toBe('Codex read instructions from the chat’s folder');
-    expect(checks()).toBe(6);
+    expect(checks()).toBe(8);
   }, 20_000);
 
   it('is offered while another version is checked, but not for what another agent passed', async () => {
@@ -112,7 +113,7 @@ describe('the thread of a people chat session', () => {
       plugins: { 'a@b': { enabled: false } }, skills: { include_instructions: false, config: [{ path: `${dir}/x`, enabled: false }] }, hooks: { PreToolUse: [{ matcher: '*' }] }, projects: { [dir]: { trust_level: 'untrusted' } } });
     expect(config.mcp_servers).toEqual({ linear: { enabled: false }, 'show-file': { enabled: false }, 'ask-user': { command: 'node', enabled: true, default_tools_approval_mode: 'approve',
       enabled_tools: ['docs_create', 'docs_read', 'docs_edit', 'docs_shared_read', 'docs_shared_edit', 'chat_post', 'chat_read', 'chat_file_get'] } });
-    expect(profile.limitedWords).toMatch(/^\[Matron: this chat allows only documents and files: .*Never suggest a restart, a flag or a browser/);
+    expect(profile.limitedWords).toMatch(/^\[Matron: this chat allows only the documents shared or made here, .*Never suggest a restart, a flag or a browser/);
     // An administrator's settings that keep the web on end it before it starts.
     const { trusted_hash: currentHash } = config.hooks.state[GATE_HOOK_KEY];
     const listed = { 'hooks/list': { data: [{ hooks: [{ key: GATE_HOOK_KEY, eventName: 'preToolUse', enabled: true, trustStatus: 'trusted', currentHash }] }] } };
@@ -120,6 +121,19 @@ describe('the thread of a people chat session', () => {
     expect(await verify(true, null)).toBe(null);
     expect(await verify(true, { allowedWebSearchModes: ['live'] })).toContain('web search');
     expect(await verify(false, { allowedWebSearchModes: ['live'] })).toBe(null);
+  });
+
+  it('has no web and no terminal in a turn whose person is asked first', async () => {
+    let asks = true;
+    const profile = chatProfile({ cwd: dir, guard, asks: async () => asks });
+    const answers = requirements => rpc({ 'skills/list': { data: [] }, 'config/read': {}, 'configRequirements/read': { requirements }, 'hooks/list': { data: [] } });
+    expect(await profile.config({ rpc: answers() })).toMatchObject({ web_search: 'disabled', 'tools.web_search': false, 'features.unified_exec_tty': false });
+    expect(await profile.verify({ threadId: 't', rpc: answers({ featureRequirements: { unified_exec_tty: true } }) })).toBe('your administrator turned terminals on');
+    expect(await profile.verify({ threadId: 't', rpc: answers({ featureRequirements: { unified_exec_tty: false } }) })).not.toContain('administrator');
+    asks = false;
+    const open = await profile.config({ rpc: answers() });
+    for (const name of ['web_search', 'features.unified_exec_tty']) expect(open).not.toHaveProperty([name]);
+    expect(await profile.verify({ threadId: 't', rpc: answers({ featureRequirements: { unified_exec_tty: true } }) })).not.toContain('administrator');
   });
 
   it('does not start without a list of skills, or with a problem of the CLI', async () => {

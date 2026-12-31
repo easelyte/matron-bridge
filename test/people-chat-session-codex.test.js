@@ -225,7 +225,9 @@ describe('what a Codex session left running', () => {
     expect(say('turn/completed', { threadId: 'other', turn: {} })).toBe(true);
     expect(say('item/completed', { threadId: 'other', item })).toBe(false);
     say('item/commandExecution/terminalInteraction', { threadId: 'own', stdin: 'cat x\n' });
-    expect(typed).toHaveBeenCalledExactlyOnceWith('cat x\n');
+    say('item/started', { threadId: 'other', item: { type: 'webSearch', id: 'w1' } });
+    say('item/completed', { threadId: 'other', item: { type: 'webSearch', id: 'w1' } });
+    expect(typed.mock.calls).toEqual([[{ command: 'cat x\n' }], [{}]]);
     say('item/started', { threadId: 'own', item });
     codex.emit('connection-reset');
     expect(running()).toBe(false);

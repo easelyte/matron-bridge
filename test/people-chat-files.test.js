@@ -36,8 +36,8 @@ function setup({ words = {}, lost = [], upload = vi.fn(async ({ name }) => ({ me
   const shared = { work, request, convoIdFor: () => 'convo', files, wait: async () => {}, ...(redact ? { redact } : {}) };
   const route = vi.fn(async () => true);
   const turns = createChatTurns({ ...shared, route });
-  const guard = createChatGuard({ docsOf: async () => [], held: () => posts.heldMarks(session), home: '/Users/sam' });
-  const posts = createChatPosts({ ...shared, guard, limitsNow: async () => limitsOf({ level: 'open' }), names: () => ({ me: 'Sam', peer: 'Priya' }) });
+  const guard = createChatGuard({ held: () => posts.heldMarks(session), home: '/Users/sam' });
+  const posts = createChatPosts({ ...shared, guard, stateNow: async () => ({ limits: limitsOf({ level: 'open' }) }), names: () => ({ me: 'Sam', peer: 'Priya' }) });
   return {
     session, files, saveAttachments, upload, turns, route, replies, guard,
     ask: list => turns.deliver(session, 'Look at these', { v: 2, work_id: 'cw_1', chat_id: 'pr_1', by: 'me', level: 'open', files: list }, { seq: 5, causes: ['cause'] }),

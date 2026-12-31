@@ -144,7 +144,7 @@ server.tool(
     tool_use_id: z.string().optional().describe('The tool use id this permission request is for'),
     permission_suggestions: z.any().optional().describe('Permission rule suggestions from Claude Code (accepted and ignored)'),
   },
-  async ({ tool_name, input }) => {
+  async ({ tool_name, input, tool_use_id: toolUseId }) => {
     // The return text IS the protocol: Claude Code JSON-parses it. Fail
     // CLOSED — any relay failure denies rather than silently allowing.
     const deny = (message) => ({ content: [{ type: 'text', text: JSON.stringify({ behavior: 'deny', message }) }] });
@@ -161,7 +161,7 @@ server.tool(
       const postRes = await bridgeFetch(`${BRIDGE_API}/permission-request`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ roomId: ROOM_ID, toolName: tool_name, input: doc ? { doc_id: input?.doc_id } : input ?? {} }),
+        body: JSON.stringify({ roomId: ROOM_ID, toolName: tool_name, input: doc ? { doc_id: input?.doc_id } : input ?? {}, ...(chatSession && toolUseId ? { toolUseId } : {}) }),
         signal: AbortSignal.timeout(BRIDGE_FETCH_TIMEOUT_MS),
       });
       if (!postRes.ok) {
