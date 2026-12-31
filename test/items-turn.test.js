@@ -700,6 +700,13 @@ describe('an @name in an item turn', () => {
     expect(filed).toContain('"Read @plan.md"');
     expect(filed).toContain('and @mine.txt');
   });
+  it('is plain text in the name of a file they attach', () => {
+    const comment = { id: 'c', body: 'see @mine.txt', attachments: [{ name: 'a @notes.txt', mime: 'text/plain' }, { name: 'b @c.m4a', mime: 'audio/mp4', transcript: 'hi' }] };
+    const text = formatItemTurn({ ...base, action: 'commented', comment }, { username: 'sam' });
+    expect(text).toContain('[attachment a ＠notes.txt (text/plain)');
+    expect(text).toContain('[voice note b ＠c.m4a');
+    expect(text).toContain('see @mine.txt');
+  });
   it('is plain text in a title next to the user\'s own reply', () => {
     const text = formatItemTurn({ ...base, ...said, title: 'Read @plan.md' }, { username: 'sam' });
     expect(text).toContain('"Read ＠plan.md"');

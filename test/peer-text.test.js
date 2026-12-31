@@ -1,4 +1,8 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
 import { describe, it, expect } from 'vitest';
+import { instructionsFor } from '../lib/people-chat-session.js';
 import { oneLine, peerField, quotedField, PEER_NAME_MAX, PEER_REASON_MAX, frameSafeBody, withoutMentions, jsonWithoutMentions } from '../lib/peer-text.js';
 
 // A `"` is a real delimiter only when it is not itself escaped; `\"` (and the
@@ -142,4 +146,29 @@ describe('withoutMentions', () => {
     expect(jsonWithoutMentions(json)).not.toContain('@');
     expect(JSON.parse(jsonWithoutMentions(json))).toEqual({ command: 'cat @notes.txt' });
   });
+});
+
+describe('an @name in a file sent in chat', () => {
+  // The real functions, lifted out of index.js.
+  const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  const lift = name => { const at = source.indexOf(`\nfunction ${name}(`); return source.slice(at, source.indexOf('\n}\n', at) + 2); };
+  const saved = [];
+  const context = vm.createContext({
+    path, withoutMentions, sessionDownloadDir: () => '/files', deduplicateFilename: (dir, name) => path.join(dir, name),
+    writeSavedMediaFile: (at, buffer) => { saved.push(buffer.toString()); return { path: at }; }, makeIdentityAwareCleanup: () => null, attachPendingMediaMirror() {},
+  });
+  vm.runInContext(`${lift('safeMediaFilename')}\n${lift('buildSavedMediaBlocks')}`, context);
+
+  it('is plain text in its content and its name, and stays in the saved file and the caption', () => {
+    const content = 'Hi, see @notes.txt for details';
+    const name = context.safeMediaFilename('mail @b.txt');
+    const { blocks } = context.buildSavedMediaBlocks({}, { buffer: Buffer.from(content), mime: 'text/plain', caption: 'like @mine.txt', workdirName: name });
+    expect(blocks.map(({ text }) => text)).toEqual(['like @mine.txt', 'File saved to /files/mail ＠b.txt', 'Contents of mail ＠b.txt:\nHi, see ＠notes.txt for details']);
+    expect(saved).toEqual([content]);
+  });
+});
+
+it.each(['BRIDGE_CLAUDE.md', 'BRIDGE_CODEX.md'])('%s says how to write the sign in commands, in people chats too', (name) => {
+  const text = readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+  for (const shown of [text, instructionsFor(text)]) expect(shown).toContain('`＠` stands for `@`: write a plain `@` in commands and code.');
 });

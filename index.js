@@ -9617,7 +9617,7 @@ function hasToolResultInHistory(sessionId, workdir, toolUseId) {
 // (mirrors resolveUploadMeta in lib/iv-uploads.js; '.'/'..' survive basename,
 // so fold them — and the empty case — into the 'file' fallback).
 function safeMediaFilename(name) {
-  const base = path.basename(typeof name === 'string' && name ? name : 'file');
+  const base = withoutMentions(path.basename(typeof name === 'string' && name ? name : 'file'));
   return base === '' || base === '.' || base === '..' ? 'file' : base;
 }
 
@@ -9703,7 +9703,7 @@ function buildSavedMediaBlocks(session, { buffer, mime, dims, isImage, ivFilenam
     } else if (mime.startsWith('image/')) {
       appendInlineImageBlocks(blocks, { buffer, mime, inline, savePath });
     } else if (mime.startsWith('text/') || ['application/json', 'application/xml', 'application/javascript', 'application/csv'].includes(mime)) {
-      blocks.push({ type: 'text', text: `Contents of ${workdirName}:\n${buffer.toString('utf-8')}` });
+      blocks.push({ type: 'text', text: withoutMentions(`Contents of ${workdirName}:\n${buffer.toString('utf-8')}`) });
     } else {
       blocks.push({ type: 'text', text: `Binary file (${mime}) saved to ${savePath}. Use the Read tool to inspect it if needed.` });
     }
