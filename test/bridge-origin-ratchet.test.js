@@ -15,6 +15,7 @@ const CALLEES = ['journalRouteTextToSession', 'journalQueueMedia'];
 // "<callee> in <enclosing function or property>" -> why it is user-authored.
 const USER_AUTHORED = {
   'journalRouteTextToSession in journalOnText': 'text typed in a Matron chat',
+  'journalRouteTextToSession in routeChatRequest': 'text typed in a people chat to the person\'s own agent',
   'journalQueueMedia in queueMedia': 'media, voice notes and files the user sent',
 };
 

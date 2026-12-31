@@ -12,8 +12,8 @@ function harness({ sessions = new Map() } = {}) {
     publish: (session, state, options, extra = {}) => {
       offers.push({ session, state, options, until: extra.backgroundUntil ?? null, silent: !!extra.silent });
     },
-    upsertConvoDirect: (convoId, state, options) => {
-      direct.push({ convoId, state, options });
+    upsertConvoDirect: (convoId, state, options, { silent = false } = {}) => {
+      direct.push({ convoId, state, options, silent });
     },
     resolveSession: (convoId) => sessions.get(convoId) || null,
     warn: () => {},
@@ -104,6 +104,28 @@ describe('createSessionStateLatch', () => {
     direct[0].options.onEvicted({ op: 'convo_upsert', convo_id: 'c1', session_state: 'done' });
     expect(latch.onCapacity()).toBe(true);
     expect(direct).toHaveLength(2);
+  });
+
+  it('settles a chat whose turn died with the last process, silently, but not one that works', () => {
+    const { latch, offers, direct, sessions } = harness();
+    expect(latch.settle('c1')).toBe(true);
+    expect(direct).toMatchObject([{ convoId: 'c1', state: 'waiting', silent: true }]);
+    // Dropped by a full queue: it goes out later, still silent.
+    direct[0].options.onEvicted({ op: 'convo_upsert', convo_id: 'c1', session_state: 'waiting', silent: true });
+    expect(latch.onCapacity()).toBe(true);
+    expect(direct[1]).toMatchObject({ convoId: 'c1', silent: true });
+
+    const working = { alive: true, busy: true };
+    sessions.set('c2', working);
+    expect(latch.settle('c2')).toBe(false);
+    latch.offer(working, 'running');
+    working.busy = false;
+    expect(latch.settle('c2')).toBe(false);
+    expect(offers.map(o => o.state)).toEqual(['running']);
+    // Back, but it has not said anything yet: the row is still the old one.
+    sessions.set('c3', { alive: true, busy: false });
+    expect(latch.settle('c3')).toBe(true);
+    expect(offers.at(-1)).toMatchObject({ state: 'waiting', silent: true });
   });
 
   it('re-offers one convo per capacity tick (headroom is only guaranteed for one frame)', () => {

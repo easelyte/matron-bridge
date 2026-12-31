@@ -52,7 +52,7 @@ describe.skipIf(process.platform !== 'linux')('people chat launch', () => {
     };
   }
 
-  function fakeCli(report, { proof = true, exitAfter = 1, crash = false, version = cliVersion } = {}) {
+  function fakeCli(report, { proof = true, exitAfter = 1, crash = false, version = cliVersion, helper = false } = {}) {
     const cli = path.join(base, 'fake-claude');
     fs.writeFileSync(cli, `#!${process.execPath}
 const fs = require('node:fs');
@@ -79,6 +79,11 @@ fs.appendFileSync(attempts, JSON.stringify({
 fs.writeFileSync(oldTranscript, 'bootstrap transcript');
 fs.writeFileSync(path.join(process.cwd(), 'NUPLACEHOLDER'), '');
 fs.writeFileSync(path.join(process.env.HOME, 'NUPLACEHOLDER'), '');
+if (${helper}) {
+  // As the real one's sandbox proxies: they stay when it is killed.
+  const { pid } = require('node:child_process').spawn('sleep', ['300'], { stdio: 'ignore' });
+  fs.appendFileSync(path.join(${JSON.stringify(base)}, 'helpers'), pid + '\\n');
+}
 if (${crash}) process.exit(1);
 function read(file) {
   if (fs.existsSync(file)) observed.push(fs.readFileSync(file, 'utf8'));
@@ -108,6 +113,30 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 `, { mode: 0o700 });
     return cli;
   }
+
+  it.each([
+    ['is stopped', {}, session => session.stop()],
+    ['ends its chat', {}, session => session.end()],
+    ['is killed from outside', {}, (_session, pid) => process.kill(pid, 'SIGKILL')],
+    ['is refused at its start', { report: { tools: ['Bash'] } }, () => {}],
+    ['does not report in time', { late: true }, () => {}],
+    ['exits before its report', { crash: true }, () => {}],
+  ])('leaves no helper process when the CLI %s', async (_name, { report, late, crash }, stop) => {
+    const helpers = () => fs.existsSync(path.join(base, 'helpers')) ? fs.readFileSync(path.join(base, 'helpers'), 'utf8').trim().split('\n').map(Number) : [];
+    const alive = pid => { try { return !/^\d+ \(.*\) Z/.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
+    let pid;
+    const cli = fakeCli(late ? { type: 'system', subtype: 'other' } : init(report), { helper: true, exitAfter: 0, crash });
+    const session = launchPeopleChat(record, { ...options, cli, onSpawn: value => { pid = value; }, ...(late ? { initTimeoutMs: 2000 } : {}) });
+    try {
+      expect(await session.ready).toBe(!report && !late && !crash);
+      expect(helpers().length).toBeGreaterThan(0);
+      stop(session, pid);
+      await session.closed;
+      await vi.waitFor(() => expect(helpers().filter(alive)).toEqual([]), 2000);
+    } finally {
+      for (const helper of helpers()) { try { process.kill(helper, 'SIGKILL'); } catch { /* gone, as it should be */ } }
+    }
+  });
 
   it('uses durable state, confines its own files and supplies only the narrow profile', () => {
     const launch = preparePeopleChatLaunch(record, options);
@@ -517,6 +546,33 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       });
       expect(await client.callTool({ name: 'agent_chat_read', arguments: { room_id: peopleChat.link_id } })).toMatchObject({ isError: true });
     } finally { await client.close(); }
+  });
+
+  it('registers and accepts exactly two tools more in a linked chat', async () => {
+    const linkedNames = [...toolNames, 'chat_mission_read', 'chat_work_start'].sort();
+    const launch = preparePeopleChatLaunch(record, { ...options, work: true });
+    const plain = preparePeopleChatLaunch(record, options);
+    const differs = launch.args.filter((arg, index) => arg !== plain.args[index] && !arg.includes('gate-proof'));
+    expect(differs).toEqual([flagValue(launch.args, '--mcp-config')]);
+    const server = JSON.parse(flagValue(launch.args, '--mcp-config')).mcpServers['ask-user'];
+    expect(server.args.slice(1)).toEqual(['--people-chat', '--people-chat-work']);
+    expect(JSON.parse(flagValue(plain.args, '--mcp-config')).mcpServers['ask-user'].args.slice(1)).toEqual(['--people-chat']);
+    const client = new Client({ name: 'test', version: '1' });
+    try {
+      const { CLAUDE_CODE_OAUTH_TOKEN: _oauth, CLAUDE_CONFIG_DIR: _dir, ...scrubbed } = launch.env;
+      await client.connect(new StdioClientTransport({ ...server, env: { ...scrubbed, ...server.env } }));
+      const listed = (await client.listTools()).tools;
+      expect(listed.map(tool => tool.name).sort()).toEqual(linkedNames);
+      const start = listed.find(tool => tool.name === 'chat_work_start');
+      expect(Object.keys(start.inputSchema.properties)).toEqual(['room_id', 'item', 'quote_seqs', 'peer_seqs', 'work_id']);
+    } finally { await client.close(); }
+    const wide = [...tools, 'mcp__ask-user__chat_work_start', 'mcp__ask-user__chat_mission_read'];
+    const check = (list, scope) => checkPeopleChatInit(init({ tools: list }), record.sessionId, scope);
+    expect(check(wide, { work: true })).toBe(null);
+    expect(check(tools)).toBe(null);
+    expect(check(wide)).toBe('tool inventory mismatch');
+    expect(check(tools, { work: true })).toBe('tool inventory mismatch');
+    expect(check([...wide, 'Bash'], { work: true })).toBe('tool inventory mismatch');
   });
 
   it('gates every call using the saved chat identity and refuses one-time overrides', async () => {

@@ -734,6 +734,45 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     } finally { orphan.kill('SIGKILL'); }
   });
 
+  it.each([['still runs', false], ['is gone', true]])('stops what a killed bridge left of an agent whose own process %s', async (_name, dead) => {
+    const f = setup();
+    const record = await start(f);
+    const turn = f.bridge.frame(called());
+    await vi.waitFor(() => expect(f.launches.at(-1).send).toHaveBeenCalled());
+    await f.bridge.stop();
+    await turn;
+    const script = "const h = require('node:child_process').spawn('sleep', ['300'], { stdio: 'ignore' }); console.log(h.pid); setInterval(() => {}, 1000);";
+    const spawned = cwd => spawn(process.execPath, ['-e', script], { cwd, detached: true });
+    const orphan = spawned(path.join(record.folder, 'work'));
+    const stranger = spawned(f.stateDir);
+    const [helper, other] = (await Promise.all([orphan, stranger].map(child => once(child.stdout, 'data')))).map(([data]) => Number(data));
+    const alive = pid => { try { return !/\) Z/.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
+    try {
+      const registry = path.join(f.stateDir, 'people-chat-bindings.json');
+      const saved = JSON.parse(fs.readFileSync(registry, 'utf8'));
+      const stat = fs.readFileSync(`/proc/${orphan.pid}/stat`, 'utf8');
+      saved[0].process = { pid: orphan.pid, start: stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] };
+      fs.writeFileSync(registry, JSON.stringify(saved));
+      if (dead) {
+        const closed = once(orphan, 'exit');
+        orphan.kill('SIGKILL');
+        await closed;
+        expect(alive(helper)).toBe(true);
+      }
+      const restarted = setup({ stateDir: f.stateDir });
+      await restarted.bridge.capability();
+      const resumed = restarted.bridge.frame(called());
+      await vi.waitFor(() => expect(restarted.launches.at(-1)?.send).toHaveBeenCalled());
+      expect([orphan.pid, helper].filter(alive)).toEqual([]);
+      expect([stranger.pid, other].filter(alive)).toHaveLength(2);
+      finish(restarted.launches.at(-1));
+      await resumed;
+      await restarted.bridge.stop();
+    } finally {
+      for (const pid of [orphan.pid, helper, stranger.pid, other]) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+    }
+  });
+
   it('strips peer-name delimiters, line breaks and controls before making a banner', async () => {
     const f = setup();
     await f.bridge.capability();
@@ -771,8 +810,12 @@ describe.skipIf(process.platform !== 'linux')('people chat bridge', () => {
     expect(peopleChatFeatures(true)).toEqual(['people_chat', 'people_chat_to']);
     expect(peopleChatFeatures(false)).toEqual([]);
     const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-    expect(index).toContain('return peopleChatFeatures(peopleChatCapability);');
-    expect(index).not.toContain("'people_chat_to'");
+    expect(peopleChatFeatures(true, 'codex')).toEqual(['people_chat', 'people_chat_to', 'people_chat_codex']);
+    expect(peopleChatFeatures(false, 'codex')).toEqual([]);
+    expect(peopleChatFeatures(false, 'codex', { signedOut: true })).toEqual(['people_chat_signed_out']);
+    expect(peopleChatFeatures(true, 'codex', { signedOut: true })).not.toContain('people_chat_signed_out');
+    expect(index).toContain("code: peopleChatSignedOut() ? 'signed_out' : 'unavailable'");
+    expect(index).toContain('return peopleChatFeatures(peopleChatCapability, peopleChatAgent, {');
   });
 
   it('gives each turn its exact words and names the reader of every message', async () => {

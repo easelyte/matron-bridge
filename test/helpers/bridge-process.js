@@ -67,7 +67,7 @@ async function randomPort() {
 // generated MCP config beside index.js. Where available, bwrap adds a read-only
 // filesystem view, private /tmp and PID namespace. Otherwise own a process group.
 export async function startBridge({ confine = true, interactive = true, env: extraEnv = {}, beforeRelaunch,
-  journalRequest, journalFeatures, localMcpConfig, claudeServers, claudeVersion = '2.1.400', postTimeoutMs = 1000 } = {}) {
+  journalRequest, journalFeatures, localMcpConfig, claudeServers, claudeVersion = '2.1.400', postTimeoutMs = 1000, chatClaude = null, chatCodex = null } = {}) {
   const confined = confine && bwrapAvailable;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-process-'));
   const checkout = path.join(home, 'bridge');
@@ -76,6 +76,7 @@ export async function startBridge({ confine = true, interactive = true, env: ext
   const probeTarget = '/tmp/harness-readonly/probe';
   const repoProbeTarget = path.join(repo, `.harness-write-${path.basename(home)}`);
   const frames = [];
+  let seq = 0;
   let journal;
   let supervisor;
   let output = '';
@@ -192,6 +193,26 @@ setInterval(() => { if (fs.existsSync(path.join(process.env.HOME, 'crash-' + pro
 process.stdout.write('\\n? for shortcuts\\n');
 }\n`;
     fs.writeFileSync(path.join(home, 'bin', 'claude'), shim, { mode: 0o755 });
+    if (chatClaude) {
+      // The stand-in for sessions behind people chats, with its state next to it.
+      const helpers = path.join(checkout, 'test', 'helpers');
+      fs.mkdirSync(helpers, { recursive: true });
+      fs.copyFileSync(path.join(repo, 'test/helpers/stub-chat-claude.mjs'), path.join(helpers, 'stub-chat-claude.mjs'));
+      fs.writeFileSync(path.join(home, 'check-mode'), JSON.stringify(chatClaude));
+      if (chatClaude.real) {
+        fs.copyFileSync(path.join(repo, 'ask-user.js'), path.join(checkout, 'ask-user.js'));
+        fs.rmSync(path.join(home, 'bin', 'claude'));
+        fs.symlinkSync(chatClaude.real, path.join(home, 'bin', 'claude'));
+      } else fs.writeFileSync(path.join(home, 'bin', 'claude'), `#!${process.execPath}
+import(${JSON.stringify(path.join(helpers, 'stub-chat-claude.mjs'))}).then(stub => stub.runChatClaude(${JSON.stringify(home)}));\n`, { mode: 0o755 });
+    }
+    if (chatCodex) {
+      fs.writeFileSync(path.join(home, 'check-mode'), JSON.stringify(chatCodex));
+      fs.copyFileSync(path.join(repo, 'ask-user.js'), path.join(checkout, 'ask-user.js'));
+      if (chatCodex.real) fs.symlinkSync(chatCodex.real, path.join(home, 'bin', 'codex'));
+      else fs.writeFileSync(path.join(home, 'bin', 'codex'), `#!${process.execPath}
+import(${JSON.stringify(path.join(repo, 'test/helpers/stub-chat-codex.mjs'))}).then(stub => stub.runChatCodex(${JSON.stringify(home)}));\n`, { mode: 0o755 });
+    }
     journal = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     // The bridge also asks the journal over HTTP (GET /me names the owner, and
     // user messages are held until it is known). ws answers every plain request
@@ -200,7 +221,7 @@ process.stdout.write('\\n? for shortcuts\\n');
     journal._server.on('request', (req, res) => {
       if (req.method === 'GET' && req.url === '/me') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ user: { name: 'harness' } }));
+        res.end(JSON.stringify({ user: { name: 'harness' }, github: null }));
         return;
       }
       if (journalRequest?.(req, res)) return;
@@ -211,6 +232,14 @@ process.stdout.write('\\n? for shortcuts\\n');
       socket.on('message', data => {
         const frame = JSON.parse(data.toString());
         frames.push(frame);
+        // A journal sends each saved event back. The bridge sends a released
+        // queue card again after every frame that went out, until it reads that:
+        // not reading for a moment gives it the time to.
+        if ((chatClaude || chatCodex) && frame.op === 'publish' && (frame.type === 'prompt' || frame.payload?.kind === 'queued_release')) {
+          frame.echoed = ++seq;
+          socket.send(JSON.stringify({ kind: 'journal', seq, sender: 'agent:box', ts: Date.now(), convo_id: frame.convo_id, type: frame.type, payload: frame.payload }));
+          if (frame.type === 'prompt_reply') { socket._socket.pause(); setTimeout(() => socket._socket.resume(), 100); }
+        }
         if (frame.op === 'hello') {
           socket.send(JSON.stringify({ kind: 'control', op: 'hello_ok', seq: 0, features: journalFeatures }));
         }
@@ -277,9 +306,9 @@ process.stdout.write('\\n? for shortcuts\\n');
       if (!response.ok) throw new Error(`${route}: HTTP ${response.status}`);
       return response.json();
     }
-    await waitFor(() => frames.some(frame => frame.op === 'hello')
+    // With another journal (JOURNAL_WS_URL) the frames go there.
+    await waitFor(() => (extraEnv.JOURNAL_WS_URL || frames.some(frame => frame.op === 'hello'))
       && output.includes(`Local API listening on 127.0.0.1:${port}`), diagnostics);
-    let seq = 0;
     function sendFrame(frame) {
       seq++;
       for (const socket of journal.clients) socket.send(JSON.stringify({
@@ -291,7 +320,16 @@ process.stdout.write('\\n? for shortcuts\\n');
       sendFrame({ convo_id: convoId, type: 'text', payload: { body } });
     }
     let session;
+    let requests = 0;
     return {
+      // One request of the journal to the box, as its relay sends it.
+      async rpc(method, params, from = 0) {
+        const request_id = `rq_${++requests}`;
+        for (const socket of journal.clients) socket.send(JSON.stringify({ kind: 'rpc', request: { request_id, from_device_id: from, method, params } }));
+        return waitFor(() => frames.find(frame => frame.op === 'agent_response' && frame.request_id === request_id), diagnostics, 12_000);
+      },
+      dropConnections() { for (const socket of journal.clients) socket.terminate(); },
+      sendControl(frame) { for (const socket of journal.clients) socket.send(JSON.stringify(frame)); },
       ready: true, confined, home, checkout, port, frames, supervisor, post, postResponse, sendText, sendFrame,
       transcript(id) {
         const file = path.join(home, '.claude', 'projects', encodeProjectDir(workdir), `${id}.jsonl`);

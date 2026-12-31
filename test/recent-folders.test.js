@@ -60,6 +60,16 @@ describe('createRecentFolders', () => {
     expect(store.list()).toEqual([{ path: '/w/a', lastUsed: 161_000 }]);
   });
 
+  it('never keeps a folder that is to be left out, and drops one the file has', () => {
+    const fs = fakeFs({ [FILE]: JSON.stringify({ '/w/chat': 2000, '/w/a': 1000 }) });
+    const leaveOut = dir => dir.startsWith('/w/chat');
+    const store = createRecentFolders({ file: FILE, fs, leaveOut });
+    expect(JSON.parse(fs.files[FILE])).toEqual({ '/w/a': 1000 });
+    expect(store.touch('/w/chat', 9_000_000)).toBe(false);
+    expect(store.seedFrom([{ path: '/w/chat/files', lastUsed: 5000 }])).toBe(false);
+    expect(store.list()).toEqual([{ path: '/w/a', lastUsed: 1000 }]);
+  });
+
   it('ignores junk paths', () => {
     const fs = fakeFs();
     const store = createRecentFolders({ file: FILE, fs });

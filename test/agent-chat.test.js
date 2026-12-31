@@ -1845,7 +1845,7 @@ describe('index.js routes + ask-user.js tools (source inspection)', () => {
     const [notify, flush, evict] = runInNewContext(`${functions.join('\n')}\n[${names.join(', ')}]`, {
       agentRooms: new Map(), guardRoomMetadata: () => ({ title: 'Drafts' }), roomDelivery,
       journalConvoIdFor: () => 'convo-sess', journalPublishNotice, formatRoomDeliveredNotice, formatRoomDeliveryFailedNotice,
-      journalInputConsumer: { evictConvo() {} }, console: { warn },
+      journalInputConsumer: { evictConvo() {} }, chatWork: { ended() {} }, console: { warn },
     });
     const body = 'Split it and send it again.';
     if (path !== 'immediate rejection') {

@@ -7,7 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { SECRET_CONTEXT_MAX_LENGTH } from './lib/secret-context.js';
 import { resolvePermissionTimeoutMs, classifyPermissionPostResponse, permissionInputRefusal } from './lib/permission-prompt.js';
-import { DOCS_GOOGLE_REVIEW_UNCONFIRMED, DOCS_SHARED_UNCONFIRMED, DOCS_SHARE_UNCONFIRMED, DOCS_UNCONFIRMED } from './lib/docs-tools.js';
+import { isDocsTool, DOCS_GOOGLE_REVIEW_UNCONFIRMED, DOCS_SHARED_UNCONFIRMED, DOCS_SHARE_UNCONFIRMED, DOCS_UNCONFIRMED } from './lib/docs-tools.js';
 import { formatBox } from './lib/agent-boxes-format.js';
 import { formatUsageHistory } from './lib/usage-history-tool.js';
 import { itemLine, formatItemList, formatItemDetail, formatCommentAck, formatHandoverAck, withImageWarnings, withStepUpNote, withMultiSelectNote, withRecommendationNote } from './lib/items-format.js';
@@ -32,7 +32,8 @@ import { formatTimelineReadAck, formatTimelineWriteAck } from './lib/timeline-to
 import { readApiHeaderFile, explainUnauthorized } from './lib/api-header-file.js';
 import { withOutboundNotice } from './lib/outbound-redaction.js';
 import { shouldRegister } from './lib/tool-roles.js';
-import { PEOPLE_CHAT_ASK_TOOLS } from './lib/foreign-turn.js';
+import { peopleChatTools } from './lib/people-chat-tools.js';
+import { CHAT_DOC_CHANGED, CHAT_SESSION_HIDDEN, CHAT_SESSION_TOOLS } from './lib/people-chat-session-tools.js';
 
 // The session's environment carries the port the bridge really listens on
 // (MATRON_BRIDGE_API_PORT); an explicit BRIDGE_API_URL still wins.
@@ -76,11 +77,13 @@ const server = new McpServer({
 // Only a confirmed worker role hides tools; other roles keep the full list.
 const TOOL_ROLE = process.env.BRIDGE_TOOL_ROLE;
 const peopleChat = process.argv.includes('--people-chat');
+// The session behind a people chat (lib/people-chat-turns.js).
+const chatSession = process.env.BRIDGE_PEOPLE_CHAT_SESSION === '1';
 const registerPeopleChatTool = peopleChat ? server.tool.bind(server) : null;
 for (const method of ['tool', 'registerTool']) {
   const register = server[method].bind(server);
   server[method] = (name, ...args) => {
-    if (!peopleChat && shouldRegister(name, TOOL_ROLE)) return register(name, ...args);
+    if (!peopleChat && !(chatSession && CHAT_SESSION_HIDDEN.has(name)) && shouldRegister(name, TOOL_ROLE)) return register(name, ...args);
   };
 }
 
@@ -149,13 +152,16 @@ server.tool(
     // The card shows the whole input and "Allow once" releases exactly that
     // input, so a call the card could only show in part is refused here,
     // before any card is minted.
-    const refusal = permissionInputRefusal(tool_name, input ?? {});
+    // In a people chat the bridge asks about a document by its title alone:
+    // its text goes on no card, and isn't sent.
+    const doc = chatSession && isDocsTool(tool_name);
+    const refusal = doc ? null : permissionInputRefusal(tool_name, input ?? {});
     if (refusal) return deny(refusal);
     try {
       const postRes = await bridgeFetch(`${BRIDGE_API}/permission-request`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ roomId: ROOM_ID, toolName: tool_name, input: input ?? {} }),
+        body: JSON.stringify({ roomId: ROOM_ID, toolName: tool_name, input: doc ? { doc_id: input?.doc_id } : input ?? {} }),
         signal: AbortSignal.timeout(BRIDGE_FETCH_TIMEOUT_MS),
       });
       if (!postRes.ok) {
@@ -2086,7 +2092,7 @@ if (docsAvailability && docsAvailability.canUseOwner !== false) {
     inputSchema: z.strictObject({ doc_id: docId.optional(), cursor: z.string().optional() }),
   }, (args) => callDocs('read', args));
   server.registerTool('docs_edit', {
-    description: `Rename a document, replace its complete Markdown, or both. Use the version from docs_read as base_version. Before replacing Markdown, read every chunk and confirm with the owner if a viewer link was hidden. ${sharedDocNote}`,
+    description: `Rename a document, replace its complete Markdown, or both. Use the version from docs_read as base_version. Before replacing Markdown, read every chunk and confirm with the owner if a viewer link was hidden. ${chatSession ? `${CHAT_DOC_CHANGED} ` : ''}${sharedDocNote}`,
     inputSchema: z.strictObject({ doc_id: docId, base_version: z.number().int().positive(), markdown: markdown.optional(), title: title.optional() })
       .refine(({ markdown, title }) => markdown !== undefined || title !== undefined, 'Specify title or markdown.'),
   }, (args) => callDocs('edit', args));
@@ -2137,13 +2143,38 @@ if (docsAvailability?.canUseShared) {
     inputSchema: z.strictObject({ doc_id: docId.optional(), cursor: z.string().optional().describe('Use next_cursor alone for another list page, or with the same doc_id for another part of a document.') }),
   }, (args) => callDocs('shared-read', args));
   server.registerTool('docs_shared_edit', {
-    description: 'Replace the text of a shared document, only when your user asked for this change in this turn. Read every part before editing and use base from the final part. Send the complete text and leave locked_lines exactly as they are. The owner sees the new version at once, so write nothing private in it. Keep hidden-link placeholders intact. If the document changed, read all parts of the newer version, apply the requested change and try again at most twice, then tell your user.',
+    description: `Replace the text of a shared document, only when your user asked for this change in this turn. Read every part before editing and use base from the final part. Send the complete text and leave locked_lines exactly as they are. The owner sees the new version at once, so write nothing private in it. Keep hidden-link placeholders intact. ${chatSession ? CHAT_DOC_CHANGED : 'If the document changed, read all parts of the newer version, apply the requested change and try again at most twice, then tell your user.'}`,
     inputSchema: z.strictObject({
       doc_id: docId,
       base: z.string().describe('Opaque base from the full shared document read.'),
       markdown: z.string(),
     }),
   }, (args) => callDocs('shared-edit', args));
+}
+
+// A request from the user's people chat (lib/chat-work.js).
+if (process.env.BRIDGE_CHAT_WORK === '1') {
+  server.registerTool('chat_work_answer', {
+    description: "Answer a request that came from your user's people chat: a message that starts with \"[Matron: … asked for this in a people chat\". Only your user sees what you write here; the other person in that chat gets a fixed sentence without your words. Send done with the whole answer once the work is finished, question when you need something from your user (their reply comes here as a message), failed when it can't be done, and progress only for news in long work. Say nothing here about work nobody asked for in that chat. If a file belongs to the answer, attach it to the item of the shared mission with item_comment before you send done, and attach only the file that was asked for: the other person can open everything on that item.",
+    inputSchema: z.strictObject({
+      state: z.enum(['progress', 'question', 'done', 'failed']),
+      text: z.string().optional().describe('Plain words for your user. Needed for question and done.'),
+      item: z.union([z.number().int().positive(), z.string()]).optional().describe('Number or ID of the shared item the result is on, if it differs from the request'),
+      work_id: z.string().optional().describe('The work ID in the request. Needed only when more than one is open here.'),
+    }),
+  }, async (args) => {
+    try {
+      const response = await bridgeFetch(`${BRIDGE_API}/chat-work-answer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...args, roomId: ROOM_ID }),
+      });
+      const data = await response.json();
+      return response.ok ? sentText(data, data.message ?? 'Sent.') : sentText({}, data.error || 'The bridge did not confirm the answer.', true);
+    } catch {
+      return sentText({}, 'The bridge did not confirm the answer. Send the same answer again.', true);
+    }
+  });
 }
 
 async function callPeopleChatTool(name, input, signal) {
@@ -2165,28 +2196,14 @@ async function callPeopleChatTool(name, input, signal) {
 }
 
 if (registerPeopleChatTool) {
-  const peopleChatTools = new Map([
-    ['agent_chat_send', ['Post in this chat. Both people can read it. By default it answers your person.', {
-      room_id: z.string().describe('This chat’s room ID from the turn'),
-      message: z.string().describe('The text to send'),
-      for_other_person: z.boolean().optional().describe('True only when your person asked you to tell or ask the other person this. It notifies them.'),
-    }]],
-    ['agent_chat_read', ['Read recent messages in this chat.', {
-      room_id: z.string().describe('This chat’s room ID from the turn'),
-      limit: z.number().int().min(1).max(50).optional(),
-      before_seq: z.number().int().positive().optional().describe('Read messages before this sequence. Use the cursor from the previous page.'),
-    }]],
-    ['foreign_notice', ['Tell your person something about this chat with a read-only card.', {
-      text: z.string().min(1).max(2000),
-    }]],
-    ['foreign_action_request', ['Pass on a request to your person. They can ask their Coordinator about it.', {
-      what: z.string().min(1).max(2000),
-      why: z.string().min(1).max(2000),
-    }]],
-  ]);
-  for (const name of PEOPLE_CHAT_ASK_TOOLS) {
-    const [description, schema] = peopleChatTools.get(name);
+  for (const { name, description, schema } of peopleChatTools({ work: process.argv.includes('--people-chat-work') })) {
     registerPeopleChatTool(name, description, schema, (input, { signal }) => callPeopleChatTool(name, input, signal));
+  }
+}
+
+if (chatSession) {
+  for (const { name, description, schema } of CHAT_SESSION_TOOLS) {
+    server.registerTool(name, { description, inputSchema: schema }, (input, { signal }) => callPeopleChatTool(name, input, signal));
   }
 }
 
