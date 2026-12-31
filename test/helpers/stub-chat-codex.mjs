@@ -93,7 +93,8 @@ export async function runChatCodex(dir) {
       return end(current, good ? 'completed' : 'failed', good ? null : { message: 'broken' });
     }
     hear(text, apart);
-    if (text.includes('[[background]]')) {
+    const script = [text, ...Object.values(apart).map(entry => entry.value)].join('\n');
+    if (script.includes('[[background]]')) {
       const command = item('commandExecution', { command: 'sleep' });
       said(current, 'item/started', command);
       void (async () => {
@@ -102,7 +103,7 @@ export async function runChatCodex(dir) {
         said(current, 'item/completed', { ...command, exitCode: 0 });
       })();
     }
-    const [, question] = /\[\[ask (\{.*?\})\]\]/.exec(text) ?? [];
+    const [, question] = /\[\[ask (\{.*?\})\]\]/.exec(script) ?? [];
     if (question) {
       const id = ++asked;
       send({ id, method: 'mcpServer/elicitation/request', params: { threadId: thread.id, turnId: current, mode: 'form', requestedSchema: { type: 'object', properties: {} },
@@ -110,12 +111,12 @@ export async function runChatCodex(dir) {
       note('answers', await new Promise(resolve => { answers.set(id, resolve); }));
     }
     if (turn !== current) return undefined;
-    if (!text.includes('[[silent]]')) said(current, 'item/completed', item('agentMessage', { text: `echo: ${text.split('\n')[0]}` }));
-    if (text.includes('[[hold]]')) {
+    if (!script.includes('[[silent]]')) said(current, 'item/completed', item('agentMessage', { text: `echo: ${text.split('\n')[0]}` }));
+    if (script.includes('[[hold]]')) {
       while (turn === current && !fs.existsSync(path.join(dir, 'release'))) await wait(20);
       if (turn === current) fs.rmSync(path.join(dir, 'release'), { force: true });
     }
-    return end(current, text.includes('[[error]]') ? 'failed' : 'completed', text.includes('[[error]]') ? { message: 'it broke' } : null);
+    return end(current, script.includes('[[error]]') ? 'failed' : 'completed', script.includes('[[error]]') ? { message: 'it broke' } : null);
   }
 
   const skills = cwd => [...skillsIn(cwd, 'repo'), ...skillsIn(process.env.HOME, 'user')];

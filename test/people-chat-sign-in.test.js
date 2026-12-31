@@ -7,10 +7,10 @@ import { createPeopleChatBlockedCard, createPeopleChatSignInCard } from '../lib/
 
 it('is wired to the bridge, only for a Codex agent', () => {
   const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-  expect(index).toContain('onSignIn: (kind, reason) => { void peopleChatSignInCard?.need(kind, reason); },');
+  expect(index).toContain('onSignIn: (kind, reason) => { void peopleChatSignInCard?.need(CHAT_SESSION_KIND ? null : kind, reason); },');
   expect(index).toContain("const peopleChatSignInCard = peopleChatAgent !== 'codex' ? null : createPeopleChatSignInCard({");
   expect(index).toContain('signIn: signInCodexPeopleChat, onSignedIn: () => peopleChats.checkSignIn(),');
-  expect(index).toContain('onBlocked: reason => { void peopleChatBlockedCard?.need(reason); },');
+  expect(index).toContain('onBlocked: reason => { void peopleChatBlockedCard?.need(CHAT_SESSION_KIND ? null : reason); },');
   expect(index).toContain('check: () => peopleChats.checkSignIn({ signedIn: false }),');
   expect(index).toMatch(/routeControlItem: \(payload\) => \{[^}]*peopleChatSignInCard\.onItem\(payload\)\) peopleChatBlockedCard\.onItem\(payload\);/);
 });

@@ -304,7 +304,7 @@ const AGENTS = {
     } });
     t.after(() => bridge.close());
     const lines = name => { try { return fs.readFileSync(path.join(bridge.home, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };
-    const heard = async (n, timeout = 10_000) => { await expect.poll(() => lines('heard').length, { timeout }).toBeGreaterThanOrEqual(n); return lines('heard')[n - 1]; };
+    const heard = async (n, timeout = 10_000) => { await expect.poll(() => lines('heard').length, { timeout }).toBeGreaterThanOrEqual(n); return [lines('heard')[n - 1], ...Object.values(lines('apart')[n - 1] ?? {})].join('\n\n'); };
     const states = () => j.work(priya).map(({ state }) => state);
     const release = () => fs.writeFileSync(path.join(bridge.home, 'release'), '');
     const last = p => p.texts().at(-1);
@@ -423,7 +423,10 @@ const AGENTS = {
     const yes = await priya.http(`/people-chats/${priya.half().id}/asks`, { method: 'POST', body: { seqs: [asked], decision: 'yes' } });
     expect(yes.status).toBe(200);
     const words = await heard(5);
-    expect(words.startsWith('[Sam wrote this. Priya said yes to exactly this, one time:]\n> Claude, make it eleven')).toBe(true);
+    const request = '[Sam wrote this. Priya said yes to exactly this, one time:]\n> Claude, make it eleven';
+    if (kind === 'claude') expect(words.startsWith(request)).toBe(true);
+    else expect(words).toMatch(/^\[Matron: your user said yes to exactly message_\d+ above, this one time\. Do what it asks\.\]\n/);
+    expect(words).toContain(request);
     const [, share] = /"Budget" v1, Sam's \(docs_shared_edit, ([\w-]+)\)/.exec(words);
     await docs('available', {});
     const { base } = await docs('shared-read', { doc_id: share });

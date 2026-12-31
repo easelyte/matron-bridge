@@ -235,7 +235,7 @@ The Codex process itself runs as the bridge's user and reaches the network, as t
 
 ## Session behind a people chat
 
-With `MATRON_PEOPLE_CHAT_SESSION=1` and `MATRON_PEOPLE_CHAT_AGENT=codex`, the person's own Codex works in the chat as an ordinary session: their sign-in, skills, connectors, shell and web. What such a session does in the chat is in [People chats](people-chats.md#your-own-agent-as-a-session). It needs Codex **0.177.1 or newer** and the app server (`MATRON_CODEX_TRANSPORT=exec` turns it off). It is not the read-only agent above, and has no sign-in of its own.
+With `MATRON_PEOPLE_CHAT_SESSION=1` and `MATRON_PEOPLE_CHAT_AGENT=codex`, the person's own Codex works in the chat as an ordinary session: their sign-in, skills, connectors, shell and web. What such a session does in the chat is in [People chats](people-chats.md#your-own-agent-as-a-session). It needs Codex **0.177.1 or newer** and the app server (`MATRON_CODEX_TRANSPORT=exec` turns it off). It is not the read-only agent above, and has no sign-in of its own. That agent asks for none either while these sessions are on: the bridge files no card for it, and closes one it filed before.
 
 **How it starts.** Without a sandbox and with approval `on-request`, whatever `CODEX_SANDBOX_MODE` says. All settings are in the thread's config, so the person's own files stay as they are:
 
@@ -244,13 +244,15 @@ With `MATRON_PEOPLE_CHAT_SESSION=1` and `MATRON_PEOPLE_CHAT_AGENT=codex`, the pe
 - The global `~/.codex/AGENTS.md` of the person is still read: Codex has no switch for it.
 - There is no Plan mode here, as it turns hooks and tools off.
 
-**The guard.** `hooks/people-chat-check-codex.mjs` is asked before every call Codex shows to a hook: commands, patches, pictures, MCP tools, also those called inside `exec` or by a sub-agent. Codex can't ask the person after a hook, so the hook shows the permission card itself and holds the call until it is answered. Codex asks about some connector calls once more; the bridge answers that one with the yes the person gave already. Codex skips a hook it doesn't trust without a word. The bridge therefore asks before every turn (`hooks/list`) whether its own hook is loaded, trusted and unchanged. If not, the turn doesn't start and the chat says so.
+**What the other person wrote** never stands in the words of a turn, where a `$name` would load one of the person's own skills. Titles of documents, names of files, quotes and a request the person said yes to go to Codex next to the words, as `additionalContext` of kind `untrusted`. For such a request the turn itself says, in the bridge's words, that the person said yes to that message.
+
+**The guard.** `hooks/people-chat-check-codex.mjs` is asked before every call Codex shows to a hook: commands, patches, pictures, MCP tools, also those called inside `exec` or by a sub-agent. Codex can't ask the person after a hook, so the hook shows the permission card itself and holds the call until it is answered. Codex asks about some connector calls once more. The bridge answers that with the yes the person just gave, once, and only for the same tool with the same input; any other such question is shown to them. Which app of the person's account a tool belongs to comes from Codex (`mcpServerStatus/list`). Reading in one needs no question; a tool of an app Codex doesn't name does. Codex skips a hook it doesn't trust without a word. The bridge therefore asks before every turn (`hooks/list`) whether its own hook is loaded, trusted and unchanged. If not, the turn doesn't start and the chat says so.
 
 **Not seen by the guard:** Codex's own web search, and JavaScript in `exec` that calls no tool.
 
-**The check.** As for Claude, the installed Codex runs in an empty home folder with a made-up key against a model server inside the bridge, once in a new thread and once in the same one resumed. Nothing from planted files may be in its requests, the hook must be asked, and a call it blocks must not run. Only then does the bridge offer `people_chat_session_codex`. Another version is checked before the next turn.
+**The check.** As for Claude, the installed Codex runs in an empty home folder with a made-up key against a model server inside the bridge, once in a new thread and once in the same one resumed. Nothing from planted files may be in its requests, the hook must be asked, and a call it blocks must not run. A skill named only in the other person's text must stay out. Only then does the bridge offer `people_chat_session_codex`. Another version is checked before the next turn; the bridge goes on offering the sessions meanwhile.
 
-**Stop** ends the turn, also while a card is open: that call never runs. A command that already runs goes on, as in any Codex chat.
+**Stop** ends the turn, also while a card is open: that call never runs, and the card has nothing to answer any more. Commands that still run end as well (`thread/backgroundTerminals/clean`), unlike in other Codex chats. A sub-agent goes on.
 
 ## Sandbox and approvals
 
