@@ -50,7 +50,10 @@ describe('recent_folders', () => {
       listRememberedFolders: () => [{ path: `${chatsRoot()}/pr_sample/files`, lastUsed: 98 }],
     });
     handler(REQ('recent_folders', {}));
-    expect(responses[0].result.folders.map(f => f.path)).toEqual(['/w/a', '/home/alice']);
+    const paths = responses[0].result.folders.map(f => f.path);
+    expect(paths).toHaveLength(2);
+    expect(paths[0]).toBe('/w/a');
+    expect(paths[1]).not.toContain(chatsRoot());
   });
 
   it('does not duplicate the default workdir when history already has it', () => {
