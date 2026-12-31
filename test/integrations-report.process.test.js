@@ -15,6 +15,8 @@ const gmail = (report) => report?.services.find((row) => row.id === 'gmail');
 
 async function boot({ connectors, journalFeatures = { integrations_v1: true }, ...options }) {
   const bridge = await startBridge({
+    // The start also runs the version check, which is slow on a busy machine.
+    postTimeoutMs: 5000,
     interactive: false, journalFeatures, localMcpConfig, claudeServers, ...options,
     env: { BRIDGE_CLAUDEAI_CONNECTORS: connectors ? '1' : '0' },
   });

@@ -67,7 +67,7 @@ async function randomPort() {
 // generated MCP config beside index.js. Where available, bwrap adds a read-only
 // filesystem view, private /tmp and PID namespace. Otherwise own a process group.
 export async function startBridge({ confine = true, interactive = true, env: extraEnv = {}, beforeRelaunch,
-  journalRequest, journalFeatures, localMcpConfig, claudeServers, claudeVersion = '2.1.400' } = {}) {
+  journalRequest, journalFeatures, localMcpConfig, claudeServers, claudeVersion = '2.1.400', postTimeoutMs = 1000 } = {}) {
   const confined = confine && bwrapAvailable;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-process-'));
   const checkout = path.join(home, 'bridge');
@@ -269,7 +269,7 @@ process.stdout.write('\\n? for shortcuts\\n');
     function postResponse(route, body = {}, headers = {}) {
       return fetch(`http://127.0.0.1:${port}${route}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(1000),
+        body: JSON.stringify(body), signal: AbortSignal.timeout(postTimeoutMs),
       });
     }
     async function post(route, body, headers) {

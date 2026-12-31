@@ -146,7 +146,7 @@ import { createWorktreeService, WorktreeRemovedError } from './lib/worktree-serv
 import { createCleanupService, discardQuestion, verifyDiscardTap } from './lib/worktree-cleanup-service.js';
 import { extractWorktreeFlag, worktreeHeaderLine, worktreeNoticeBlock } from './lib/worktree.js';
 import { createServer } from 'http';
-import { createHash, createHmac, randomUUID, randomBytes } from 'crypto';
+import { createHmac, randomUUID, randomBytes } from 'crypto';
 import { fileURLToPath } from 'url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import os from 'os';
@@ -1949,8 +1949,9 @@ const integrationsReport = createIntegrationsReportStore({
   defaultExtras: DEFAULT_MCP_EXTRAS,
   state: readIntegrationsState(() => fs.readFileSync(INTEGRATIONS_STATE_FILE, 'utf8')),
 });
-// Which Claude login the report's observations belong to, without naming it on disk.
-const integrationsLogin = () => createHash('sha256').update(accountKey(getAccountIdentity())).digest('hex');
+// Which Claude login the report's observations belong to. Kept in the 0600 state
+// file only, never in the report.
+const integrationsLogin = () => accountKey(getAccountIdentity());
 const publishIntegrationsReport = createIntegrationsReporter({
   publisher: journalPublisher,
   build: () => integrationsReport.build({
