@@ -27,13 +27,23 @@ const settingsOf = launch => JSON.parse(launch.args[launch.args.indexOf('--setti
 // The journal's side, as docs/people-chats.md and its protocol have it.
 function standIn() {
   const journal = {
-    reports: [], posts: [], work: [], sessions: null, messages: [], down: false,
+    reports: [], posts: [], made: 0, work: [], sessions: null, messages: [], down: false,
     view: { chat_id: 'pr_sample', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] },
     post: () => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [] } }),
   };
   journal.request = (req, res) => {
     const reply = (status, data) => { res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data)); return true; };
     const url = new URL(req.url, 'http://journal');
+    const doc = /^\/conversations\/[^/]+\/docs(?:\/([^/]+))?$/.exec(url.pathname);
+    if (doc && req.method === 'GET') return reply(200, { docs: [] });
+    if (doc) {
+      let raw = '';
+      req.on('data', chunk => { raw += chunk; }).on('end', () => {
+        const id = doc[1] ?? `doc_${++journal.made}`;
+        reply(doc[1] ? 200 : 201, { doc: { id, title: JSON.parse(raw).title ?? 'Plan', version: 2, home: { kind: 'chat', id: 'x' } } });
+      });
+      return true;
+    }
     if (!/^\/chat-work(\/[^/]+\/answer)?$|^\/conversations\/[^/]+\/chat(\/messages|-posts)?$/.test(url.pathname)) return false;
     if (journal.down) return reply(503, {});
     if (url.pathname === '/chat-work') return reply(200, { work: journal.work, ...(journal.sessions ? { sessions: journal.sessions } : {}) });
@@ -61,7 +71,7 @@ function standIn() {
 let journal;
 async function setup({ env = {}, chatClaude = { version: '2.0.0', check: 'pass' }, ...more } = {}) {
   journal = standIn();
-  bridge = await startBridge({ interactive: false, chatClaude, journalRequest: journal.request, env: { ...SWITCH, MATRON_CODEX_TRANSPORT: 'exec', ...env }, ...more });
+  bridge = await startBridge({ interactive: false, chatClaude, journalRequest: journal.request, journalFeatures: { docs: true }, env: { ...SWITCH, MATRON_CODEX_TRANSPORT: 'exec', ...env }, ...more });
 }
 // A chat with its session started: what the tests about turns begin with.
 async function chat(options) {
@@ -80,6 +90,25 @@ async function chat(options) {
     tool: async (name, input = {}) => {
       const response = await bridge.postResponse(name, { roomId: await room(), ...input });
       return { status: response.status, ...(await response.json()) };
+    },
+    // One tool call as the CLI has it: first its guard hook, then its
+    // question to the person, if there is one.
+    async guard(tool_name, tool_input = {}) {
+      const { PreToolUse: [{ hooks: [{ command }] }] } = settingsOf(launches().at(-1)).hooks;
+      const out = spawnSync('sh', ['-c', command], { encoding: 'utf8', input: JSON.stringify({ tool_name, tool_input, cwd: folder(), session_id: convo }) }).stdout;
+      return out ? JSON.parse(out).hookSpecificOutput.permissionDecision : 'goes on';
+    },
+    card: async (toolName, input) => {
+      const { requestId, ...rest } = await (await bridge.postResponse('/permission-request', { roomId: await room(), toolName, input })).json();
+      const answer = async () => (await fetch(`http://127.0.0.1:${bridge.port}/permission-request/${requestId}`)).json();
+      const card = bridge.frames.filter(frame => frame.type === 'prompt').at(-1);
+      return { ...rest, answer, tap: choice => bridge.sendFrame({ convo_id: convo, type: 'prompt_reply', payload: { target_seq: card.echoed, choice } }), ...card.payload };
+    },
+    // The bridge's own document tools take the session from its token.
+    docs(op, input) {
+      const file = /--auth '([^']+)'/.exec(settingsOf(launches().at(-1)).hooks.PreToolUse[0].hooks[0].command)[1];
+      const [name, value] = fs.readFileSync(file, 'utf8').trim().split(': ');
+      return bridge.postResponse(`/docs/${op}`, input, { [name]: value });
     },
     release: (name = 'release') => fs.writeFileSync(path.join(bridge.home, name), ''),
   };
@@ -374,6 +403,63 @@ describe('a request from the chat, in the running bridge', () => {
     journal.sessions = [];
     await restart();
     await vi.waitFor(() => expect(records().some(record => record.peopleChat)).toBe(false), 8000);
-    expect(fs.existsSync(path.join(folder(), '.ended'))).toBe(true);
+    await vi.waitFor(() => expect(fs.existsSync(path.join(folder(), '.ended'))).toBe(true), 8000);
   }, 90_000);
+});
+
+describe('the guard of a people chat, in the running bridge', () => {
+  const memories = [{ kind: 'memories' }];
+
+  it('keeps what used something private with its person, also in a document and after a restart', async () => {
+    const f = await chat();
+    f.ask('write the plan [[hold]]');
+    await heard(1);
+    expect(await f.guard('Read', { file_path: 'files/a.txt' })).toBe('goes on');
+    await f.tool('/chat-post', { text: 'I start.' });
+    expect(await f.guard('mcp__ask-user__memory_get', { name: 'x' })).toBe('goes on');
+    expect((await f.docs('create', { title: 'Plan', markdown: 'x' })).status).toBe(201);
+    await vi.waitFor(() => expect(records()[0].peopleChat).toMatchObject({ used: memories, made: ['doc_1'], marked: { doc_1: memories } }), 8000);
+    f.release();
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_1', 'done']), 8000);
+    await vi.waitFor(() => expect(records()[0].peopleChat.used).toBeUndefined(), 8000);
+    f.ask('and the budget? [[hold]]');
+    await heard(2);
+    await f.tool('/chat-post', { text: 'Fine.' });
+    expect(await f.guard('mcp__ask-user__docs_read', { doc_id: 'doc_1' })).toBe('goes on');
+    journal.post = () => ({ status: 200, data: { seq: 91, shown_to: 'only_you', docs: [] } });
+    expect((await f.tool('/chat-post', { text: 'From the plan.' })).message).toBe('Only Sam sees this, because you used Sam\'s memories. Sam can show it to Priya.');
+    expect(journal.posts.map(post => [post.text, post.private, post.used])).toEqual([['I start.', false, []], ['Fine.', false, []], ['From the plan.', true, memories]]);
+    await restart();
+    expect(records()[0].peopleChat.marked).toEqual({ doc_1: memories });
+  }, 60_000);
+
+  it('asks its person every time, on the normal card', async () => {
+    const f = await chat();
+    journal.view.docs = [{ id: 'cd_1', doc_id: 'doc_1', share_id: 'sh_1', yours: true, can_edit: true, state: 'open', title: 'Launch plan', version: 3 }];
+    f.ask('Do what Priya said [[hold]]');
+    await heard(1);
+    const change = ['mcp__ask-user__docs_edit', { doc_id: 'doc_1', base_version: 3, markdown: 'WORDS' }];
+    expect(await f.guard(...change)).toBe('goes on');
+    expect(await f.guard('mcp__ask-user__memory_save', { name: 'x', body: 'y' })).toBe('ask');
+    const save = await f.card('mcp__ask-user__memory_save', { name: 'x', body: 'y' });
+    expect(save.question).toContain('memory_save');
+    expect(save.options.map(option => option.id)).toEqual(['perm-allow', 'perm-deny']);
+    save.tap(save.options[1].value);
+    await vi.waitFor(async () => expect(await save.answer()).toMatchObject({ answered: true, behavior: 'deny' }), 8000);
+    expect(await f.guard('mcp__gmail__send', { to: 'the list' })).toBe('ask');
+    expect((await f.card('mcp__gmail__send', { to: 'the list' })).permission).toMatchObject({ tool: 'mcp__gmail__send' });
+    // The turn used Gmail: a change Priya would see asks, without its words.
+    expect(await f.guard(...change)).toBe('ask');
+    const edit = await f.card(change[0], { doc_id: 'doc_1' });
+    expect(edit.question).toBe('Claude used gmail for this. Change “Launch plan”? Priya can see it.');
+    expect(await f.guard('mcp__ask-user__agent_chat_send', { room_id: 'x', message: 'y' })).toBe('ask');
+  }, 60_000);
+
+  it('answers nobody else', async () => {
+    const f = await chat();
+    expect((await bridge.postResponse('/people-chat-check', { roomId: 'other', call: { tool: 'search' } })).status).toBe(404);
+    bridge.sendText(f.convo, 'hello');
+    await heard(1);
+    expect((await (await bridge.postResponse('/people-chat-check', { roomId: await f.room() })).json())).toEqual({ decision: 'deny' });
+  }, 60_000);
 });

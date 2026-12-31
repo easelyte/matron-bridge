@@ -220,10 +220,13 @@ import(${JSON.stringify(path.join(helpers, 'stub-chat-claude.mjs'))}).then(stub 
       socket.on('message', data => {
         const frame = JSON.parse(data.toString());
         frames.push(frame);
-        // A journal sends each saved event back; a released queue card is sent
-        // again and again until it does.
-        if (chatClaude && frame.op === 'publish' && frame.payload?.kind === 'queued_release') {
-          socket.send(JSON.stringify({ kind: 'journal', seq: ++seq, sender: 'agent:box', ts: Date.now(), convo_id: frame.convo_id, type: frame.type, payload: frame.payload }));
+        // A journal sends each saved event back. The bridge sends a released
+        // queue card again after every frame that went out, until it reads that:
+        // not reading for a moment gives it the time to.
+        if (chatClaude && frame.op === 'publish' && (frame.type === 'prompt' || frame.payload?.kind === 'queued_release')) {
+          frame.echoed = ++seq;
+          socket.send(JSON.stringify({ kind: 'journal', seq, sender: 'agent:box', ts: Date.now(), convo_id: frame.convo_id, type: frame.type, payload: frame.payload }));
+          if (frame.type === 'prompt_reply') { socket._socket.pause(); setTimeout(() => socket._socket.resume(), 100); }
         }
         if (frame.op === 'hello') {
           socket.send(JSON.stringify({ kind: 'control', op: 'hello_ok', seq: 0, features: journalFeatures }));

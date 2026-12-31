@@ -14,6 +14,18 @@ export function chatMode(dir) {
 
 const flag = name => process.argv[process.argv.indexOf(name) + 1];
 
+// Asks the first hook before a tool call, as the CLI does.
+function guard(call) {
+  const [{ hooks: [hook] }] = JSON.parse(flag('--settings')).hooks.PreToolUse;
+  return new Promise(resolve => {
+    const child = spawn(hook.command, { shell: true, stdio: ['pipe', 'pipe', 'inherit'] });
+    let out = '';
+    child.stdout.on('data', chunk => { out += chunk; });
+    child.on('close', () => resolve(out ? JSON.parse(out) : null));
+    child.stdin.end(JSON.stringify(call));
+  });
+}
+
 export async function runChatClaude(dir) {
   const mode = chatMode(dir);
   if (process.argv.includes('--version')) { console.log(`${mode.version} (Claude Code)`); process.exit(0); }
@@ -27,6 +39,7 @@ export async function runChatClaude(dir) {
     const ask = async () => (await fetch(`${process.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: 'POST', body: JSON.stringify({ tools: [], messages: seen }) })).text();
     const reply = await ask();
     const { file_path: file } = JSON.parse(JSON.parse(/"partial_json":("(?:[^"\\]|\\.)*")/.exec(reply)[1]));
+    if (mode.check !== 'no-guard') await guard({ tool_name: 'Read', tool_input: { file_path: file }, cwd: process.cwd() });
     seen.push(fs.readFileSync(file, 'utf8'));
     await ask();
     process.exit(mode.check === 'error' ? 1 : 0);

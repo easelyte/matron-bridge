@@ -40,3 +40,13 @@ it('gives the session behind a chat its own tools, and leaves out what belongs e
   expect(reply.content[0].text).toBe('Read.');
   expect(chat.calls.at(-1)).toEqual(['/chat-read', { before: 7, roomId: 'room' }]);
 }, 30_000);
+
+it('asks about a document by its id alone, and only in a chat', async () => {
+  const ask = { name: 'permission_request', arguments: { tool_name: 'mcp__ask-user__docs_edit', input: { doc_id: 'doc_1', base_version: 1, markdown: 'WORDS' } } };
+  const chat = await tools({ BRIDGE_PEOPLE_CHAT_SESSION: '1' }, () => ({ behavior: 'allow' }));
+  // What it asked about is what runs.
+  expect(JSON.parse((await chat.client.callTool(ask)).content[0].text)).toEqual({ behavior: 'allow', updatedInput: ask.arguments.input });
+  expect(chat.calls.at(-1)).toEqual(['/permission-request', { roomId: 'room', toolName: 'mcp__ask-user__docs_edit', input: { doc_id: 'doc_1' } }]);
+  const plain = await tools({}, () => ({ behavior: 'allow' }));
+  expect(JSON.parse((await plain.client.callTool(ask)).content[0].text).behavior).toBe('deny');
+}, 30_000);

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createChatGuard } from '../lib/people-chat-guard.js';
 import { createChatPosts } from '../lib/people-chat-posts.js';
 import { userMessageCause } from '../lib/turn-cause.js';
 
@@ -13,13 +14,15 @@ function setup({ reply = () => ok(), background = [], redact } = {}) {
   };
   const request = vi.fn(async (_method, _path, { body }) => reply(body, request.mock.calls.length));
   const waits = [];
-  const session = { busy: true };
+  const session = { busy: true, peopleChat: { chatId: 'pr_1', peer: 'Priya', kind: 'claude' } };
+  const guard = createChatGuard({ docsOf: async () => [], held: () => posts.heldMarks(session), home: '/home/sam' });
   const posts = createChatPosts({
-    work, request, convoIdFor: () => 'convo', names: () => ({ me: 'Sam', peer: 'Priya' }), log: { warn: vi.fn() },
+    guard, work, request, convoIdFor: () => 'convo', names: () => ({ me: 'Sam', peer: 'Priya' }), log: { warn: vi.fn() },
     hasBackground: vi.fn(async () => background.shift() ?? false), wait: ms => new Promise(resolve => { waits.push({ ms, resolve }); }), ...(redact ? { redact } : {}),
   });
   return {
     posts, session, waits, request,
+    use: tool => guard.check(session, { tool }),
     say: text => posts.said(session, text),
     post: input => posts.post(session, input),
     end(options) { const over = posts.turnEnded(session, options); session.busy = false; return over; },
@@ -84,6 +87,45 @@ describe('chat_post', () => {
       await f.end();
       expect(f.sent().at(-1)).toMatchObject(LAST);
     }
+  });
+});
+
+describe('what a turn used that is private', () => {
+  it('keeps every post of the turn with its person, and says why', async () => {
+    const f = setup({ reply: body => ok({ shown_to: body.private ? 'only_you' : 'both' }) });
+    await f.post({ text: 'I look it up.' });
+    await f.use('memory_get');
+    expect((await f.post({ text: 'Here it is.' })).body.message).toBe('Only Sam sees this, because you used Sam\'s memories. Sam can show it to Priya.');
+    expect(f.sent().map(body => [body.private, body.why, body.used, body.to])).toEqual([[false, null, [], 'chat'], [true, 'private', [{ kind: 'memories' }], 'chat']]);
+    await f.end();
+    f.begin('cw_2');
+    expect((await f.post({ text: 'And this?' })).body.message).toBe('Posted. Both can see it.');
+  });
+
+  it('marks its last words too', async () => {
+    const f = setup();
+    await f.use('search');
+    f.say('Found.');
+    await f.end();
+    expect(f.sent()[0]).toMatchObject({ ...LAST, private: true, used: [{ kind: 'search' }] });
+  });
+
+  it('holds on for as long as something of the turn still runs', async () => {
+    const f = setup({ background: [true, true] });
+    await f.use('item_get');
+    await f.post({ text: 'Started.' });
+    const over = f.end();
+    expect(f.ended()).toEqual([[['cw_1'], 'done']]);
+    f.begin('cw_2');
+    await f.post({ text: 'Meanwhile.' });
+    expect(f.sent()[1]).toMatchObject({ private: true, used: [{ kind: 'tracker' }] });
+    await vi.waitFor(() => expect(f.waits).toHaveLength(1));
+    f.waits[0].resolve();
+    await vi.waitFor(() => expect(f.waits).toHaveLength(2));
+    f.waits[1].resolve();
+    await over;
+    await f.post({ text: 'Later.' });
+    expect(f.sent()[2]).toMatchObject({ private: false, used: [] });
   });
 });
 

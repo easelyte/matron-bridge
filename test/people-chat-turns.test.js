@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { chatLine, createChatTurns, quotedTitle, visibleText } from '../lib/people-chat-turns.js';
+import { quotedTitle, visibleText } from '../lib/people-chat-text.js';
+import { chatLine, createChatTurns } from '../lib/people-chat-turns.js';
 
 const names = { me: 'Sam', peer: 'Priya' };
 const doc = (more = {}) => ({ id: 'cd_1', doc_id: 'doc_1', share_id: 'sh_1', yours: true, can_edit: true, state: 'open', title: 'Launch plan', version: 3, updated_at: 1, last_by: 'peer_agent', ...more });

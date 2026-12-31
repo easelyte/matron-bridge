@@ -7,7 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { SECRET_CONTEXT_MAX_LENGTH } from './lib/secret-context.js';
 import { resolvePermissionTimeoutMs, classifyPermissionPostResponse, permissionInputRefusal } from './lib/permission-prompt.js';
-import { DOCS_GOOGLE_REVIEW_UNCONFIRMED, DOCS_SHARED_UNCONFIRMED, DOCS_SHARE_UNCONFIRMED, DOCS_UNCONFIRMED } from './lib/docs-tools.js';
+import { isDocsTool, DOCS_GOOGLE_REVIEW_UNCONFIRMED, DOCS_SHARED_UNCONFIRMED, DOCS_SHARE_UNCONFIRMED, DOCS_UNCONFIRMED } from './lib/docs-tools.js';
 import { formatBox } from './lib/agent-boxes-format.js';
 import { formatUsageHistory } from './lib/usage-history-tool.js';
 import { itemLine, formatItemList, formatItemDetail, formatCommentAck, formatHandoverAck, withImageWarnings, withStepUpNote, withMultiSelectNote, withRecommendationNote } from './lib/items-format.js';
@@ -152,13 +152,16 @@ server.tool(
     // The card shows the whole input and "Allow once" releases exactly that
     // input, so a call the card could only show in part is refused here,
     // before any card is minted.
-    const refusal = permissionInputRefusal(tool_name, input ?? {});
+    // In a people chat the bridge asks about a document by its title alone:
+    // its text goes on no card, and isn't sent.
+    const doc = chatSession && isDocsTool(tool_name);
+    const refusal = doc ? null : permissionInputRefusal(tool_name, input ?? {});
     if (refusal) return deny(refusal);
     try {
       const postRes = await bridgeFetch(`${BRIDGE_API}/permission-request`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ roomId: ROOM_ID, toolName: tool_name, input: input ?? {} }),
+        body: JSON.stringify({ roomId: ROOM_ID, toolName: tool_name, input: doc ? { doc_id: input?.doc_id } : input ?? {} }),
         signal: AbortSignal.timeout(BRIDGE_FETCH_TIMEOUT_MS),
       });
       if (!postRes.ok) {

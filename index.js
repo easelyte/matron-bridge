@@ -283,6 +283,7 @@ import { chatWorkFeatures, createChatWork } from './lib/chat-work.js';
 import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime, peopleChatWorkEnabled } from './lib/people-chat-bridge.js';
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
 import { chatIdOfFolder, chatPrompt, chatTitle, endChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
+import { claudeCall } from './lib/people-chat-call-claude.js';
 import { CHAT_SESSION_ROUTES, createChatTurns } from './lib/people-chat-turns.js';
 import { chatSettings, createStartCheck, START_ARGS, START_ENV } from './lib/people-chat-session-claude.js';
 import { createPeopleChatBlockedCard, createPeopleChatSignInCard } from './lib/people-chat-sign-in.js';
@@ -1849,8 +1850,17 @@ const chatTurns = createChatTurns({
   work: chatWork, convoIdFor: journalConvoIdFor,
   request: createJournalRequester({ baseUrl: journalHttpBase, token: _journalToken }),
   route: routeChatRequest,
+  save: session => persistSession(session.roomId, session.claudeSessionId, session.workdir, session.originRoomId),
+  // Its folder, what was downloaded for it, and what the CLI saved of it.
+  ownFolders: session => [session.workdir, sessionDownloadDir(session, { mkdir: false }), sessionTranscriptPath(session.claudeSessionId, session.workdir)?.replace(/\.jsonl$/, '')].filter(Boolean),
   hasBackground: async session => sessionHasBackgroundWork(session, await readProcessTableAsync()),
 });
+// A document the agent of a people chat made or changed may be private; one
+// whose save wasn't confirmed counts as changed.
+function noteChatDoc(session, op, input, result) {
+  const id = op === 'create' ? result?.doc?.id : ['edit', 'shared-edit'].includes(op) ? input?.doc_id : null;
+  if (session?.peopleChat && typeof id === 'string') chatTurns.docSaved(session, id, { created: op === 'create' });
+}
 // The last words of the turn and the state of its requests, once it is over.
 // Called before a queued message can start the next one.
 function endChatTurn(session, event, causes) {
@@ -3890,7 +3900,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     '--mcp-config', printMcp.path,
     // Additive inline settings: the bridge's hooks (and, when gated, the MCP
     // permission gate hook) merge with the on-disk settings, which all load.
-    '--settings', JSON.stringify(inChatFolder ? chatSettings(printSettings) : printSettings),
+    '--settings', JSON.stringify(inChatFolder ? chatSettings(printSettings, peopleChat && { hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) }) : printSettings),
     ...(inChatFolder ? START_ARGS : []),
   ];
   const printModel = options.model === null
@@ -16524,6 +16534,7 @@ const apiServer = createServer(async (req, res) => {
         // Use the authenticated caller alone, including when legacy loopback
         // auth is disabled. A foreign Allow once cannot open these routes.
         const { status, body: result } = await docsHandlers(docsRoute[1], apiCaller, data);
+        noteChatDoc(sessions.get(apiCaller?.roomId), docsRoute[1], data, result);
         res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(result === undefined ? undefined : JSON.stringify(result));
         return;
@@ -16573,6 +16584,15 @@ const apiServer = createServer(async (req, res) => {
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(foreignHookOutput(d)));
+        return;
+      }
+      // The guard of a people chat's session (lib/people-chat-guard.js): its
+      // hook asks before every tool call. No such session: no answer.
+      if (url.pathname === '/people-chat-check') {
+        const checked = sessions.get(data.roomId);
+        const answer = checked?.peopleChat ? await chatTurns.check(checked, data.call) : null;
+        res.writeHead(answer ? 200 : 404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(answer ?? { error: 'No people chat session for roomId' }));
         return;
       }
       // Second layer: a session in a foreign turn reaches only the routes its
@@ -16723,6 +16743,10 @@ const apiServer = createServer(async (req, res) => {
           snapshot: permSession.permissionSnapshot,
           toolName,
         });
+        // In a people chat some calls are the person's to allow every time.
+        const chatGuard = permSession.peopleChat ? await chatTurns.check(permSession, claudeCall({ tool_name: toolName, tool_input: input })) : null;
+        const chatAsks = chatGuard?.decision === 'ask';
+        if (chatAsks && outcome.kind === 'allow') outcome.kind = 'card';
         // An interactive session's hook (lib/permission-hook-cover.js): an
         // allow or deny here is its answer; a card means it now polls.
         notePermissionHook(roomId, { answered: outcome.kind === 'allow' || outcome.kind === 'deny' });
@@ -16742,7 +16766,7 @@ const apiServer = createServer(async (req, res) => {
         // The card shows the whole input or none is sent (the same rule the
         // MCP tool applies before it calls here): an approval always covers
         // exactly what the user read.
-        const inputRefusal = permissionInputRefusal(toolName, input);
+        const inputRefusal = chatGuard?.question ? null : permissionInputRefusal(toolName, input);
         if (inputRefusal) {
           notePermissionHook(roomId, { answered: true });
           res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -16751,7 +16775,8 @@ const apiServer = createServer(async (req, res) => {
         }
         const { id: permRequestId } = permissionRegistry.create({ roomId, toolName });
         const card = renderPermissionCard({ toolName, input });
-        const { buttons: permBtns, mode: permMode } = permissionButtons(permRequestId, toolName);
+        if (chatGuard?.question) Object.assign(card, { plain: chatGuard.question, permission: { tool: toolName, input: chatGuard.question } });
+        const { buttons: permBtns, mode: permMode } = permissionButtons(permRequestId, toolName, { always: !chatAsks });
         try {
           await sendButtonMessage(roomId, card.plain, permBtns, permMode, {
             question: card.plain, options: permBtns, mode: permMode, permission: card.permission,
