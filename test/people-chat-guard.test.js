@@ -124,6 +124,22 @@ describe('what asks every time', () => {
     expect(judge(tool('docs_shared_edit', { doc_id: 'sh_9' }), { used }).question).toContain('Its owner can see it.');
   });
 
+  it('every change the other person can see, in a chat at its strictest', () => {
+    const strict = { level: 'strict' };
+    expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), strict)).toEqual({ decision: 'ask', used: [], question: 'Change “Launch plan”? Priya can see it.' });
+    expect(judge(tool('docs_shared_edit', { doc_id: 'sh_2' }), strict).question).toBe('Change “Budget”? Priya can see it.');
+    expect(judge(codexCall({ tool_name: 'mcp__ask_user__docs_edit', tool_input: { doc_id: 'doc_1' }, cwd: CHAT }), { ...strict, kind: 'codex' }).decision).toBe('ask');
+    expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), { ...strict, used: [{ kind: 'files' }] }).question).toBe('Claude used private files for this. Change “Launch plan”? Priya can see it.');
+    expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), { ...strict, docs: null }).decision).toBe('ask');
+    // One that only its person can open goes on, one shared from its own window doesn't.
+    for (const doc_id of ['doc_3', 'doc_9']) {
+      expect(judge(tool('docs_edit', { doc_id }), { ...strict, shared: { shared: false } })).toEqual({ decision: 'allow', used: [] });
+      for (const shared of [true, null]) expect(judge(tool('docs_edit', { doc_id }), { ...strict, shared: { shared } }).question).toBe('Change the document? Somebody else may see it.');
+    }
+    expect(judge(tool('docs_create', { title: 'x' }), strict).decision).toBe('allow');
+    for (const level of ['open', 'careful']) expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), { level }).decision).toBe('allow');
+  });
+
   it.each(['item_create', 'item_comment', 'item_close', 'item_reopen', 'item_handover', 'item_decline', 'item_move', 'milestone_post', 'mission_start', 'mission_create', 'mission_update', 'mission_status', 'mission_close', 'project_create', 'project_update', 'project_status', 'project_close'])('%s, after something private, when somebody else can read it', name => {
     const used = [{ kind: 'memories' }];
     const kind = name.startsWith('item') ? 'task' : name.startsWith('project') ? 'project' : 'mission';
@@ -188,6 +204,17 @@ describe('the marks of a session', () => {
     f.docsOf.mockImplementation(async () => [{ ...notes, state: 'open' }]);
     await f.check('search');
     expect((await f.check('docs_edit', { doc_id: 'doc_3' })).question).toContain('Change “Notes”?');
+  });
+
+  it('look again too, and ask whether it is shared, in a chat at its strictest', async () => {
+    const f = setup();
+    f.session._chatView = { docs: [notes] };
+    const edit = level => f.guard.check(f.session, tool('docs_edit', { doc_id: 'doc_3' }), level);
+    expect((await edit('open')).decision).toBe('allow');
+    expect(f.docsOf).not.toHaveBeenCalled();
+    expect((await edit('strict')).decision).toBe('allow');
+    f.docsOf.mockImplementation(async () => [{ ...notes, state: 'open' }]);
+    expect((await edit('strict')).question).toBe('Change “Notes”? Priya can see it.');
   });
 
   it('stay on a document that was made or changed with something private', async () => {

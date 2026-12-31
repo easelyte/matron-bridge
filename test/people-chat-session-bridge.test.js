@@ -20,7 +20,7 @@ afterEach(async () => {
 const lines = name => { try { return fs.readFileSync(path.join(bridge.home, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };
 const launches = () => lines('launches');
 const hellos = () => bridge.frames.filter(frame => frame.op === 'hello');
-const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toContain('people_chat_session'), 8000);
+const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toEqual(expect.arrayContaining(['people_chat_session', 'people_chat_levels'])), 8000);
 const folder = () => path.join(bridge.home, '.matron-people-chats', 'pr_sample');
 const records = () => Object.values(JSON.parse(fs.readFileSync(path.join(bridge.home, '.claude-matrix-sessions.json'), 'utf8')));
 // What the apps show for a conversation: the last state its row was given.
@@ -337,7 +337,7 @@ describe('the session behind a people chat, in the running bridge', () => {
   it('offers nothing without the switch, or with Codex as the agent there', async () => {
     await setup({ env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' } });
     expect(await start()).toMatchObject({ ok: false });
-    expect(hellos().flatMap(hello => hello.features).filter(name => name.startsWith('people_chat_session'))).toEqual([]);
+    expect(hellos().flatMap(hello => hello.features).filter(name => /^people_chat_(session|levels)/.test(name))).toEqual([]);
     expect(fs.existsSync(path.join(bridge.home, 'checks'))).toBe(false);
   }, 60_000);
 
@@ -448,6 +448,8 @@ describe('a turn on the other person\'s request, in the running bridge', () => {
     await heard(2);
     await idle();
     expect(await limited(f)).toBe(false);
+    // Nothing takes the first one up any more.
+    await vi.waitFor(() => expect(records().find(record => record.peopleChat).peopleChat).not.toHaveProperty('cut'), 8000);
     f.ask('once more [[hold]]', { by: 'peer' });
     await heard(3);
     // The process is gone, the bridge starts it again.
@@ -456,6 +458,23 @@ describe('a turn on the other person\'s request, in the running bridge', () => {
     await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.alive)).toBe(true), 8000);
     expect(await limited(f)).toBe(true);
   }, 90_000);
+
+  it('keeps them for a tap on Carry on, also after the person wrote', async () => {
+    const f = await chat({ env: { MATRON_RESTART_AUTO_CARRY_ON: '0' } });
+    f.ask('count them [[hold]]', { by: 'peer' });
+    await heard(1);
+    await vi.waitFor(() => expect(records().find(record => record.peopleChat).peopleChat.by).toBe('peer'), 8000);
+    await restart();
+    const card = await vi.waitFor(() => { const found = bridge.frames.find(frame => frame.type === 'prompt'); expect(found?.echoed).toBeTruthy(); return found; }, 8000);
+    bridge.sendText(f.convo, 'my own words');
+    await heard(2);
+    await idle();
+    expect(records().find(record => record.peopleChat).peopleChat).toMatchObject({ cut: true });
+    bridge.sendFrame({ convo_id: f.convo, type: 'prompt_reply', payload: { target_seq: card.echoed, choice: card.payload.options[0].value } });
+    await vi.waitFor(() => expect(lines('heard').at(-1)).toMatch(/^carry on/), 8000);
+    await idle();
+    await vi.waitFor(() => expect(records().find(record => record.peopleChat).peopleChat).not.toHaveProperty('cut'), 8000);
+  }, 60_000);
 
   it('keeps them when the CLI was opening a turn of its own just then', async () => {
     const f = await chat();
@@ -498,6 +517,12 @@ describe('the level of a chat, in the running bridge', () => {
     journal.post = () => ({ status: 200, data: { seq: 91, shown_to: 'only_you', docs: [] } });
     expect((await f.tool('/chat-post', { text: 'Done.', level: 'open' })).message).toContain('with a tap');
     expect(journal.posts.at(-1)).toMatchObject({ to: 'only_you', why: 'strict' });
+    // What the other person can open is changed with a tap, too.
+    journal.view.docs = [{ id: 'cd_1', doc_id: 'doc_1', share_id: 'sh_1', yours: true, can_edit: true, state: 'open', title: 'Plan', version: 1 }];
+    journal.docs.doc_2 = { id: 'doc_2', title: 'Notes', version: 1 };
+    const change = id => f.guard('mcp__ask-user__docs_edit', { doc_id: id, base_version: 1, markdown: 'x' });
+    expect([await change('doc_1'), await change('doc_2')]).toEqual(['ask', 'goes on']);
+    expect((await f.card('mcp__ask-user__docs_edit', { doc_id: 'doc_1' })).question).toBe('Change “Plan”? Priya can see it.');
     journal.view.level = 'open';
     expect(await may()).toEqual(['deny', 'deny', 'goes on']);
     await over();

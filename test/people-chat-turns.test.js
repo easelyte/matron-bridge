@@ -165,6 +165,18 @@ describe('chat_read', () => {
     expect(body.message).toContain('chat_read after 42');
   });
 
+  it('makes the turn private when it showed what stayed with its person', async () => {
+    const posts = async shown => {
+      const f = setup({ reply: path => ({ status: 200, data: path.includes('messages') ? { messages: shown, more: false } : path.endsWith('/chat') ? view : { seq: 50, shown_to: 'both', docs: [] } }) });
+      Object.assign(f.session, { busy: true, currentTurn: { causes: [{ kind: 'other', ref: 'convo:5' }] } });
+      await f.turns.tool(f.session, '/chat-read', {});
+      await f.turns.tool(f.session, '/chat-post', { text: 'The offer is 40k.', to: 'other_person' });
+      return f.request.mock.calls.at(-1)[2].body;
+    };
+    expect(await posts(messages)).toMatchObject({ private: true, why: 'private', used: [{ kind: 'connector', name: 'private messages of this chat' }] });
+    expect(await posts(messages.slice(0, 1))).toMatchObject({ private: false, used: [] });
+  });
+
   it('reads older ones, and says when it can\'t', async () => {
     const f = setup({ reply: path => (path.includes('before=41') ? { status: 200, data: { messages, more: true } } : { status: 503, data: {} }) });
     expect((await f.turns.tool(f.session, '/chat-read', { before: 41 })).body.message).toContain('chat_read before 41');

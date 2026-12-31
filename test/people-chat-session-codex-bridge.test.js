@@ -21,7 +21,7 @@ afterEach(async () => {
 const lines = name => { try { return fs.readFileSync(path.join(bridge.home, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };
 const launches = () => lines('launches');
 const hellos = () => bridge.frames.filter(frame => frame.op === 'hello');
-const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toContain(FEATURE), 15_000);
+const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toEqual(expect.arrayContaining([FEATURE, 'people_chat_levels'])), 15_000);
 const folder = () => path.join(bridge.home, '.matron-people-chats', 'pr_sample');
 const records = () => Object.values(JSON.parse(fs.readFileSync(path.join(bridge.home, '.claude-matrix-sessions.json'), 'utf8')));
 const said = () => bridge.frames.filter(frame => frame.op === 'publish').map(frame => JSON.stringify(frame.payload)).join('\n');
@@ -497,6 +497,7 @@ describe('a turn on the other person\'s request, with Codex in the running bridg
     const over = async () => { f.release(); await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000); };
     expect((await turn('open')).config).not.toHaveProperty('web_search');
     await over();
+    let cards = 0;
     for (const level of ['strict', undefined]) {
       expect(await turn(level)).toMatchObject({ sandbox: 'read-only', approvalPolicy: 'never', config: { web_search: 'disabled', 'features.shell_tool': false } });
       journal.level = 'open';
@@ -504,13 +505,18 @@ describe('a turn on the other person\'s request, with Codex in the running bridg
       expect(await f.guard('mcp__ask_user__chat_post', { text: 'x' })).toBe('goes on');
       await f.post('Hello.');
       expect(journal.posts.at(-1).to).toBe('only_you');
+      // A change the other person can see waits for a tap.
+      journal.docs = [{ id: 'cd_1', doc_id: 'doc_1', share_id: 'sh_1', yours: true, can_edit: true, state: 'open', title: 'Plan', version: 1 }];
+      const change = f.guard('mcp__ask_user__docs_edit', { doc_id: 'doc_1' });
+      await f.tap(++cards, 0);
+      expect(await change).toBe('goes on');
       await over();
     }
     const careful = await turn('careful');
     expect(careful).toMatchObject({ approvalPolicy: 'on-request', config: { web_search: 'disabled' } });
     expect(careful.config).not.toHaveProperty(['features.shell_tool']);
     const waits = f.guard('Bash', { command: 'ls' });
-    await f.tap(1, 0);
+    await f.tap(++cards, 0);
     expect(await waits).toBe('goes on');
     await over();
     expect((await turn('open')).config).not.toHaveProperty('web_search');

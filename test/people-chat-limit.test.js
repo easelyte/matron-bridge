@@ -9,7 +9,7 @@ import { decide } from '../lib/people-chat-guard.js';
 import { strictest } from '../lib/people-chat-limit.js';
 import { withoutMentions } from '../lib/people-chat-text.js';
 import { createChatTurns } from '../lib/people-chat-turns.js';
-import { bridgeCause, cause, isPeerRequest, ownTurnBatchSize, ownTurnMustWait, markOwnTurn, plainCause, spawnedCause, userMessageCause } from '../lib/turn-cause.js';
+import { bridgeCause, cause, isPeerRequest, ownTurnBatchSize, ownTurnMustWait, markOwnTurn, plainCause, spawnedCause, takesUp, userMessageCause } from '../lib/turn-cause.js';
 
 let home; let folder; let received;
 beforeEach(() => {
@@ -112,12 +112,12 @@ describe('a chat at its strictest', () => {
     expect(strict(call(name, input, { agent_id: 'a1' })).decision).toBe('deny');
   });
   it('has the documents and the folder, also with Codex, and nothing on the other person\'s request', () => {
-    const allowed = [...['docs_create', 'docs_edit', 'chat_post', 'chat_read'].map(name => tool(name)), call('Write', { file_path: 'a.txt' }), call('Read', { file_path: 'plan.txt' })];
+    const allowed = [...['docs_create', 'chat_post', 'chat_read'].map(name => tool(name)), tool('docs_edit', { doc_id: 'doc_1' }), call('Write', { file_path: 'a.txt' }), call('Read', { file_path: 'plan.txt' })];
     for (const what of allowed) {
-      expect(strict(what).decision).toBe('allow');
+      expect(strict(what, { made: ['doc_1'], shared: { shared: false } }).decision).toBe('allow');
       expect(strict(what, { by: 'peer' })).toEqual({ decision: 'deny', reason: 'Your user doesn\'t let you work on requests from Priya in this chat.', used: [] });
     }
-    expect(strict(codexCall({ tool_name: 'mcp__ask_user__docs_edit', tool_input: {} }), { kind: 'codex' }).decision).toBe('allow');
+    expect(strict(codexCall({ tool_name: 'mcp__ask_user__docs_edit', tool_input: { doc_id: 'doc_1' } }), { kind: 'codex', shared: { shared: false } }).decision).toBe('allow');
     for (const tool_name of ['Bash', 'apply_patch', 'spawn_agent', 'mcp__linear__list']) expect(strict(codexCall({ tool_name, tool_input: { command: 'ls' }, cwd: folder }), { kind: 'codex' }).decision).toBe('deny');
     expect(strict(call('Read', { file_path: `${home}/secret.txt` })).decision).toBe('deny');
   });
@@ -271,9 +271,32 @@ describe('the limits of a turn', () => {
     after.begin(MINE); expect(await after.bash()).toBe('allow');
     // Cut off as well: it is their own turn that goes on.
     const again = after.restart();
-    again.begin(bridgeCause('restart')); expect(await again.bash()).toBe('allow'); void again.end();
+    again.begin(bridgeCause('restart')); expect(await again.bash()).toBe('allow'); void again.end({ waits: true });
     again.begin(bridgeCause('auto_resume')); expect(await again.bash()).toBe('deny'); void again.end();
     again.begin(bridgeCause('auto_resume')); expect(await again.bash()).toBe('allow');
+  });
+
+  it('are over with the person\'s own turn when nothing takes the other one up again', async () => {
+    const f = setup(); f.begin(PEER);
+    const after = f.restart();
+    after.begin(MINE); expect(await after.bash()).toBe('allow');
+    expect(after.session.peopleChat).toMatchObject({ cut: true });
+    void after.end();
+    expect(after.session.peopleChat).not.toHaveProperty('cut');
+    after.begin(plainCause('reminder')); expect(await after.bash()).toBe('allow');
+  });
+
+  it('stay when the turn that goes on is made of two', async () => {
+    const f = setup(); f.begin(PEER); void f.end({ goesOn: true });
+    // First the bridge has it compacted, then it goes on.
+    f.begin(null); expect(await f.bash()).toBe('deny'); void f.end({ waits: true });
+    f.begin(null); expect(await f.bash()).toBe('deny'); void f.end();
+    f.begin(plainCause('reminder')); expect(await f.bash()).toBe('allow');
+  });
+
+  it('wait for what the bridge itself takes up, not for the rest of the queue', () => {
+    for (const causes of [null, undefined, [], [bridgeCause('crash_recovery')], [cause('carry_on')], [MINE, bridgeCause('restart_note')]]) expect(takesUp(causes)).toBe(true);
+    for (const causes of [[MINE], [PEER], [plainCause('reminder')], [plainCause('other')]]) expect(takesUp(causes)).toBe(false);
   });
 
   it('go with a request that never reached the agent', async () => {

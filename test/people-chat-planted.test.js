@@ -50,6 +50,12 @@ it('finds a repository in the folder that runs something', () => {
   git('config', 'core.fsmonitor', 'touch x');
   expect(found()).toBe(path.join(folder, '.git/config'));
   git('config', '--unset', 'core.fsmonitor');
+  // On the line of its section, as Git takes it too.
+  const config = path.join(folder, '.git', 'config');
+  const plain = fs.readFileSync(config, 'utf8');
+  fs.writeFileSync(config, `${plain}[core] fsmonitor = touch x\n`);
+  expect(found()).toBe(config);
+  fs.writeFileSync(config, plain);
   put(path.join(folder, '.git/hooks/pre-commit'));
   expect(found()).toBe(path.join(folder, '.git/hooks/pre-commit'));
   fs.rmSync(path.join(folder, '.git'), { recursive: true });

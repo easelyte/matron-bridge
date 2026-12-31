@@ -242,7 +242,7 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, replyRelayedFor, userMessageCause, itemCause, plainCause, noteInputRead, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, replyRelayedFor, userMessageCause, itemCause, plainCause, noteInputRead, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn, takesUp } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
@@ -285,7 +285,7 @@ import { chatWorkFeatures, createChatWork } from './lib/chat-work.js';
 import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime, peopleChatWorkEnabled } from './lib/people-chat-bridge.js';
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
 import { plantedWords } from './lib/people-chat-planted.js';
-import { chatPrompt, chatRestartWords, chatsRoot, chatTitle, endChatFolder, instructionsFor, isChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
+import { chatPrompt, chatRestartWords, chatsRoot, chatTitle, endChatFolder, instructionsFor, isChatFolder, LEVELS_FEATURE, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
 import { claudeCall, ranCalls } from './lib/people-chat-call-claude.js';
 import { codexCall } from './lib/people-chat-call-codex.js';
 import { createTrackerShares } from './lib/people-chat-tracker.js';
@@ -1851,6 +1851,8 @@ const CHAT_SESSION_KIND = peopleChatSessionKind();
 // The chats this boot takes up again by itself (publishRestartCarryOnCards),
 // and when that is decided: their running request is not lost.
 const restartCarryOnConvos = new Set();
+// Of those and the ones with a card, the chats nothing took up yet.
+const restartTakeUps = new Set();
 let restartCarryOnIsDecided;
 const restartCarryOnDecided = new Promise(resolve => { restartCarryOnIsDecided = resolve; });
 const chatWork = createChatWork({
@@ -1897,11 +1899,18 @@ function noteChatDoc(session, op, input, result, saved) {
   const id = op === 'create' ? result?.doc?.id : ['edit', 'shared-edit'].includes(op) ? input?.doc_id : null;
   if (session?.peopleChat && typeof id === 'string') chatTurns.docSaved(session, id, { created: op === 'create' });
 }
+// Whether the bridge, or a tap on its card, may still take up a turn of this
+// chat that was cut off.
+function chatWaits(session) {
+  const convoId = journalConvoIdFor(session);
+  return !!session._autoResume || session._crashRecoveryPendingUntil > Date.now() || restartTakeUps.has(convoId) || waitingRestartAutoCarryOn.has(convoId)
+    || (session.queuedMessages ?? []).some(entry => takesUp(entry?.cause));
+}
 // The last words of the turn and the state of its requests, once it is over.
 // Called before a queued message can start the next one.
 function endChatTurn(session, event, causes) {
   if (!session.peopleChat) return;
-  Promise.resolve(chatTurns.turnEnded(session, { causes, goesOn: !!session._autoResume, ...CHAT_OUTCOMES[session.peopleChat.kind](event) }))
+  Promise.resolve(chatTurns.turnEnded(session, { causes, goesOn: !!session._autoResume, waits: chatWaits(session), ...CHAT_OUTCOMES[session.peopleChat.kind](event) }))
     .catch(() => console.warn('Could not finish a people chat turn.'));
 }
 // The person's own words from a people chat, the way of any message they type.
@@ -1925,7 +1934,7 @@ const chatMayStart = chat => chat.kind === CHAT_SESSION_KIND && chatStartCheck.p
 // instructions: looked at before every start (lib/people-chat-planted.js).
 const chatPlanted = ({ chatId }) => (chatId && fs.existsSync(path.join(chatsRoot(), chatId)) ? plantedWords(path.join(chatsRoot(), chatId), { home: os.homedir() }) : null);
 const chatSessionsChecked = () => (CHAT_SESSION_KIND === null ? null : chatStartCheck.ensure());
-const chatSessionHelloFeatures = () => (CHAT_SESSION_KIND !== null && chatStartCheck.offers() && RAW_MCP_CONFIG.mcpServers?.['ask-user']?.command ? [SESSION_FEATURES[CHAT_SESSION_KIND]] : []);
+const chatSessionHelloFeatures = () => (CHAT_SESSION_KIND !== null && chatStartCheck.offers() && RAW_MCP_CONFIG.mcpServers?.['ask-user']?.command ? [SESSION_FEATURES[CHAT_SESSION_KIND], LEVELS_FEATURE] : []);
 const CHAT_NOT_CHECKED = 'Your agent for this chat can\'t start safely with the installed CLI. A newer version may help.';
 const CHAT_MOVED = 'Your agent for this chat is another one on this computer now. Write to it in the chat with the other person.';
 const chatCantStart = chat => (chat.kind !== CHAT_SESSION_KIND && CHAT_SESSION_KIND !== null ? CHAT_MOVED : chatPlanted(chat) ?? CHAT_NOT_CHECKED);
@@ -12975,6 +12984,7 @@ async function carryOnConvo(convoId, session, _sendReply, text = 'carry on', res
       return false;
     }
     const result = await journalRouteTextToSession(target, text, { bridgeOrigin: true, causes, keepRestartBudget });
+    if (result !== false) restartTakeUps.delete(convoId);
     return result !== false;
   } catch (e) {
     console.warn(`[inflight] carry-on delivery failed for convo=${convoId}: ${e.message}`);
@@ -18946,6 +18956,7 @@ async function deliverRestartNote(note) {
     const result = await journalRouteTextToSession(target,
       restartNoteTurnText(note.text, note.ageMs, frameSafeBody, note.interrupted),
       { bridgeOrigin: true, causes: mergeCauses([bridgeCause('restart_note'), note.causes]) });
+    if (result !== false) restartTakeUps.delete(note.convoId);
     return result !== false;
   } catch (e) {
     try { console.warn(`[restart-note] delivery to convo=${note.convoId} failed: ${e?.message ?? e}`); } catch { /* logging must never throw */ }
@@ -19037,7 +19048,7 @@ function publishRestartCarryOnCards() {
     halted: () => shuttingDown,
   });
   restartNoteDelivery.start(noteResult.deliveries, taken, noteResult.held);
-  for (const { convoId } of noteResult.deliveries) restartCarryOnConvos.add(convoId);
+  for (const { convoId } of noteResult.deliveries) { restartCarryOnConvos.add(convoId); restartTakeUps.add(convoId); }
   if (!stale.length) return;
   // The previous process's self-restart onto new code cut these turns off;
   // with the option on they carry on by themselves (lib/code-update-restart.js
@@ -19061,7 +19072,7 @@ function publishRestartCarryOnCards() {
     }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS);
   }
   const autoSet = new Set(autoResumable);
-  for (const { convoId } of autoResumable) restartCarryOnConvos.add(convoId);
+  for (const { convoId } of autoResumable) { restartCarryOnConvos.add(convoId); restartTakeUps.add(convoId); }
   // Everything the stamp does not own was cut off by a restart nobody
   // planned. Those carry on by themselves as well, one after another, unless
   // the bridge keeps dying (lib/restart-auto-carry-on.js).
@@ -19094,6 +19105,7 @@ function publishRestartCarryOnCards() {
       // The card says it all: its request is not reported lost as well.
       if (chat) {
         restartCarryOnConvos.add(rec.convoId);
+        restartTakeUps.add(rec.convoId);
         chatWork.offered(rec.convoId);
       }
     }
