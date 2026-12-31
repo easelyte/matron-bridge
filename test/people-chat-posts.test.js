@@ -148,7 +148,12 @@ describe('what a turn used that is private', () => {
     expect(f.sent()[0]).toMatchObject({ ...LAST, private: true, used: [{ kind: 'search' }] });
   });
 
-  it('holds on for as long as something of the turn still runs', async () => {
+  // Lets the time pass that a held turn waits.
+  async function pass(f, count) {
+    for (let n = f.waits.length ? f.waits.length : 1; n <= count; n++) { await vi.waitFor(() => expect(f.waits).toHaveLength(n)); f.waits[n - 1].resolve(); }
+  }
+
+  it('holds on for as long as something of the turn still runs, and to the end of a turn that began meanwhile', async () => {
     const f = setup({ background: [true, true] });
     await f.use('item_get');
     await f.post({ text: 'Started.' });
@@ -156,18 +161,57 @@ describe('what a turn used that is private', () => {
     expect(f.ended()).toEqual([[['cw_1'], 'done']]);
     f.begin('cw_2');
     await f.post({ text: 'Meanwhile.' });
-    expect(f.sent()[1]).toMatchObject({ private: true, used: [{ kind: 'tracker' }] });
+    await pass(f, 3);
+    await over;
+    await f.post({ text: 'Later.' });
+    expect(f.sent().slice(1).map(body => [body.private, body.used])).toEqual([[true, [{ kind: 'tracker' }]], [true, [{ kind: 'tracker' }]]]);
+    await f.end();
+    f.begin('cw_3');
+    await f.post({ text: 'Another turn.' });
+    expect(f.sent().at(-1)).toMatchObject({ private: false, used: [] });
+  });
+
+  it('go on to the turn that begins because the work is over', async () => {
+    const f = setup({ background: [true] });
+    await f.use('search');
+    await f.post({ text: 'Started.' });
+    const over = f.end();
     await vi.waitFor(() => expect(f.waits).toHaveLength(1));
     f.waits[0].resolve();
     await vi.waitFor(() => expect(f.waits).toHaveLength(2));
+    f.begin();
     f.waits[1].resolve();
     await over;
-    await f.post({ text: 'Later.' });
-    expect(f.sent()[2]).toMatchObject({ private: false, used: [] });
+    await f.post({ text: 'It is ready.' });
+    expect(f.sent().at(-1)).toMatchObject({ private: true, used: [{ kind: 'search' }] });
+  });
+
+  it('end with the work when no turn follows', async () => {
+    const f = setup({ background: [true] });
+    await f.use('search');
+    await f.post({ text: 'Started.' });
+    const over = f.end();
+    await pass(f, 2);
+    await over;
+    f.begin('cw_2');
+    await f.post({ text: 'Another.' });
+    expect(f.sent().at(-1)).toMatchObject({ private: false });
   });
 });
 
 describe('the end of a turn', () => {
+  it('doesn\'t wait for good with its last words for something that never ends', async () => {
+    const f = setup({ background: Array(100).fill(true) });
+    f.say('The preview runs.');
+    void f.end();
+    for (let n = 1; n <= 5; n++) { await vi.waitFor(() => expect(f.waits).toHaveLength(n)); f.waits[n - 1].resolve(); }
+    await vi.waitFor(() => expect(f.waits).toHaveLength(6));
+    expect([f.sent(), f.ended()]).toEqual([[], []]);
+    f.waits[5].resolve();
+    await vi.waitFor(() => expect(f.ended()).toEqual([[['cw_1'], 'done']]));
+    expect(f.sent()).toMatchObject([{ ...LAST, text: 'The preview runs.' }]);
+  });
+
   it('leaves its last words for its own person when it posted nothing', async () => {
     const f = setup();
     f.say('first');

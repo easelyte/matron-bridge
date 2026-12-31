@@ -1,4 +1,5 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -27,7 +28,7 @@ const settingsOf = launch => JSON.parse(launch.args[launch.args.indexOf('--setti
 // The journal's side, as docs/people-chats.md and its protocol have it.
 function standIn() {
   const journal = {
-    reports: [], posts: [], made: 0, docs: {}, sharedSaves: [], blobs: {}, fetched: [], transcripts: {}, work: [], sessions: null, messages: [], down: false,
+    reports: [], posts: [], made: 0, docs: {}, sharedSaves: [], blobs: {}, grants: [], items: {}, missions: {}, fetched: [], transcripts: {}, work: [], sessions: null, messages: [], down: false,
     view: { chat_id: 'pr_sample', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] },
     post: () => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [] } }),
   };
@@ -46,6 +47,9 @@ function standIn() {
       });
       return true;
     }
+    if (url.pathname === '/grants') return reply(200, { grants: journal.grants });
+    const [, list, row] = /^\/(items|missions)\/([^/]+)$/.exec(url.pathname) ?? [];
+    if (list) return journal[list][decodeURIComponent(row)] ? reply(200, { [list.slice(0, -1)]: journal[list][decodeURIComponent(row)] }) : reply(404, {});
     const shared = /^\/conversations\/[^/]+\/shared-docs(?:\/([^/]+))?$/.exec(url.pathname);
     if (shared && req.method === 'GET') return reply(200, { docs: [], next_cursor: null });
     if (shared) { journal.sharedSaves.push(shared[1]); req.resume(); return reply(200, { doc_id: shared[1], version: 2, revision: 2 }); }
@@ -114,7 +118,12 @@ async function chat(options) {
     // question to the person, if there is one.
     async guard(tool_name, tool_input = {}) {
       const { PreToolUse: [{ hooks: [{ command }] }] } = settingsOf(launches().at(-1)).hooks;
-      const out = spawnSync('sh', ['-c', command], { encoding: 'utf8', input: JSON.stringify({ tool_name, tool_input, cwd: folder(), session_id: convo }) }).stdout;
+      // Not in step: the bridge may ask the stand-in in this process first.
+      const child = spawn('sh', ['-c', command], { stdio: ['pipe', 'pipe', 'inherit'] });
+      let out = '';
+      child.stdout.on('data', chunk => { out += chunk; });
+      child.stdin.end(JSON.stringify({ tool_name, tool_input, cwd: folder(), session_id: convo }));
+      await once(child, 'close');
       return out ? JSON.parse(out).hookSpecificOutput.permissionDecision : 'goes on';
     },
     card: async (toolName, input) => {
@@ -512,6 +521,81 @@ describe('the guard of a people chat, in the running bridge', () => {
     expect(journal.posts.map(post => [post.text, post.private, post.used])).toEqual([['I start.', false, []], ['Fine.', false, []], ['From the plan.', true, memories]]);
     await restart();
     expect(records()[0].peopleChat.marked).toEqual({ doc_1: memories });
+  }, 60_000);
+
+  it('keeps the marks of a turn that began while an earlier one had something running', async () => {
+    const f = await chat();
+    f.ask('look it up and run the export [[background]] [[hold]]');
+    await heard(1);
+    await f.guard('mcp__ask-user__memory_get', { name: 'x' });
+    f.release();
+    await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000);
+    f.ask('is it done? [[hold]]');
+    await heard(2);
+    await f.tool('/chat-post', { text: 'Nearly.' });
+    f.release('background-done');
+    // Longer than the bridge takes to see that it is over.
+    await new Promise(resolve => setTimeout(resolve, 14_000));
+    await f.tool('/chat-post', { text: 'Yes.' });
+    expect(journal.posts.filter(post => !post.auto).map(post => [post.text, post.used])).toEqual([['Nearly.', memories], ['Yes.', memories]]);
+    f.release();
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_2', 'done']), 8000);
+    f.ask('something else [[hold]]');
+    await heard(3);
+    await f.tool('/chat-post', { text: 'Fine.' });
+    expect(journal.posts.at(-1)).toMatchObject({ text: 'Fine.', used: [] });
+  }, 90_000);
+
+  it('keeps a file private that such a turn made, also after a restart', async () => {
+    const f = await chat();
+    f.ask('write a report [[hold]]');
+    await heard(1);
+    await f.guard('mcp__ask-user__memory_get', { name: 'x' });
+    fs.writeFileSync(path.join(folder(), 'report.txt'), 'the notes');
+    f.release();
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_1', 'done']), 8000);
+    await restart();
+    f.ask('send it [[hold]]');
+    await heard(2);
+    fs.writeFileSync(path.join(folder(), 'new.txt'), 'prices');
+    await f.tool('/chat-post', { text: 'New.', files: ['new.txt'] });
+    await f.tool('/chat-post', { text: 'The report.', files: ['report.txt'] });
+    expect(journal.posts.slice(-2).map(post => [post.text, post.private, post.used])).toEqual([['New.', false, []], ['The report.', true, memories]]);
+  }, 60_000);
+
+  it('asks before private words go where somebody else can read them', async () => {
+    const f = await chat();
+    journal.grants = [{ subject_kind: 'mission', subject_id: 'ms_1', state: 'active', grantee: { name: 'Priya' } }];
+    Object.assign(journal.items, { '#1': { mission_id: 'ms_1' }, '#2': { mission_id: null } });
+    journal.missions.ms_1 = { id: 'ms_1', project_id: null };
+    journal.docs.doc_1 = { id: 'doc_1', title: 'Plan', version: 1, shared: true };
+    journal.docs.doc_2 = { id: 'doc_2', title: 'Notes', version: 1 };
+    f.ask('note it [[hold]]');
+    await heard(1);
+    const calls = [['item_comment', { id: '#1', body: 'x' }], ['item_comment', { id: '#2', body: 'x' }], ['docs_edit', { doc_id: 'doc_1' }], ['docs_edit', { doc_id: 'doc_2' }]];
+    const answers = async () => { const all = []; for (const [name, input] of calls) all.push(await f.guard(`mcp__ask-user__${name}`, input)); return all; };
+    expect(await answers()).toEqual(Array(4).fill('goes on'));
+    await f.guard('mcp__ask-user__memory_get', { name: 'x' });
+    expect(await answers()).toEqual(['ask', 'goes on', 'ask', 'goes on']);
+    expect((await f.card('mcp__ask-user__item_comment', { id: '#1', body: 'x' })).question).toBe('Claude used your memories for this. Save this in a task? Priya can see it.');
+  }, 60_000);
+
+  it('lets a connector be read as in any chat, and asks every time before it sends', async () => {
+    const f = await chat();
+    f.ask('look in my mail [[hold]]');
+    await heard(1);
+    expect(await f.guard('mcp__gmail__search_threads', { q: 'x' })).toBe('goes on');
+    const card = await f.card('mcp__gmail__search_threads', { q: 'x' });
+    const always = card.options.find(option => option.id === 'perm-always');
+    expect(always).toBeTruthy();
+    card.tap(always.value);
+    await vi.waitFor(async () => expect(await card.answer()).toMatchObject({ answered: true, behavior: 'allow' }), 8000);
+    const again = async name => (await (await bridge.postResponse('/permission-request', { roomId: await f.room(), toolName: name, input: {} })).json()).behavior;
+    expect(await again('mcp__gmail__search_threads')).toBe('allow');
+    const send = await f.card('mcp__gmail__send', { to: 'the list' });
+    expect(send.options.map(option => option.id)).toEqual(['perm-allow', 'perm-deny']);
+    await f.tool('/chat-post', { text: 'Found it.' });
+    expect(journal.posts.at(-1)).toMatchObject({ private: true, used: [{ kind: 'connector', name: 'gmail' }] });
   }, 60_000);
 
   it('asks its person every time, on the normal card', async () => {

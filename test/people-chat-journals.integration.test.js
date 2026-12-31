@@ -369,12 +369,30 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
     expect((await j.show(priya, last(priya).seq)).status).toBe(200);
     await c.flush();
     await expect.poll(() => last(sam).payload.body).toBe('From my notes.');
+    // A task of a mission nobody else sees needs no question; a shared one does.
+    const box = (url, body) => priya.s.http(url, { token: priya.box.token, method: 'POST', body });
+    const mission = async title => (await box('/missions/create', { title, convo_id: convo, attach: false })).json.mission;
+    const [alone, together] = [await mission('Mine'), await mission('Ours')];
+    const note = ({ num }) => guard('mcp__ask-user__mission_update', { mission: num, body: 'x' });
+    expect([await note(alone), await note(together)]).toEqual(['goes on', 'goes on']);
+    const { contacts } = (await priya.http('/contacts')).json;
+    const shared = await priya.http(`/missions/${together.id}/shares`, { method: 'POST', body: { contact: contacts[0].id, level: 'read' } });
+    expect([201, 202]).toContain(shared.status);
+    expect([await note(alone), await note(together), await guard('mcp__ask-user__item_create', { title: 'x' })]).toEqual(['goes on', 'ask', 'goes on']);
+    // A file of this turn is still private in the next one.
+    fs.writeFileSync(path.join(folder, 'notes.txt'), 'my notes');
     release();
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
 
     // No post: its last words, for its person alone.
     await j.own(priya, 'just say it');
     await expect.poll(() => last(priya).payload, { timeout: 10_000 }).toMatchObject({ body: 'echo: just say it', notice: 'chat.private', why: 'not_posted' });
+    await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
+
+    await j.own(priya, 'send my notes [[hold]]');
+    await heard(4);
+    expect((await tool('/chat-post', { text: 'The notes.', files: ['notes.txt'] })).message).toMatch(/^Only Priya sees this/);
+    release();
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
 
     // What the other person asks runs after a yes, and may change a document
@@ -385,7 +403,7 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
     const asked = priya.texts().filter(({ sender }) => sender.startsWith('person:')).at(-1).seq;
     const yes = await priya.http(`/people-chats/${priya.half().id}/asks`, { method: 'POST', body: { seqs: [asked], decision: 'yes' } });
     expect(yes.status).toBe(200);
-    const words = await heard(4);
+    const words = await heard(5);
     expect(words.startsWith('[Sam wrote this. Priya said yes to exactly this, one time:]\n> Claude, make it eleven')).toBe(true);
     const [, share] = /"Budget" v1, Sam's \(docs_shared_edit, ([\w-]+)\)/.exec(words);
     await docs('available', {});
@@ -398,13 +416,13 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
     await j.own(priya, '/status');
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
     await j.own(priya, 'the last one [[hold]]');
-    await heard(5);
+    await heard(6);
     await bridge.terminate();
     bridge.supervisor.restart();
     // The bridge carries on by itself, and it is still the same request.
-    expect(await heard(6, 30_000)).toContain('auto-continue');
+    expect(await heard(7, 30_000)).toContain('auto-continue');
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
-    expect(j.work(priya)).toHaveLength(6);
+    expect(j.work(priya)).toHaveLength(7);
     expect(j.sessionOf(priya).convo_id).toBe(convo);
 
     // The end of the chat ends the session.

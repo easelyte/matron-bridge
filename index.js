@@ -285,6 +285,7 @@ import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, 
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
 import { chatIdOfFolder, chatPrompt, chatTitle, endChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
 import { claudeCall } from './lib/people-chat-call-claude.js';
+import { createTrackerShares } from './lib/people-chat-tracker.js';
 import { createChatFiles } from './lib/people-chat-files.js';
 import { CHAT_SESSION_ROUTES, createChatTurns } from './lib/people-chat-turns.js';
 import { chatSettings, createStartCheck, START_ARGS, START_ENV } from './lib/people-chat-session-claude.js';
@@ -1860,6 +1861,10 @@ const chatTurns = createChatTurns({
     saveAttachments: (...args) => saveItemAttachments(...args),
     voiceWords: (...args) => journalMediaRouter.voiceWords(...args),
     uploadMedia: (file) => journalPublisher.uploadMedia(file),
+  }),
+  trackerShared: createTrackerShares({
+    request: createJournalRequester({ baseUrl: journalHttpBase, token: _journalToken }),
+    currentMission: (session) => missionsHandlers.resolveMission(session, journalConvoIdFor(session)),
   }),
   save: session => persistSession(session.roomId, session.claudeSessionId, session.workdir, session.originRoomId),
   // Its folder, what was downloaded for it, and what the CLI saved of it.
