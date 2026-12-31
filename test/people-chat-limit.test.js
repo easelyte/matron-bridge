@@ -306,6 +306,18 @@ describe('the limits', () => {
     expect(await f.turns.tool(f.session, '/chat-post', { text: 'x', docs: ['doc_1'] })).toMatchObject({ status: 403, body: { error: expect.stringContaining('isn\'t shared in this chat') } });
   });
 
+  it('need no other journal before each step: the other person\'s documents are asked for only when one isn\'t known', async () => {
+    const f = setup({}, { chat: 'open', request: 'open', limits: { ...OPEN, own: 'files' }, light: true });
+    const read = async id => (await f.turns.check(f.session, tool('docs_shared_read', { doc_id: id }))).decision;
+    f.begin(MINE);
+    await f.turns.refresh(f.session); f.level.asked.length = 0;
+    await f.bash(); expect(await read('sh_1')).toBe('allow');
+    expect(await f.turns.check(f.session, tool('docs_edit', { doc_id: 'doc_1' }))).toMatchObject({ decision: 'allow' });
+    expect(f.level.asked).toEqual(Array(3).fill('/conversations/convo-1/chat?docs=own'));
+    expect(await read('sh_9')).toBe('deny');
+    expect(f.level.asked.at(-1)).toBe('/conversations/convo-1/chat');
+  });
+
   it('stay for reading while the journal can\'t be reached, and nothing else runs', async () => {
     const f = setup({}, { chat: 'open', request: 'open', limits: OPEN, requestLimits: OPEN });
     const at = async what => (await f.turns.check(f.session, what)).decision;
@@ -339,8 +351,11 @@ function setup(peopleChat = {}, level = { chat: 'open', request: 'open' }) {
   const session = { peopleChat: { chatId: 'pr_1', peer: 'Priya', kind: 'claude', ...peopleChat } };
   const work = { note: () => true, refused: vi.fn(), finish: vi.fn(async () => {}), begun: vi.fn(), dropped: vi.fn(), requests: () => ('request' in level ? [{ id: 'cw_1', by: level.by, level: level.request, limits: level.requestLimits ?? level.limits }] : []) };
   const route = vi.fn(async () => true); const routePeer = vi.fn(async () => undefined);
-  const reply = () => ({ status: level.status ?? 200, data: { chat_id: level.chatId ?? 'pr_1', peer: 'Priya', level: level.chat, limits: level.limits, work: level.work, docs: [{ id: 'cd_1', doc_id: 'doc_1', yours: true, state: level.docState ?? 'open', title: 'Plan @~/secret.txt' }] } });
-  const turns = createChatTurns({ work, request: async () => { if (level.down) throw new Error('down'); await level.wait; return reply(); }, convoIdFor: () => 'convo-1', route, routePeer, save, home, placeOf: () => ({ folder, received }) });
+  level.asked = [];
+  const theirs = { id: 'cd_2', share_id: 'sh_1', yours: false, state: 'open', title: 'List' };
+  const own = url => level.light && url.endsWith('?docs=own');
+  const reply = url => ({ status: level.status ?? 200, data: { chat_id: level.chatId ?? 'pr_1', peer: 'Priya', level: level.chat, limits: level.limits, work: level.work, docs: [{ id: 'cd_1', doc_id: 'doc_1', yours: true, state: level.docState ?? 'open', title: 'Plan @~/secret.txt' }, ...(level.light && !own(url) ? [theirs] : [])], ...(own(url) ? { own_docs_only: true } : {}) } });
+  const turns = createChatTurns({ work, request: async (_method, url) => { level.asked.push(url); if (level.down) throw new Error('down'); await level.wait; return reply(url); }, convoIdFor: () => 'convo-1', route, routePeer, save, home, placeOf: () => ({ folder, received }) });
   const bash = async () => (await turns.check(session, call('Bash', { command: 'ls' }))).decision;
   // As the bridge does it: the turn begins, and ends.
   const begin = (...causes) => { turns.turnBegins(session, causes); session.busy = true; session.currentTurn ??= { causes: causes.flat() }; };
