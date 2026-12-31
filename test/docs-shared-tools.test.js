@@ -23,7 +23,7 @@ const unconfirmed = { status: 503, body: { error: 'It may have been saved. Read 
 const json = (body, status = 200) => Response.json(body, { status });
 const emptyPage = { docs: [], next_cursor: null };
 
-function setup({ session: overrides, isRoom = () => false, locked = () => false, discoveryStatus = 200 } = {}) {
+function setup({ session: overrides, isRoom = () => false, locked = () => false, discoveryStatus = 200, mayEditShared } = {}) {
   const session = { alive: true, roomId, agent: 'claude', convoId: 'chat-a', claudeSessionId: 'native-a', ...overrides };
   beginTurn(session, [own]);
   const sessions = new Map([[roomId, session]]);
@@ -38,7 +38,7 @@ function setup({ session: overrides, isRoom = () => false, locked = () => false,
   const handle = createDocsHandlers({
     sessions, client: createDocsClient(opts), sharedClient: createSharedDocsClient(opts),
     docsSupported: () => false, journalConvoIdFor, isRoom, isCoordinator: (s) => s.coordinator === true,
-    accountLocked: locked, persistSession,
+    accountLocked: locked, persistSession, mayEditShared,
   });
   const call = (op, args = {}, caller = sessionCaller) => handle(op, caller, args);
   const answer = vi.fn(async () => ({ status: 200, data: { ok: true } }));
@@ -105,6 +105,15 @@ describe('shared Docs', () => {
       return json(document);
     });
     expect(await call('shared-read', selection)).toEqual({ status: 404, body: { error: 'This document is no longer shared with you.' } });
+  });
+
+  it('lets a turn change the document its person agreed to, though they did not write the words', async () => {
+    const { call, session, fetchImpl } = setup({ mayEditShared: (_session, id) => id === docId });
+    await call('available');
+    beginTurn(session, [{ kind: 'other' }]);
+    fetchImpl.mockImplementation(() => json({ version: 4, revision: 4 }));
+    expect(await call('shared-edit', edit)).toMatchObject({ status: 200 });
+    expect(await call('shared-edit', { ...edit, doc_id: 'share_other' })).toMatchObject({ status: 403 });
   });
 
   it.each(['reminder', 'routine', 'carry_on', 'room_message', 'integration', 'restart', 'alert', 'spawn_outcome', null])(

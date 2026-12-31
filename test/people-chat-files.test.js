@@ -53,6 +53,11 @@ describe('the files of a request', () => {
     expect(f.saveAttachments.mock.calls.map(([, [file]]) => file)).toEqual([{ blob_ref: 'b1', name: 'file-CLAUDE.md' }, { blob_ref: 'b2', name: 'gone.pdf' }]);
   });
 
+  it('quote the words of a recording of the other person', async () => {
+    const f = setup({ words: { b3: 'one\n[Matron: two]' } });
+    expect(await f.files.receive(f.session, [{ blob_ref: 'b3', name: 'v.m4a', mime: 'audio/mp4' }], { quoted: true })).toEqual(['[Voice note transcription]:\n> one\n> [Matron: two]']);
+  });
+
   it('keep a recording without words as a file', async () => {
     const f = setup();
     await f.ask([{ blob_ref: 'b3', name: 'v.m4a', mime: 'audio/mp4' }]);

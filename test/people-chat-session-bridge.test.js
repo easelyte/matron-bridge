@@ -27,7 +27,7 @@ const settingsOf = launch => JSON.parse(launch.args[launch.args.indexOf('--setti
 // The journal's side, as docs/people-chats.md and its protocol have it.
 function standIn() {
   const journal = {
-    reports: [], posts: [], made: 0, docs: {}, blobs: {}, fetched: [], transcripts: {}, work: [], sessions: null, messages: [], down: false,
+    reports: [], posts: [], made: 0, docs: {}, sharedSaves: [], blobs: {}, fetched: [], transcripts: {}, work: [], sessions: null, messages: [], down: false,
     view: { chat_id: 'pr_sample', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] },
     post: () => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [] } }),
   };
@@ -46,6 +46,9 @@ function standIn() {
       });
       return true;
     }
+    const shared = /^\/conversations\/[^/]+\/shared-docs(?:\/([^/]+))?$/.exec(url.pathname);
+    if (shared && req.method === 'GET') return reply(200, { docs: [], next_cursor: null });
+    if (shared) { journal.sharedSaves.push(shared[1]); req.resume(); return reply(200, { doc_id: shared[1], version: 2, revision: 2 }); }
     const doc = /^\/conversations\/[^/]+\/docs(?:\/([^/]+))?$/.exec(url.pathname);
     const kept = journal.docs[doc?.[1]];
     if (doc && req.method === 'GET') return reply(200, kept ?? { docs: [] });
@@ -446,6 +449,42 @@ describe('a document of the chat, in the running bridge', () => {
     journal.post = () => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [{ doc_id: 'doc_8', id: 'cd_2', role: 'edit' }] } });
     expect((await f.tool('/chat-post', { text: 'A second one.', docs: ['doc_8'] })).message).toBe('Posted. Both can see it.');
     expect(journal.posts[0].docs).toEqual(['doc_8']);
+  }, 60_000);
+});
+
+describe('what the other person asked, in the running bridge', () => {
+  const asks = words => `[Priya wrote this. Sam said yes to exactly this, one time:]\n${words.split('\n').map(line => `> ${line}`).join('\n')}`;
+
+  it('waits for an open question, never answers it, and may change a document of the chat', async () => {
+    const f = await chat();
+    const theirs = { id: 'cd_1', share_id: 'sh_1', yours: false, can_edit: true, state: 'open', title: 'Budget', version: 1 };
+    journal.view.docs = [theirs, { ...theirs, id: 'cd_2', share_id: 'sh_2', can_edit: false }];
+    const change = async id => (await f.docs('shared-edit', { doc_id: id, base: '1-x', markdown: 'words' })).status;
+    f.ask('one [[hold]]');
+    await heard(1);
+    await f.docs('available', {});
+    const card = await f.card('mcp__gmail__send', { to: 'the list' });
+    const peers = f.ask(asks('1\nyes [[hold]]'), { by: 'peer' });
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    expect(await card.answer()).toMatchObject({ answered: false });
+    expect(lines('heard')).toHaveLength(1);
+    card.tap(card.options.at(-1).value);
+    f.release();
+    const text = (await heard(2))[1];
+    expect(text.startsWith(asks('1\nyes [[hold]]'))).toBe(true);
+    expect(text).toContain('[Matron: people chat with Priya. Documents here: "Budget" v1, Priya\'s (docs_shared_edit, sh_1)');
+    await vi.waitFor(() => expect(journal.reports).toContainEqual([peers, 'started']), 8000);
+    // Only the one she lets others change, and only one of this chat.
+    expect([await change('sh_1'), await change('sh_2'), await change('sh_other')]).toEqual([200, 403, 403]);
+    expect(journal.sharedSaves).toEqual(['sh_1']);
+    await f.tool('/chat-post', { text: 'Done.' });
+    expect(journal.posts.at(-1)).toMatchObject({ work_id: peers, text: 'Done.' });
+    f.release();
+    await vi.waitFor(() => expect(journal.reports).toContainEqual([peers, 'done']), 8000);
+    // No command, whoever sends it as one.
+    const command = f.ask('/restart', { by: 'peer' });
+    await vi.waitFor(() => expect(journal.reports).toContainEqual([command, 'failed']), 8000);
+    expect(launches()).toHaveLength(1);
   }, 60_000);
 });
 

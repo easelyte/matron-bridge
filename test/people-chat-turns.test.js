@@ -44,12 +44,13 @@ it('takes out what nobody can see, and leaves emoji and joined scripts whole', (
 });
 
 function setup({ reply, route = vi.fn(async () => true) } = {}) {
+  const routePeer = vi.fn(async () => undefined);
   const work = { note: vi.fn(() => true), refused: vi.fn(), finish: vi.fn(), begun: vi.fn(), dropped: vi.fn(), requests: vi.fn(() => []) };
   const request = vi.fn(async (_method, path) => reply?.(path) ?? { status: 0, data: {} });
   const session = { peopleChat: { chatId: 'pr_1', peer: 'Priya' } };
-  const turns = createChatTurns({ work, request, convoIdFor: () => 'convo', route });
+  const turns = createChatTurns({ work, request, convoIdFor: () => 'convo', route, routePeer });
   const ask = (body, seq = 5, more = {}) => turns.deliver(session, body, { v: 2, work_id: `cw_${seq}`, chat_id: 'pr_1', by: 'me', ...more }, { seq, causes: ['cause'], note: 'note' });
-  return { work, request, session, turns, ask, route };
+  return { work, request, session, turns, ask, route, routePeer };
 }
 const view = { chat_id: 'pr_1', me: 'Sam', peer: 'Priya', new: { count: 2, after: 40 }, docs: [doc()] };
 
@@ -104,6 +105,38 @@ describe('a request', () => {
     await f.ask('x', 6);
     expect(f.work.refused.mock.calls).toEqual([['convo', 5], ['convo', 6]]);
   });
+});
+
+describe('a request in the other person\'s words', () => {
+  const words = '[Priya wrote this. Sam said yes to exactly this, one time:]\n> /compact';
+  const peers = { by: 'peer' };
+  it('never goes the way of a message of its own person', async () => {
+    const f = setup({ reply: () => ({ status: 200, data: view }) });
+    await f.ask(words, 5, peers);
+    expect(f.route).not.toHaveBeenCalled();
+    expect(f.routePeer).toHaveBeenCalledWith(f.session, words, { causes: [expect.objectContaining({ kind: 'other', ref: 'convo:5' })], note: 'note', convoId: 'convo', seq: 5 });
+    for (const [body, by] of [['!esc', 'peer'], ['hello', 'someone']]) await f.ask(body, 6, { by });
+    expect(f.routePeer).toHaveBeenCalledTimes(1);
+    expect(f.work.refused).toHaveBeenCalledTimes(2);
+  });
+
+  it('may change the documents of this chat only, and only in its own turn', async () => {
+    const docs = [doc({ yours: false, share_id: 'sh_1' }), doc({ yours: false, share_id: 'sh_2', state: 'ended' }), doc({ share_id: 'sh_3' })];
+    const f = setup({ reply: () => ({ status: 200, data: { ...view, docs } }) });
+    const open = [{ begun: true, by: 'peer', seq: 5 }, { begun: false, by: 'peer', seq: 6 }, { begun: true, by: 'me', seq: 7 }];
+    f.work.requests.mockImplementation((_convo, matches) => open.filter(matches));
+    await f.ask(words, 5, peers);
+    const may = (seq, id = 'sh_1', kind = 'other') => { f.session.currentTurn = { causes: [{ kind, ref: `convo:${seq}` }] }; return f.turns.mayEditShared(f.session, id); };
+    expect([may(5), may(5, 'sh_2'), may(5, 'sh_3'), may(5, 'sh_9'), may(6), may(7), may(5, 'sh_1', 'reminder')]).toEqual([true, false, false, false, false, false, false]);
+    f.session.currentTurn = null;
+    expect(f.turns.mayEditShared(f.session, 'sh_1')).toBe(false);
+  });
+});
+
+it('names the documents that were put in with a message', async () => {
+  const f = setup({ reply: () => ({ status: 200, data: { ...view, docs: [doc(), doc({ id: 'cd_2', yours: false, title: 'Budget' })] } }) });
+  await f.ask('This one', 5, { docs: ['cd_2', 'cd_9'] });
+  expect(f.route.mock.calls[0][1]).toBe('This one\n\nWith this message: "Budget" (docs_shared_edit, sh_1)');
 });
 
 describe('chat_read', () => {

@@ -1850,7 +1850,7 @@ const chatWork = createChatWork({
 const chatTurns = createChatTurns({
   work: chatWork, convoIdFor: journalConvoIdFor,
   request: createJournalRequester({ baseUrl: journalHttpBase, token: _journalToken }),
-  route: routeChatRequest,
+  route: routeChatRequest, routePeer: (...args) => deliverChatWorkTurn(...args),
   files: createChatFiles({
     saveAttachments: (...args) => saveItemAttachments(...args),
     voiceWords: (...args) => journalMediaRouter.voiceWords(...args),
@@ -15991,6 +15991,7 @@ const timelineHandlers = createTimelineHandlers({
 const docsHandlers = createDocsHandlers({
   sessions,
   journalConvoIdFor,
+  mayEditShared: chatTurns.mayEditShared,
   client: createDocsClient({ baseUrl: journalHttpBase, token: _journalToken }),
   sharedClient: createSharedDocsClient({ baseUrl: journalHttpBase, token: _journalToken }),
   docsSupported: () => journalPublisher.docsSupported(),
