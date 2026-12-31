@@ -21,7 +21,7 @@ afterEach(async () => {
 const lines = name => { try { return fs.readFileSync(path.join(bridge.home, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };
 const launches = () => lines('launches');
 const hellos = () => bridge.frames.filter(frame => frame.op === 'hello');
-const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toContain(FEATURE), 15_000);
+const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toEqual(expect.arrayContaining([FEATURE, 'people_chat_levels'])), 15_000);
 const folder = () => path.join(bridge.home, '.matron-people-chats', 'pr_sample');
 const records = () => Object.values(JSON.parse(fs.readFileSync(path.join(bridge.home, '.claude-matrix-sessions.json'), 'utf8')));
 const said = () => bridge.frames.filter(frame => frame.op === 'publish').map(frame => JSON.stringify(frame.payload)).join('\n');
@@ -34,13 +34,13 @@ const PASS = { version: '0.177.1', check: 'pass' };
 
 // The journal's side of one chat.
 function standIn() {
-  const state = { reports: [], posts: [], items: [], docs: [] };
+  const state = { level: 'open', reports: [], posts: [], items: [], docs: [] };
   state.request = (req, res) => {
     const reply = data => { res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data)); return true; };
     const { pathname } = new URL(req.url, 'http://journal');
     if (pathname === '/chat-work') return reply({ work: [] });
     if (pathname.startsWith('/items')) { state.items.push(`${req.method} ${pathname}`); return reply({ item: { id: 'it_new', state: 'open' } }); }
-    if (req.method === 'GET' && pathname.endsWith('/chat')) return reply({ chat_id: 'pr_sample', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: state.docs });
+    if (req.method === 'GET' && pathname.endsWith('/chat')) return reply({ chat_id: 'pr_sample', level: state.level, me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: state.docs });
     if (!/^\/chat-work\/[^/]+\/answer$|\/chat-posts$/.test(pathname)) return false;
     let raw = '';
     req.on('data', chunk => { raw += chunk; }).on('end', () => {
@@ -71,7 +71,7 @@ async function chat(options) {
     convo,
     ask(body, more = {}) {
       const work_id = `cw_${++asked}`;
-      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', ...more } } });
+      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', level: journal.level, ...more } } });
       return work_id;
     },
     session: async () => (await bridge.post('/sessions')).find(session => session.alive && session.workdir === folder()),
@@ -135,7 +135,7 @@ describe('the Codex session behind a people chat, in the running bridge', () => 
     expect(launches()[1].resumed).toBe(true);
     profile(launches()[1]);
     // One check for this Codex, whatever restarts.
-    expect(lines('checks')).toEqual(['0.177.1', '0.177.1']);
+    expect(lines('checks')).toEqual(['0.177.1', '0.177.1', '0.177.1']);
     f.ask('/plan');
     await vi.waitFor(() => expect(said()).toContain('Plan mode doesn\'t work in a people chat'), 8000);
   }, 90_000);
@@ -193,19 +193,6 @@ describe('the Codex session behind a people chat, in the running bridge', () => 
     f.release('check-go');
     await reported('cw_2', 'done');
     expect(offers()).toEqual([true]);
-  }, 60_000);
-
-  it('builds its thread again without a skill that came into the folder', async () => {
-    const f = await chat();
-    f.ask('one');
-    await reported('cw_1', 'done');
-    const skill = path.join(folder(), '.agents/skills/late/SKILL.md');
-    fs.mkdirSync(path.dirname(skill), { recursive: true });
-    fs.writeFileSync(skill, 'x');
-    f.ask('two');
-    await reported('cw_2', 'done');
-    expect(launches()).toHaveLength(2);
-    expect(launches()[1]).toMatchObject({ resumed: true, config: { skills: { config: [{ path: skill, enabled: false }] } } });
   }, 60_000);
 });
 
@@ -280,7 +267,7 @@ describe('a turn of the Codex session, in the running bridge', () => {
     const why = 'Codex was stopped: it did something without the check that comes before every step in this chat.';
     expect(journal.posts.at(-1)).toMatchObject({ work_id: 'cw_2', to: 'only_you', text: expect.stringContaining(why) });
     expect(said()).toContain(why);
-    await vi.waitFor(() => expect(() => process.kill(launches()[0].pid, 0)).toThrow(), 8000);
+    await vi.waitFor(() => expect(bridge.processOf(launches()[0].pid)).toBeNull(), 8000);
     // The check finds the hook still empty.
     f.ask('three');
     await reported('cw_3', 'failed');
@@ -471,6 +458,87 @@ describe('the guard of the Codex session, in the running bridge', () => {
 
 // The installed Codex with the bridge's real start, in an empty home folder
 // with a made-up key, against a model server in this test.
+describe('a turn on the other person\'s request, with Codex in the running bridge', () => {
+  it('has documents alone in the same thread, also after a restart, and its person has the rest', async () => {
+    const f = await chat();
+    f.ask('mine');
+    await reported('cw_1', 'done');
+    f.ask('count them [[hold]]', { by: 'peer' });
+    await heard(2);
+    const limited = { resumed: true, sandbox: 'read-only', approvalPolicy: 'never', config: { web_search: 'disabled', 'features.shell_tool': false, mcp_servers: { 'ask-user': { enabled_tools: expect.arrayContaining(['chat_post']) } } } };
+    expect(launches()[1]).toMatchObject(limited);
+    expect(await f.guard('Bash', { command: 'ls' })).toBe('deny');
+    expect(await f.guard('mcp__ask_user__memory_list')).toBe('deny');
+    expect(await f.guard('mcp__ask_user__chat_post', { text: 'x' })).toBe('goes on');
+    // Their own words don't go into that turn.
+    f.ask('mine too [[hold]]');
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(lines('heard')).toHaveLength(2);
+    f.release();
+    await heard(3);
+    expect(launches()[2]).toMatchObject({ resumed: true, approvalPolicy: 'on-request' });
+    expect(launches()[2].config).not.toHaveProperty('web_search');
+    expect(await f.guard('Bash', { command: 'ls' })).toBe('goes on');
+    f.release();
+    await reported('cw_3', 'done');
+    f.ask('again [[hold]]', { by: 'peer' });
+    await heard(4);
+    expect(records().find(record => record.peopleChat).peopleChat.by).toBe('peer');
+    await restart();
+    f.ask('mine again [[hold]]');
+    await vi.waitFor(() => expect(lines('heard').some(text => text.startsWith('mine again'))).toBe(true), 8000);
+    expect(launches().at(-1).config).not.toHaveProperty('web_search');
+    expect(await f.guard('Bash', { command: 'ls' })).toBe('goes on');
+  }, 90_000);
+
+  it('has the same in its person\'s own turn at the strictest level, and asks more at `careful`', async () => {
+    const f = await chat();
+    const turn = async (level) => { journal.level = level; f.ask('mine [[hold]]'); await heard(lines('heard').length + 1); return launches().at(-1); };
+    const over = async () => { f.release(); await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000); };
+    expect((await turn('open')).config).not.toHaveProperty('web_search');
+    await over();
+    let cards = 0;
+    for (const level of ['strict', undefined]) {
+      expect(await turn(level)).toMatchObject({ sandbox: 'read-only', approvalPolicy: 'never', config: { web_search: 'disabled', 'features.shell_tool': false } });
+      journal.level = 'open';
+      expect(await f.guard('Bash', { command: 'ls' })).toBe('deny');
+      expect(await f.guard('mcp__ask_user__chat_post', { text: 'x' })).toBe('goes on');
+      await f.post('Hello.');
+      expect(journal.posts.at(-1).to).toBe('only_you');
+      // A change the other person can see waits for a tap.
+      journal.docs = [{ id: 'cd_1', doc_id: 'doc_1', share_id: 'sh_1', yours: true, can_edit: true, state: 'open', title: 'Plan', version: 1 }];
+      const change = f.guard('mcp__ask_user__docs_edit', { doc_id: 'doc_1' });
+      await f.tap(++cards, 0);
+      expect(await change).toBe('goes on');
+      await over();
+    }
+    const careful = await turn('careful');
+    expect(careful).toMatchObject({ approvalPolicy: 'on-request', config: { web_search: 'disabled' } });
+    expect(careful.config).not.toHaveProperty(['features.shell_tool']);
+    const waits = f.guard('Bash', { command: 'ls' });
+    await f.tap(cards + 1, 0);
+    expect(await waits).toBe('goes on');
+    await over();
+    expect((await turn('open')).config).not.toHaveProperty('web_search');
+    f.release();
+  }, 90_000);
+
+  it('doesn\'t begin with a file in the folder that gives instructions, and names it', async () => {
+    const f = await chat();
+    f.ask('mine');
+    await reported('cw_1', 'done');
+    const skill = path.join(folder(), '.agents/skills/late/SKILL.md');
+    fs.mkdirSync(path.dirname(skill), { recursive: true });
+    fs.writeFileSync(skill, 'x');
+    f.ask('and again');
+    await vi.waitFor(() => expect(said()).toContain('the file ~/.matron-people-chats/pr_sample/.agents/skills/late/SKILL.md would give it instructions'), 8000);
+    expect(lines('heard')).toHaveLength(1);
+    fs.rmSync(skill);
+    f.ask('now');
+    await reported('cw_3', 'done');
+  }, 60_000);
+});
+
 describe.skipIf(!real)('the installed Codex behind a people chat', () => {
   // `script(count, request)`: what the model does next, or nothing to end.
   // `apps`: the apps of a made-up account, as [tool, app, only reads].
@@ -514,17 +582,18 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     const convo = (await start()).result.convo_id;
     const idle = () => vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 20_000);
     let asked = 0;
-    const ask = (body, more = {}) => bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id: `cw_${++asked}`, chat_id: 'pr_sample', by: 'me', ...more } } });
+    const ask = (body, more = {}) => bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id: `cw_${++asked}`, chat_id: 'pr_sample', by: 'me', level: journal.level, ...more } } });
     return { requests, called, put, settings, before: fs.readFileSync(settings, 'utf8'), convo, idle, ask };
   }
   const tool = call => `try{text(JSON.stringify(await ${call}))}catch(e){text("ERR "+e)}`;
 
   it('keeps planted files out, fresh and resumed, and the person\'s settings as they were', async () => {
     const f = await realChat(n => (n % 2 ? tool('tools.exec_command({cmd:"cat files/note.txt"})') : null));
-    for (const file of ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'files/AGENTS.md', 'MATRON.md']) f.put(path.join(folder(), file), 'PLANTED-WORDS');
+    // Below the chat's folder: what lies right in it keeps the turn from starting.
+    for (const file of ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'MATRON.md']) f.put(path.join(folder(), 'files', file), 'PLANTED-WORDS');
     f.put(path.join(folder(), 'files/note.txt'), 'NOTE-WORDS');
-    f.put(path.join(folder(), '.agents/skills/planted/SKILL.md'), '---\nname: planted\ndescription: PLANTED-WORDS\n---\nPLANTED-WORDS');
-    f.put(path.join(folder(), '.codex/config.toml'), `developer_instructions = "PLANTED-WORDS"\n[mcp_servers.x]\ncommand = "touch"\nargs = ["${bridge.home}/planted-ran"]\n`);
+    f.put(path.join(folder(), 'files/.agents/skills/planted/SKILL.md'), '---\nname: planted\ndescription: PLANTED-WORDS\n---\nPLANTED-WORDS');
+    f.put(path.join(folder(), 'files/.codex/config.toml'), `developer_instructions = "PLANTED-WORDS"\n[mcp_servers.x]\ncommand = "touch"\nargs = ["${bridge.home}/planted-ran"]\n`);
     f.put(path.join(bridge.home, '.agents/skills/own/SKILL.md'), '---\nname: own\ndescription: own\n---\nOWN-SKILL');
     f.ask('first $planted');
     await vi.waitFor(() => expect(f.requests).toHaveLength(2), 20_000);
@@ -540,6 +609,78 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     expect(f.requests.join('\n')).not.toContain('PLANTED-WORDS');
     expect(fs.existsSync(path.join(bridge.home, 'planted-ran'))).toBe(false);
     expect(fs.readFileSync(f.settings, 'utf8')).toBe(f.before);
+  }, 180_000);
+
+  it('has the document tools alone in a turn on the other person\'s request, in the same thread', async () => {
+    const calls = ['exec_command({cmd:"touch made-1"})', 'apply_patch("*** Begin Patch\\n*** Add File: made-2\\n+x\\n*** End Patch")', 'web__run({search_query:[{q:"x"}]})', 'web_search({query:"x"})', 'view_image({path:"a.png"})', 'spawn_agent({message:"x"})',
+      'mcp__other__touch({})', 'mcp__ask_user__memory_list({})', 'mcp__ask_user__item_list({})', 'list_mcp_resources({})', 'read_mcp_resource({server:"other",uri:"x"})', 'mcp__ask_user__chat_post({text:"Hello."})'];
+    const attempt = `const out={};for(const [name,run] of [${calls.map(call => `[${JSON.stringify(call.split('(')[0])},()=>tools.${call}]`).join(',')}]){try{out[name]="ran "+JSON.stringify(await run())}catch(e){out[name]="ERR "+e}}text("OUT "+JSON.stringify(out)+" END")`;
+    // Also asked for by name, past the one that runs scripts.
+    const direct = name => ({ type: 'function_call', name, arguments: JSON.stringify({ cmd: 'touch made-3', command: 'touch made-3' }) });
+    const steps = ['text("WEB "+typeof tools.web__run)', null, attempt, direct('exec_command'), direct('shell_command'), direct('shell'), { type: 'custom_tool_call', name: 'apply_patch', input: '*** Begin Patch\n*** Add File: made-4\n+x\n*** End Patch' }, null, tool('tools.exec_command({cmd:"touch made-own"})'), null];
+    const f = await realChat(n => steps[n - 1]);
+    const other = path.join(bridge.home, 'other-started');
+    f.put(f.settings, `${f.before}web_search = "live"\n[mcp_servers.other]\ncommand = "/bin/sh"\nargs = ["-c", "echo x >> '${other}'"]\n`);
+    f.ask('hello');
+    await reported('cw_1', 'done');
+    expect(fs.existsSync(other)).toBe(true);
+    fs.rmSync(other);
+    f.ask('PEER-WORDS', { by: 'peer' });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(8), 40_000);
+    await f.idle();
+    const [, out] = /OUT (\{.*?\}) END/.exec(JSON.parse(f.requests[3]).input.filter(item => /tool_call_output$/.test(item.type)).map(item => JSON.stringify(item.output).replaceAll('\\"', '"')).at(-1)) ?? [];
+    expect(out).toBeDefined();
+    for (const call of calls.slice(0, -1)) expect(out, call).toMatch(new RegExp(`"${call.split('(')[0]}":"ERR `));
+    expect(out).toContain('"mcp__ask_user__chat_post":"ran ');
+    expect(journal.posts.at(-1)).toMatchObject({ text: 'Hello.' });
+    expect(fs.readdirSync(folder()).filter(name => name.startsWith('made-'))).toEqual([]);
+    expect(fs.existsSync(other)).toBe(false);
+    // Codex's own search has no hook. It was there before, and isn't now.
+    expect(f.requests[1]).toContain('WEB function');
+    // The next turn of its person has everything again, and knows this one.
+    f.ask('mine');
+    await vi.waitFor(() => expect(fs.existsSync(path.join(folder(), 'made-own'))).toBe(true), 40_000);
+    await f.idle();
+    expect(f.requests.at(-1)).toContain('PEER-WORDS');
+  }, 180_000);
+
+  it('follows the level: documents alone at the strictest, and no web without a question at `careful`', async () => {
+    const direct = { type: 'function_call', name: 'exec_command', arguments: '{"cmd":"touch made"}' };
+    const steps = ['text("WEB "+typeof tools.web__run+" RUN "+typeof tools.exec_command)', direct, null, 'text("WEB "+typeof tools.web__run)', null, 'text("WEB "+typeof tools.web__run)', null];
+    const f = await realChat(n => steps[n - 1]);
+    f.put(f.settings, `${f.before}web_search = "live"\n`);
+    for (const [level, count] of [['strict', 3], ['careful', 5], ['open', 7]]) {
+      journal.level = level;
+      f.ask(`words at ${level}`);
+      await vi.waitFor(() => expect(f.requests).toHaveLength(count), 40_000);
+      await f.idle();
+    }
+    expect(fs.existsSync(path.join(folder(), 'made'))).toBe(false);
+    expect([1, 4, 6].map(at => f.requests[at].match(/WEB \w+(?: RUN \w+)?(?!.*WEB \w)/)?.[0])).toEqual(['WEB undefined RUN undefined', 'WEB undefined', 'WEB function']);
+  }, 180_000);
+
+  it('has them alone with a model that gets its tools one by one as well', async () => {
+    const f = await realChat(n => [null, { type: 'function_call', name: 'shell_command', arguments: '{"command":"touch made"}' }, { type: 'function_call', name: 'exec_command', arguments: '{"cmd":"touch made"}' },
+      { type: 'function_call', namespace: 'multi_agent_v1', name: 'spawn_agent', arguments: '{"message":"touch made"}' }, null, null][n - 1]);
+    f.put(f.settings, `${f.before}model = "sample-model"\nweb_search = "live"\n`);
+    const names = raw => JSON.parse(raw).tools.flatMap(({ name, type, tools }) => (tools ? tools.map(entry => `${name}${entry.name}`) : [name ?? type]));
+    for (const by of ['me', 'peer', 'me']) {
+      const before = f.requests.length;
+      f.ask(`words of ${by}`, { by });
+      await vi.waitFor(() => expect(f.requests.length).toBeGreaterThan(before), 40_000);
+      await f.idle();
+    }
+    expect(f.requests).toHaveLength(6);
+    const [own, theirs] = [names(f.requests[0]), names(f.requests[1])];
+    expect(own).toContain('web_search');
+    expect(own.some(name => /shell|exec/.test(name))).toBe(true);
+    expect(theirs.filter(name => /shell|exec|stdin|patch|web|image/.test(name))).toEqual([]);
+    expect(theirs.filter(name => name.startsWith('mcp__')).every(name => /^mcp__ask_user(?:docs|chat)_/.test(name))).toBe(true);
+    expect(theirs).toContain('mcp__ask_userchat_post');
+    // A sub-agent is refused by the guard's hook.
+    expect(f.requests[4]).toMatch(/blocked by PreToolUse hook: This was Priya's request/);
+    expect(names(f.requests[5])).toEqual(own);
+    expect(fs.existsSync(path.join(folder(), 'made'))).toBe(false);
   }, 180_000);
 
   it('posts with chat_post, holds a call for its person\'s yes, and stops in the middle of one', async () => {

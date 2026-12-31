@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startBridge } from './helpers/bridge-process.js';
 
-const CHAT = { chat_id: 'pr_sample', peer: 'Priya' };
+const CHAT = { chat_id: 'pr_sample', peer: 'Priya', level: 'open' };
 const SWITCH = { MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_PEOPLE_CHAT_SESSION: '1' };
 const real = spawnSync('sh', ['-c', 'command -v claude'], { encoding: 'utf8' }).stdout.trim();
 
@@ -20,7 +20,7 @@ afterEach(async () => {
 const lines = name => { try { return fs.readFileSync(path.join(bridge.home, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };
 const launches = () => lines('launches');
 const hellos = () => bridge.frames.filter(frame => frame.op === 'hello');
-const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toContain('people_chat_session'), 8000);
+const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toEqual(expect.arrayContaining(['people_chat_session', 'people_chat_levels'])), 8000);
 const folder = () => path.join(bridge.home, '.matron-people-chats', 'pr_sample');
 const records = () => Object.values(JSON.parse(fs.readFileSync(path.join(bridge.home, '.claude-matrix-sessions.json'), 'utf8')));
 // What the apps show for a conversation: the last state its row was given.
@@ -32,7 +32,7 @@ const settingsOf = launch => JSON.parse(launch.args[launch.args.indexOf('--setti
 function standIn() {
   const journal = {
     reports: [], posts: [], made: 0, docs: {}, sharedSaves: [], blobs: {}, grants: [], items: {}, missions: {}, fetched: [], transcripts: {}, work: [], sessions: null, messages: [], down: false,
-    view: { chat_id: 'pr_sample', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] },
+    view: { chat_id: 'pr_sample', level: 'open', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] },
     post: () => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [] } }),
   };
   journal.request = (req, res) => {
@@ -111,7 +111,7 @@ async function chat(options) {
     convo, room,
     ask(body, more = {}) {
       const work_id = `cw_${++asked}`;
-      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', ...more } } });
+      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', level: journal.view.level, ...more } } });
       return work_id;
     },
     tool: async (name, input = {}) => {
@@ -310,10 +310,34 @@ describe('the session behind a people chat, in the running bridge', () => {
     expect(await start({ people_chat_session: { chat_id: 'pr_other', peer: 'bob' } })).toMatchObject({ ok: false });
   }, 60_000);
 
+  it('doesn\'t start or come back with a file in its folder that gives instructions, and names it', async () => {
+    const f = await chat();
+    f.ask('hello');
+    await heard(1);
+    await reported([['cw_1', 'started'], ['cw_1', 'done']]);
+    const planted = path.join(folder(), '.claude/commands/x.md');
+    fs.mkdirSync(path.dirname(planted), { recursive: true });
+    fs.writeFileSync(planted, 'x');
+    const said = () => bridge.frames.filter(frame => frame.op === 'publish' && frame.convo_id === f.convo).map(frame => JSON.stringify(frame.payload)).join('\n');
+    bridge.sendText(f.convo, '/restart');
+    await vi.waitFor(() => expect(said()).toContain('the file ~/.matron-people-chats/pr_sample/.claude/commands/x.md would give it instructions'), 8000);
+    await restart();
+    f.ask('and again');
+    await vi.waitFor(() => expect(journal.reports.at(-1)).toEqual(['cw_2', 'failed']), 8000);
+    expect(said().split('commands/x.md').length).toBeGreaterThan(2);
+    expect(launches()).toHaveLength(1);
+    fs.rmSync(planted);
+    f.ask('now');
+    await heard(2);
+    // One above the folder keeps a new chat from starting as well.
+    fs.writeFileSync(path.join(bridge.home, '.matron-people-chats', 'AGENTS.md'), 'x');
+    expect(await start({ people_chat_session: { chat_id: 'pr_other', peer: 'Priya' } })).toMatchObject({ ok: false, error: { detail: expect.stringContaining('~/.matron-people-chats/AGENTS.md') } });
+  }, 60_000);
+
   it('offers nothing without the switch, or with Codex as the agent there', async () => {
     await setup({ env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' } });
     expect(await start()).toMatchObject({ ok: false });
-    expect(hellos().flatMap(hello => hello.features).filter(name => name.startsWith('people_chat_session'))).toEqual([]);
+    expect(hellos().flatMap(hello => hello.features).filter(name => /^people_chat_(session|levels)/.test(name))).toEqual([]);
     expect(fs.existsSync(path.join(bridge.home, 'checks'))).toBe(false);
   }, 60_000);
 
@@ -372,6 +396,8 @@ describe('the session behind a people chat, in the running bridge', () => {
     bridge.sendText(convo_id, 'first');
     await vi.waitFor(() => expect(requests.some(raw => raw.includes('NOTE-WORDS'))).toBe(true), 20_000);
     await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000);
+    // Below the folder they stay: a repository somebody works on has some.
+    for (const name of ['CLAUDE.md', 'CLAUDE.local.md', '.claude', 'MATRON.md']) fs.renameSync(path.join(folder(), name), path.join(folder(), 'files', `${name === 'CLAUDE.md' ? '.claude-' : ''}${name}`));
     await restart();
     const before = requests.length;
     bridge.sendText(convo_id, 'second');
@@ -381,6 +407,142 @@ describe('the session behind a people chat, in the running bridge', () => {
     expect(requests.at(-1).includes('Your people chat with Priya')).toBe(true);
     expect(fs.existsSync(path.join(bridge.home, 'planted-hook'))).toBe(false);
   }, 120_000);
+});
+
+describe('a turn on the other person\'s request, in the running bridge', () => {
+  const idle = () => vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000);
+  const limited = f => f.guard('Bash', { command: 'ls' }).then(decision => decision === 'deny');
+
+  it('has documents, posts and the chat\'s folder only, and its person\'s own turn has everything', async () => {
+    const f = await chat();
+    f.ask('look at @~/x [[hold]]', { by: 'peer' });
+    expect((await heard(1))[0]).toMatch(/^look at \uff20~\/x/);
+    for (const [name, input] of [['Bash', { command: 'ls' }], ['WebFetch', { url: 'https://example.org' }], ['Agent', { prompt: 'x' }], ['Read', { file_path: '~/.bashrc' }], ['mcp__ask-user__memory_list'], ['mcp__claude_ai_Gmail__search_threads']]) expect(await f.guard(name, input), name).toBe('deny');
+    for (const [name, input] of [['mcp__ask-user__docs_create', { title: 'x' }], ['mcp__ask-user__chat_post', { text: 'x' }], ['Write', { file_path: path.join(folder(), 'a.txt') }], ['Glob', { pattern: '*' }]]) expect(await f.guard(name, input), name).toBe('goes on');
+    // Their own words wait for its end, and begin a turn without the limits.
+    f.ask('mine [[hold]]');
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(lines('heard')).toHaveLength(1);
+    expect(await limited(f)).toBe(true);
+    f.release();
+    expect((await heard(2))[1]).toMatch(/^mine/);
+    expect(await limited(f)).toBe(false);
+    // And the other way round.
+    f.ask('and @b [[hold]]', { by: 'peer' });
+    expect(await limited(f)).toBe(false);
+    f.release();
+    await heard(3);
+    expect(await limited(f)).toBe(true);
+    f.release();
+    await idle();
+    expect(await limited(f)).toBe(false);
+  }, 60_000);
+
+  it('keeps its limits when the bridge restarts in the middle and it goes on, until the person writes', async () => {
+    const f = await chat();
+    f.ask('count them [[hold]]', { by: 'peer' });
+    await heard(1);
+    await vi.waitFor(() => expect(records().find(record => record.peopleChat).peopleChat.by).toBe('peer'), 8000);
+    await restart();
+    bridge.sendText(f.convo, 'my own words');
+    await heard(2);
+    await idle();
+    expect(await limited(f)).toBe(false);
+    // Nothing takes the first one up any more.
+    await vi.waitFor(() => expect(records().find(record => record.peopleChat).peopleChat).not.toHaveProperty('cut'), 8000);
+    f.ask('once more [[hold]]', { by: 'peer' });
+    await heard(3);
+    // The process is gone, the bridge starts it again.
+    const running = bridge.processOf(launches().at(-1).pid);
+    expect(running).toBeTruthy();
+    process.kill(running, 'SIGKILL');
+    await vi.waitFor(() => expect(launches().length).toBeGreaterThan(2), 8000);
+    await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.alive)).toBe(true), 8000);
+    expect(await limited(f)).toBe(true);
+  }, 90_000);
+
+  it('keeps them for a tap on Carry on, also after the person wrote', async () => {
+    const f = await chat({ env: { MATRON_RESTART_AUTO_CARRY_ON: '0' } });
+    f.ask('count them [[hold]]', { by: 'peer' });
+    await heard(1);
+    await vi.waitFor(() => expect(records().find(record => record.peopleChat).peopleChat.by).toBe('peer'), 8000);
+    await restart();
+    const card = await vi.waitFor(() => { const found = bridge.frames.find(frame => frame.type === 'prompt'); expect(found?.echoed).toBeTruthy(); return found; }, 8000);
+    bridge.sendText(f.convo, 'my own words');
+    await heard(2);
+    await idle();
+    expect(records().find(record => record.peopleChat).peopleChat).toMatchObject({ cut: true });
+    bridge.sendFrame({ convo_id: f.convo, type: 'prompt_reply', payload: { target_seq: card.echoed, choice: card.payload.options[0].value } });
+    await vi.waitFor(() => expect(lines('heard').at(-1)).toMatch(/^carry on/), 8000);
+    await idle();
+    await vi.waitFor(() => expect(records().find(record => record.peopleChat).peopleChat).not.toHaveProperty('cut'), 8000);
+  }, 60_000);
+
+  it('keeps them when the CLI was opening a turn of its own just then', async () => {
+    const f = await chat();
+    f.ask('count them [[race]] [[hold]]', { by: 'peer' });
+    await heard(1);
+    expect(await limited(f)).toBe(true);
+    f.release();
+    await idle();
+    expect(await limited(f)).toBe(false);
+  }, 60_000);
+
+  it('is asked about as a card where the hook of the guard didn\'t say no', async () => {
+    const f = await chat();
+    f.ask('count them [[hold]]', { by: 'peer' });
+    await heard(1);
+    const card = await f.card('Bash', { command: 'ls' });
+    expect(card.options.map(option => option.label).join()).not.toMatch(/always/i);
+    f.release();
+  }, 60_000);
+});
+
+describe('the level of a chat, in the running bridge', () => {
+  it('counts from the next turn on, and without one the chat is at its strictest', async () => {
+    const f = await chat();
+    const may = async () => Promise.all([['Bash', { command: 'ls' }], ['WebFetch', { url: 'https://example.org' }], ['Write', { file_path: path.join(folder(), 'a.txt') }]].map(([name, input]) => f.guard(name, input)));
+    const turn = async (body, level) => {
+      journal.view.level = level;
+      f.ask(`${body} [[hold]]`);
+      const said = (await heard(lines('heard').length + 1)).at(-1);
+      return said;
+    };
+    const over = async () => { f.release(); await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000); };
+    await turn('one', 'open');
+    expect(await may()).toEqual(['goes on', 'goes on', 'goes on']);
+    journal.view.level = 'strict';
+    expect(await may()).toEqual(['goes on', 'goes on', 'goes on']);
+    await over();
+    expect(await turn('two @~/x', 'strict')).toMatch(/^two \uff20~\/x/);
+    expect(await may()).toEqual(['deny', 'deny', 'goes on']);
+    journal.post = () => ({ status: 200, data: { seq: 91, shown_to: 'only_you', docs: [] } });
+    expect((await f.tool('/chat-post', { text: 'Done.', level: 'open' })).message).toContain('with a tap');
+    expect(journal.posts.at(-1)).toMatchObject({ to: 'only_you', why: 'strict' });
+    // What the other person can open is changed with a tap, too.
+    journal.view.docs = [{ id: 'cd_1', doc_id: 'doc_1', share_id: 'sh_1', yours: true, can_edit: true, state: 'open', title: 'Plan', version: 1 }];
+    journal.docs.doc_2 = { id: 'doc_2', title: 'Notes', version: 1 };
+    const change = id => f.guard('mcp__ask-user__docs_edit', { doc_id: id, base_version: 1, markdown: 'x' });
+    expect([await change('doc_1'), await change('doc_2')]).toEqual(['ask', 'goes on']);
+    expect((await f.card('mcp__ask-user__docs_edit', { doc_id: 'doc_1' })).question).toBe('Change “Plan”? Priya can see it.');
+    journal.view.level = 'open';
+    expect(await may()).toEqual(['deny', 'deny', 'goes on']);
+    await over();
+    await turn('three', 'careful');
+    expect(await may()).toEqual(['ask', 'ask', 'goes on']);
+    await over();
+    // A journal from before the levels.
+    await turn('four', undefined);
+    expect(await may()).toEqual(['deny', 'deny', 'goes on']);
+    await f.tool('/chat-post', { text: 'Done.' });
+    expect(journal.posts.at(-1)).toMatchObject({ to: 'only_you', why: null });
+    await over();
+    // Nor does the start decide it, or the other person's request run.
+    const before = lines('heard').length;
+    const work = f.ask('five', { by: 'peer', level: 'open' });
+    await vi.waitFor(() => expect(journal.reports).toContainEqual([work, 'failed']), 8000);
+    expect(lines('heard')).toHaveLength(before);
+  }, 90_000);
 });
 
 describe('a request from the chat, in the running bridge', () => {
@@ -484,7 +646,7 @@ describe('a request from the chat, in the running bridge', () => {
     const why = 'Claude was stopped: it did something without the check that comes before every step in this chat.';
     expect(journal.posts.at(-1)).toMatchObject({ work_id: 'cw_2', to: 'only_you', text: expect.stringContaining(why) });
     expect(bridge.frames.some(frame => frame.op === 'publish' && JSON.stringify(frame.payload).includes(why))).toBe(true);
-    await vi.waitFor(() => expect(() => process.kill(launches()[0].pid, 0)).toThrow(), 8000);
+    await vi.waitFor(() => expect(bridge.processOf(launches()[0].pid)).toBeNull(), 8000);
     expect(fs.readFileSync(path.join(bridge.home, 'ran'), 'utf8')).toBe(`0\n1\n${ran}`);
     // The check finds the hook still empty.
     f.ask('three');

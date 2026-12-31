@@ -337,6 +337,20 @@ import(${JSON.stringify(path.join(repo, 'test/helpers/stub-chat-codex.mjs'))}).t
         const file = path.join(home, '.claude', 'projects', encodeProjectDir(workdir), `${id}.jsonl`);
         return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse) : [];
       },
+      // The process behind a number a stand-in CLI wrote down, or null. With
+      // confinement that number counts in the bridge's own PID namespace, so
+      // outside it is nobody's or somebody else's: only one that runs this
+      // HOME's own CLI is taken.
+      processOf(pid) {
+        if (process.platform !== 'linux') { try { process.kill(pid, 0); return pid; } catch { return null; } }
+        return Number(fs.readdirSync('/proc').find(name => {
+          if (!/^\d+$/.test(name)) return false;
+          try {
+            return fs.readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0').some(arg => arg.startsWith(path.join(home, 'bin') + path.sep))
+              && Number(/^NSpid:.*\s(\d+)$/m.exec(fs.readFileSync(`/proc/${name}/status`, 'utf8'))[1]) === pid;
+          } catch { return false; }
+        })) || null;
+      },
       crashIdle(pid) {
         fs.writeFileSync(path.join(home, 'crash-' + pid), '');
       },

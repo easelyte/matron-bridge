@@ -23,7 +23,7 @@ describe('which agent these sessions run', () => {
 
 describe('a call of Codex, as the guard reads it', () => {
   const call = (tool_name, tool_input = {}) => codexCall({ tool_name, tool_input, cwd: CHAT });
-  const judge = what => decide(what, { docs: [], peer: 'Priya', kind: 'codex', home: HOME, own: [CHAT] });
+  const judge = what => decide(what, { level: 'open', docs: [], peer: 'Priya', kind: 'codex', home: HOME, own: [CHAT] });
   const kinds = what => judge(what).used.map(use => use.name ?? use.kind);
 
   it('knows commands, patches and pictures by the files they name', () => {

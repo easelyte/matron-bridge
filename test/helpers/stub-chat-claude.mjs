@@ -5,7 +5,8 @@
 // a process running until a file named `background-done` appears, [[command]]
 // runs a command that fails at `release` or is stopped, [[steps]] runs one of its
 // own and one of a sub-agent, after one the CLI refuses, and [[refused]] ends as
-// a turn does whose command auto mode could not check. A file named
+// a turn does whose command auto mode could not check. [[race]]: a turn of the
+// CLI's own runs first, as the words came while it opened one. A file named
 // `hook-empty` stands for an emptied hook of the guard: it lets every call
 // through and asks nobody. [[empty]] and [[empty 1]] make it before the first
 // or the second of the [[steps]].
@@ -85,6 +86,16 @@ export async function runChatClaude(dir) {
     const text = typeof event.message.content === 'string' ? event.message.content
       : event.message.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
     turns = turns.then(async () => {
+      if (text.includes('[[race]]')) {
+        const state = name => emit({ type: 'command_lifecycle', command_uuid: event.uuid, state: name });
+        state('queued');
+        emit({ type: 'system', subtype: 'init' });
+        emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'by itself' }] } });
+        emit({ type: 'result', subtype: 'success' });
+        await new Promise(resolve => setTimeout(resolve, 300));
+        state('started');
+        emit({ type: 'system', subtype: 'init' });
+      }
       fs.appendFileSync(path.join(dir, 'heard'), JSON.stringify(text) + '\n');
       emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } });
       if (text.includes('[[background]]')) {

@@ -6,7 +6,7 @@ import { plainCause, userMessageCause } from '../lib/turn-cause.js';
 const ok = (more = {}) => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [], ...more } });
 const LAST = { to: 'only_you', auto: true, why: 'not_posted' };
 
-function setup({ reply = () => ok(), background = [], redact, by, elsewhere = false } = {}) {
+function setup({ reply = () => ok(), background = [], redact, by, elsewhere = false, level = 'open' } = {}) {
   let open = [{ id: 'cw_1', by }];
   const work = {
     requests: () => open,
@@ -18,13 +18,13 @@ function setup({ reply = () => ok(), background = [], redact, by, elsewhere = fa
   const guard = createChatGuard({ docsOf: async () => [], held: () => posts.heldMarks(session), home: '/Users/sam' });
   const refresh = vi.fn(async () => {});
   const posts = createChatPosts({
-    guard, refresh, work, request, convoIdFor: () => 'convo', names: () => ({ me: 'Sam', peer: 'Priya', elsewhere }), log: { warn: vi.fn() },
+    guard, refresh, levelOf: async () => level, work, request, convoIdFor: () => 'convo', names: () => ({ me: 'Sam', peer: 'Priya', elsewhere }), log: { warn: vi.fn() },
     hasBackground: vi.fn(async () => background.shift() ?? false), wait: ms => new Promise(resolve => { waits.push({ ms, resolve }); }), ...(redact ? { redact } : {}),
   });
   return {
     posts, session, waits, request,
     refresh, docSaved: (...args) => guard.docSaved(session, ...args),
-    use: tool => guard.check(session, { tool }),
+    use: tool => guard.check(session, { tool }, level),
     say: text => posts.said(session, text),
     post: input => posts.post(session, input),
     end(options) { const over = posts.turnEnded(session, options); session.busy = false; return over; },
@@ -48,6 +48,20 @@ describe('chat_post', () => {
     await f.end();
     expect(f.sent()).toHaveLength(2);
     expect(f.ended()).toEqual([[['cw_1'], 'done']]);
+  });
+
+  it('stays with its person at the strictest level, until they show it', async () => {
+    const f = setup({ level: 'strict', by: 'peer', reply: () => ok({ shown_to: 'only_you' }) });
+    f.session._chatView = { level: 'strict' };
+    const posted = await f.post({ text: 'Hello Priya.', to: 'other_person' });
+    expect(posted.body.message).toBe('Only Sam sees this so far. In this chat Sam looks at each post first and shows it to Priya with a tap.');
+    await f.post({ text: 'For both.' });
+    expect(f.sent()).toMatchObject([{ to: 'only_you', why: 'strict' }, { to: 'only_you', why: 'strict' }]);
+    expect((await f.post({ text: 'For you.', to: 'only_you' })).body.message).toBe('Posted. Only Sam sees it.');
+    // A journal from before the levels keeps it as well.
+    f.session._chatView = { docs: [] };
+    await f.post({ text: 'Again.' });
+    expect(f.sent().at(-1)).toMatchObject({ to: 'only_you', why: null });
   });
 
   it('goes to the other person when they asked, unless the agent says otherwise', async () => {

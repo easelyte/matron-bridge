@@ -36,10 +36,10 @@ function setup({ words = {}, lost = [], upload = vi.fn(async ({ name }) => ({ me
   const route = vi.fn(async () => true);
   const turns = createChatTurns({ ...shared, route });
   const guard = createChatGuard({ docsOf: async () => [], held: () => posts.heldMarks(session), home: '/Users/sam' });
-  const posts = createChatPosts({ ...shared, guard, names: () => ({ me: 'Sam', peer: 'Priya' }) });
+  const posts = createChatPosts({ ...shared, guard, levelOf: async () => 'open', names: () => ({ me: 'Sam', peer: 'Priya' }) });
   return {
     session, files, saveAttachments, upload, turns, route, replies, guard,
-    ask: list => turns.deliver(session, 'Look at these', { v: 2, work_id: 'cw_1', chat_id: 'pr_1', by: 'me', files: list }, { seq: 5, causes: ['cause'] }),
+    ask: list => turns.deliver(session, 'Look at these', { v: 2, work_id: 'cw_1', chat_id: 'pr_1', by: 'me', level: 'open', files: list }, { seq: 5, causes: ['cause'] }),
     post: input => posts.post(session, { text: 'Here it is.', ...input }),
     sent: () => request.mock.calls.filter(([method]) => method === 'POST').map(([, , { body, idemKey }]) => ({ ...body, idemKey })),
   };
@@ -104,14 +104,14 @@ describe('files in a post', () => {
 
   it('stay private in a turn that used something private', async () => {
     const f = setup();
-    await f.guard.check(f.session, { tool: 'memory_recall' });
+    await f.guard.check(f.session, { tool: 'memory_recall' }, 'open');
     await f.post({ files: [put('plan.txt', 'words')] });
     expect(f.sent()).toMatchObject([{ private: true, why: 'private' }]);
   });
 
   it('stay private when an earlier turn made one with something private', async () => {
     const f = setup();
-    await f.guard.check(f.session, { tool: 'memory_recall' });
+    await f.guard.check(f.session, { tool: 'memory_recall' }, 'open');
     const file = put('report.txt', 'words');
     f.guard.clear(f.session);
     await f.post({ files: [file] });

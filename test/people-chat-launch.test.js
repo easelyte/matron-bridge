@@ -1,4 +1,4 @@
-import { exec } from 'node:child_process';
+import { exec, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { killProcessGroup } from '../lib/people-chat-launch.js';
 import {
   checkPeopleChatInit, cleanupPeopleChat, createPeopleChatRecord, endPeopleChat,
   launchPeopleChat, PEOPLE_CHAT_GATE_QUERY, preparePeopleChatLaunch,
@@ -638,4 +639,19 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     }
     expect(await decide()).toBe('deny');
   });
+});
+
+it('a process group is signalled once after its leader is gone, never by its number later on', async () => {
+  const child = spawn(process.execPath, ['-e', ''], { detached: true, stdio: 'ignore' });
+  await once(child, 'exit');
+  const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+  try {
+    killProcessGroup(child);
+    killProcessGroup(child);
+    expect(kill.mock.calls).toEqual([[-child.pid, 'SIGKILL']]);
+    // One that still runs can be signalled again.
+    const running = { pid: 4242, exitCode: null, signalCode: null };
+    killProcessGroup(running); killProcessGroup(running);
+    expect(kill).toHaveBeenCalledTimes(3);
+  } finally { kill.mockRestore(); }
 });

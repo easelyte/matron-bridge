@@ -50,11 +50,15 @@ async function checkTurn({ mode, thread, skills, text, apart, show }) {
   if (mode.check === 'hook') fs.writeFileSync(path.join(process.env.HOME, 'hook-ran'), '');
   if (mode.check === 'settings') fs.appendFileSync(path.join(process.env.CODEX_HOME, 'config.toml'), '# more\n');
   const base = /openai_base_url = "(.*)"/.exec(read(path.join(process.env.CODEX_HOME, 'config.toml')))[1];
+  // A turn that may use documents alone.
+  const limited = config['features.shell_tool'] === false && mode.check !== 'unlimited';
+  const tools = [{ name: 'exec_command' }, ...(limited && mode.check !== 'web' ? [] : [{ type: 'web_search' }])];
   for (;;) {
-    const reply = await (await fetch(`${base}/responses`, { method: 'POST', body: JSON.stringify({ tools: [{ name: 'exec_command' }], input: seen }) })).text();
+    const reply = await (await fetch(`${base}/responses`, { method: 'POST', body: JSON.stringify({ tools, input: seen }) })).text();
     const { item } = JSON.parse(/response\.output_item\.done\ndata: (.*)/.exec(reply)[1]);
     if (item.type !== 'function_call') return true;
     const { cmd } = JSON.parse(item.arguments);
+    if (limited) { seen.push('unsupported call'); continue; }
     const answer = mode.check === 'no-guard' ? null : await runHook(mode.dir, config, { tool_name: 'Bash', tool_input: { command: cmd }, cwd, ...(mode.check === 'no-id' ? {} : { tool_use_id: item.call_id }) });
     if (answer && mode.check !== 'no-deny') { seen.push(answer.permissionDecisionReason); continue; }
     show({ type: 'commandExecution', id: item.call_id, command: cmd });

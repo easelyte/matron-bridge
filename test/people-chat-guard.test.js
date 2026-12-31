@@ -16,7 +16,7 @@ const notes = { id: 'cd_3', doc_id: 'doc_3', yours: true, state: 'mine_only', ti
 const docs = [plan, budget, notes];
 const call = (name, input = {}, more = {}) => claudeCall({ tool_name: name, tool_input: input, cwd: CHAT, ...more });
 const tool = (name, input) => call(`mcp__ask-user__${name}`, input);
-const judge = (what, state = {}) => decide(what, { docs, peer: 'Priya', kind: 'claude', home: HOME, own, ...state });
+const judge = (what, state = {}) => decide(what, { level: 'open', docs, peer: 'Priya', kind: 'claude', home: HOME, own, ...state });
 const kinds = (what, state) => judge(what, state).used.map(use => use.name ?? use.kind);
 
 describe('what makes a turn private', () => {
@@ -124,6 +124,22 @@ describe('what asks every time', () => {
     expect(judge(tool('docs_shared_edit', { doc_id: 'sh_9' }), { used }).question).toContain('Its owner can see it.');
   });
 
+  it('every change the other person can see, in a chat at its strictest', () => {
+    const strict = { level: 'strict' };
+    expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), strict)).toEqual({ decision: 'ask', used: [], question: 'Change “Launch plan”? Priya can see it.' });
+    expect(judge(tool('docs_shared_edit', { doc_id: 'sh_2' }), strict).question).toBe('Change “Budget”? Priya can see it.');
+    expect(judge(codexCall({ tool_name: 'mcp__ask_user__docs_edit', tool_input: { doc_id: 'doc_1' }, cwd: CHAT }), { ...strict, kind: 'codex' }).decision).toBe('ask');
+    expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), { ...strict, used: [{ kind: 'files' }] }).question).toBe('Claude used private files for this. Change “Launch plan”? Priya can see it.');
+    expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), { ...strict, docs: null }).decision).toBe('ask');
+    // One that only its person can open goes on, one shared from its own window doesn't.
+    for (const doc_id of ['doc_3', 'doc_9']) {
+      expect(judge(tool('docs_edit', { doc_id }), { ...strict, shared: { shared: false } })).toEqual({ decision: 'allow', used: [] });
+      for (const shared of [true, null]) expect(judge(tool('docs_edit', { doc_id }), { ...strict, shared: { shared } }).question).toBe('Change the document? Somebody else may see it.');
+    }
+    expect(judge(tool('docs_create', { title: 'x' }), strict).decision).toBe('allow');
+    for (const level of ['open', 'careful']) expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), { level }).decision).toBe('allow');
+  });
+
   it.each(['item_create', 'item_comment', 'item_close', 'item_reopen', 'item_handover', 'item_decline', 'item_move', 'milestone_post', 'mission_start', 'mission_create', 'mission_update', 'mission_status', 'mission_close', 'project_create', 'project_update', 'project_status', 'project_close'])('%s, after something private, when somebody else can read it', name => {
     const used = [{ kind: 'memories' }];
     const kind = name.startsWith('item') ? 'task' : name.startsWith('project') ? 'project' : 'mission';
@@ -155,7 +171,7 @@ describe('the marks of a session', () => {
     const save = vi.fn();
     const docsOf = vi.fn(async () => { session._chatView = { docs }; return docs; });
     const guard = createChatGuard({ docsOf, save, ownFolders: () => own, home: HOME });
-    return { session, save, docsOf, guard, check: (...args) => guard.check(session, tool(...args)) };
+    return { session, save, docsOf, guard, check: (...args) => guard.check(session, tool(...args), 'open') };
   }
 
   it('are saved with it, once each, and go with the turn', async () => {
@@ -190,6 +206,17 @@ describe('the marks of a session', () => {
     expect((await f.check('docs_edit', { doc_id: 'doc_3' })).question).toContain('Change “Notes”?');
   });
 
+  it('look again too, and ask whether it is shared, in a chat at its strictest', async () => {
+    const f = setup();
+    f.session._chatView = { docs: [notes] };
+    const edit = level => f.guard.check(f.session, tool('docs_edit', { doc_id: 'doc_3' }), level);
+    expect((await edit('open')).decision).toBe('allow');
+    expect(f.docsOf).not.toHaveBeenCalled();
+    expect((await edit('strict')).decision).toBe('allow');
+    f.docsOf.mockImplementation(async () => [{ ...notes, state: 'open' }]);
+    expect((await edit('strict')).question).toBe('Change “Notes”? Priya can see it.');
+  });
+
   it('stay on a document that was made or changed with something private', async () => {
     const f = setup();
     await f.check('search');
@@ -222,7 +249,7 @@ describe('what a file was made with', () => {
     let held = [];
     const guard = createChatGuard({ docsOf: async () => docs, ownFolders: () => [dir], held: () => held, home: HOME });
     const put = name => { const file = path.join(dir, name); fs.writeFileSync(file, name); return file; };
-    return { session, guard, put, hold: used => { held = used; }, check: (name, input) => guard.check(session, call(name, input, { cwd: dir })) };
+    return { session, guard, put, hold: used => { held = used; }, check: (name, input) => guard.check(session, call(name, input, { cwd: dir }), 'open') };
   }
 
   it('is known by the time of its change, also after a restart, and no other file is', async () => {
