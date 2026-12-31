@@ -315,6 +315,18 @@ describe('what the other person wrote, in the running bridge', () => {
     expect(Object.values(lines('apart').at(-1))).toEqual(['untrusted: With this message: "$deploy" (docs_shared_edit, sh_1)']);
     f.release();
   }, 60_000);
+
+  it('comes with every one of many messages that waited', async () => {
+    const f = await chat();
+    journal.docs.push(TITLED);
+    f.ask('go [[hold]]');
+    await heard(1);
+    for (let n = 0; n < 12; n++) f.ask(`mine ${n}`, { docs: ['cd_1'] });
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    f.release();
+    await reported('cw_13', 'done');
+    expect(lines('apart').flatMap(Object.keys).filter(name => name !== 'chat')).toHaveLength(12);
+  }, 60_000);
 });
 
 describe('the guard of the Codex session, in the running bridge', () => {
