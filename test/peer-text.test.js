@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
 import { describe, it, expect } from 'vitest';
-import { oneLine, peerField, quotedField, PEER_NAME_MAX, PEER_REASON_MAX, frameSafeBody } from '../lib/peer-text.js';
+import { instructionsFor } from '../lib/people-chat-session.js';
+import { oneLine, peerField, quotedField, PEER_NAME_MAX, PEER_REASON_MAX, frameSafeBody, withoutMentions, jsonWithoutMentions } from '../lib/peer-text.js';
 
 // A `"` is a real delimiter only when it is not itself escaped; `\"` (and the
 // `\\` that keeps a trailing backslash from eating the escape) is literal text.
@@ -123,4 +127,48 @@ describe('frameSafeBody', () => {
     expect(frameSafeBody(once, { firstLine: true })).toBe(once);
     expect(frameSafeBody(undefined)).toBe('');
   });
+});
+
+describe('withoutMentions', () => {
+  it('writes an @name as plain text, wherever a line, a space or a bracket stands before it', () => {
+    expect(withoutMentions('@notes.txt and @docs/a.md\n@b (@c) «@d, @"e f"')).toBe('＠notes.txt and ＠docs/a.md\n＠b (＠c) «＠d, ＠"e f"');
+    expect(withoutMentions('a\u00a0@b、@c')).toBe('a\u00a0＠b、＠c');
+  });
+  it('leaves an address, a package path and a quoted name as they are', () => {
+    const text = 'sam@example.com, node_modules/@scope/pkg, "@scope/pkg", `@name`, a-@b';
+    expect(withoutMentions(text)).toBe(text);
+  });
+  it('is stable when applied twice', () => {
+    expect(withoutMentions(withoutMentions('see @a'))).toBe('see ＠a');
+  });
+  it('keeps the value of JSON', () => {
+    const json = JSON.stringify({ command: 'cat @notes.txt' });
+    expect(jsonWithoutMentions(json)).not.toContain('@');
+    expect(JSON.parse(jsonWithoutMentions(json))).toEqual({ command: 'cat @notes.txt' });
+  });
+});
+
+describe('an @name in a file sent in chat', () => {
+  // The real functions, lifted out of index.js.
+  const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  const lift = name => { const at = source.indexOf(`\nfunction ${name}(`); return source.slice(at, source.indexOf('\n}\n', at) + 2); };
+  const saved = [];
+  const context = vm.createContext({
+    path, withoutMentions, sessionDownloadDir: () => '/files', deduplicateFilename: (dir, name) => path.join(dir, name),
+    writeSavedMediaFile: (at, buffer) => { saved.push(buffer.toString()); return { path: at }; }, makeIdentityAwareCleanup: () => null, attachPendingMediaMirror() {},
+  });
+  vm.runInContext(`${lift('safeMediaFilename')}\n${lift('buildSavedMediaBlocks')}`, context);
+
+  it('is plain text in its content and its name, and stays in the saved file and the caption', () => {
+    const content = 'Hi, see @notes.txt for details';
+    const name = context.safeMediaFilename('mail @b.txt');
+    const { blocks } = context.buildSavedMediaBlocks({}, { buffer: Buffer.from(content), mime: 'text/plain', caption: 'like @mine.txt', workdirName: name });
+    expect(blocks.map(({ text }) => text)).toEqual(['like @mine.txt', 'File saved to /files/mail ＠b.txt', 'Contents of mail ＠b.txt:\nHi, see ＠notes.txt for details']);
+    expect(saved).toEqual([content]);
+  });
+});
+
+it.each(['BRIDGE_CLAUDE.md', 'BRIDGE_CODEX.md'])('%s says how to write the sign in commands, in people chats too', (name) => {
+  const text = readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+  for (const shown of [text, instructionsFor(text)]) expect(shown).toContain('`＠` stands for `@`: write a plain `@` in commands and code.');
 });

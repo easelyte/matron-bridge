@@ -108,6 +108,16 @@ describe('saved room metadata delivery', () => {
     expect(env.roomDelivery.deliver.mock.calls[0][2]).toMatchObject({ from: 'bridge', body: ROOM_METADATA_BLOCKED, roomTitle: null });
     expect(JSON.stringify(env.roomDelivery.deliver.mock.calls)).not.toContain('Actual peer reply');
   });
+  it('marks only text the user typed in the room as typed', () => {
+    const { env, room } = setup();
+    const deliver = (sender, type) => {
+      env.deliverRoomFrameTo(room, { convo_id: 'room-a', sender, type, payload: { body: 'Hello', name: 'a.txt' } });
+      return env.roomDelivery.deliver.mock.calls.at(-1)[2];
+    };
+    expect(deliver('user:sam', 'text').typed).toBe(true);
+    expect('typed' in deliver('user:sam', 'file')).toBe(false);
+    expect('typed' in deliver('agent:peer', 'text')).toBe(false);
+  });
   it.each([false, true])('guards lifecycle metadata (failure=%s)', (broken) => {
     const { env } = setup({ broken });
     env.journalNotifyRoomEvent('room-a', secret);

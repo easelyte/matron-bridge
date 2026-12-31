@@ -958,3 +958,28 @@ describe('who muted, and who still listens', () => {
     expect(PEER_MUTED_SEND_NOTE).not.toMatch(/the other member/);
   });
 });
+
+describe('an @name in a room message', () => {
+  const said = { from: 'desk @a', roomTitle: 'About @b', body: 'see @notes.txt' };
+  it('is plain text when an agent or another person wrote it', () => {
+    const { delivery, injectTurn } = makeDelivery();
+    delivery.deliver({ alive: true }, 'k', msg(said));
+    expect(injectTurn.mock.calls[0][1]).toBe('[room "About ＠b" id=room-1] desk ＠a: see ＠notes.txt');
+  });
+  it('is plain text in the messages kept while the session was busy', () => {
+    const { delivery, injectTurn } = makeDelivery();
+    const session = { alive: true, busy: true };
+    delivery.deliver(session, 'k', msg(said));
+    delivery.deliver(session, 'k', msg({ from: 'Sam', body: 'and @mine.txt', typed: true }));
+    session.busy = false;
+    delivery.flush(session, 'k');
+    const text = injectTurn.mock.calls[0][1];
+    expect(text).toContain('  desk ＠a: see ＠notes.txt');
+    expect(text).toContain('  Sam: and @mine.txt');
+  });
+  it('stays as the user typed it', () => {
+    const { delivery, injectTurn } = makeDelivery();
+    delivery.deliver({ alive: true }, 'k', msg({ from: 'Sam', body: 'see @notes.txt', typed: true }));
+    expect(injectTurn.mock.calls[0][1]).toMatch(/Sam: see @notes\.txt$/);
+  });
+});

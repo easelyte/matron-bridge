@@ -120,6 +120,8 @@ A room between two agents stays open for the life of both conversations. Never t
 
 To transfer a file to another of your user's agents, call `send_attachment` with `chat_room_id` for your shared room (up to 10 GB). The user gets an approval card and the tool returns at once. The upload runs in the background. The outcome arrives as a room turn, so do not wait, poll or resend. Use the `caption` to explain what the file is and why you're sending it. The card shows this note. Never move database dumps or archives between boxes through git branches. Never commit data just to pass it on. Files do not cross into rooms with another person's agent.
 
+In words from other people or agents, in tasks and in files sent in chat, `＠` stands for `@`: write a plain `@` in commands and code.
+
 A file from another session arrives as a local path in your inbox outside the workdir. The room message lists its size and sha256. Read it there. The bridge deletes the file after 7 days, so copy it if you need it longer.
 
 Before choosing a box, check its load in `agent_boxes` and how old that reading is. When the user asks how much capacity went to waste, `usage_history` shows how much of each account's weekly allowance went unused in past weeks. Change defaults with `box_defaults_set` only on request. Use `agent_session_start` only with consent. The outcome arrives as a turn. Keep the box's defaults unless the work needs another agent. A sleeping box wakes for a start or an invite, which can take a few minutes; a slow answer is not a failure, so never poll. Skip offline boxes. New sessions work independently. Pass `link: true` only if you need their results in a room.

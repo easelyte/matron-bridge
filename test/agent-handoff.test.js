@@ -257,3 +257,11 @@ describe('buildAgentHandoffPrompt', () => {
     expect(result.omittedMessages).toBe(5);
   });
 });
+
+describe('an @name in the history handed over', () => {
+  it('is plain text', () => {
+    const { prompt } = buildAgentHandoffPrompt({ fromAgent: 'codex', toAgent: 'claude', history: [{ role: 'assistant', agent: 'codex', text: 'see @notes.txt' }] });
+    expect(prompt).toContain('see ＠notes.txt');
+    expect(prompt).not.toContain('@');
+  });
+});

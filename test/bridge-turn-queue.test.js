@@ -17,6 +17,7 @@ import { tagCauses, mergeCauses, plainCause, queueCauses, userMessageCause, isUs
 import { hasQueuedCompact, isCompactCommand } from '../lib/compact-priority.js';
 import { createWakeHandler } from '../lib/wake-route.js';
 import { beginInflightInput } from '../lib/inflight-input.js';
+import { withoutMentions } from '../lib/peer-text.js';
 
 const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 function sourceOf(name) {
@@ -73,6 +74,7 @@ function setup({ busy = true } = {}) {
     sendTextToSession: vi.fn((s) => { s.busy = true; return true; }),
     formatTimerDuration: () => '1m',
     frameSafeBody: (t) => t,
+    withoutMentions,
     claudePublish: { text: (t) => t, fields: (v) => v },
     noticeMeta: () => null,
     controlOccupied: () => false,
@@ -233,8 +235,8 @@ describe('bridge-originated injection paths raise no card', () => {
 describe('more bridge-originated paths raise no card', () => {
   it('Coordinator assign/release turn on a busy session (deliverCoordinatorTurn)', async () => {
     const h = setup();
-    await h.context.deliverCoordinatorTurn(h.session, 'You are now the Coordinator.\nDetails follow.');
-    expect(texts(h.session)).toEqual(['You are now the Coordinator.\nDetails follow.']);
+    await h.context.deliverCoordinatorTurn(h.session, 'You are now the Coordinator.\nDetails follow, @desk.');
+    expect(texts(h.session)).toEqual(['You are now the Coordinator.\nDetails follow, ＠desk.']);
     expectNoCard(h);
     expectLockstep(h, 1);
   });
