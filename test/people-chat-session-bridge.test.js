@@ -453,7 +453,9 @@ describe('a turn on the other person\'s request, in the running bridge', () => {
     f.ask('once more [[hold]]', { by: 'peer' });
     await heard(3);
     // The process is gone, the bridge starts it again.
-    process.kill(launches().at(-1).pid, 'SIGKILL');
+    const running = bridge.processOf(launches().at(-1).pid);
+    expect(running).toBeTruthy();
+    process.kill(running, 'SIGKILL');
     await vi.waitFor(() => expect(launches().length).toBeGreaterThan(2), 8000);
     await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.alive)).toBe(true), 8000);
     expect(await limited(f)).toBe(true);
@@ -644,7 +646,7 @@ describe('a request from the chat, in the running bridge', () => {
     const why = 'Claude was stopped: it did something without the check that comes before every step in this chat.';
     expect(journal.posts.at(-1)).toMatchObject({ work_id: 'cw_2', to: 'only_you', text: expect.stringContaining(why) });
     expect(bridge.frames.some(frame => frame.op === 'publish' && JSON.stringify(frame.payload).includes(why))).toBe(true);
-    await vi.waitFor(() => expect(() => process.kill(launches()[0].pid, 0)).toThrow(), 8000);
+    await vi.waitFor(() => expect(bridge.processOf(launches()[0].pid)).toBeNull(), 8000);
     expect(fs.readFileSync(path.join(bridge.home, 'ran'), 'utf8')).toBe(`0\n1\n${ran}`);
     // The check finds the hook still empty.
     f.ask('three');

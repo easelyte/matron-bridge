@@ -269,11 +269,20 @@ describe('the limits of a turn', () => {
     const f = setup(); f.begin(PEER); void f.end({ goesOn: true });
     const after = f.restart();
     after.begin(MINE); expect(await after.bash()).toBe('allow');
-    // Cut off as well: it is their own turn that goes on.
+    // Cut off as well: what goes on may still be the other person's.
     const again = after.restart();
-    again.begin(bridgeCause('restart')); expect(await again.bash()).toBe('allow'); void again.end({ waits: true });
+    again.begin(bridgeCause('restart')); expect(await again.bash()).toBe('deny'); void again.end({ waits: true });
     again.begin(bridgeCause('auto_resume')); expect(await again.bash()).toBe('deny'); void again.end();
     again.begin(bridgeCause('auto_resume')); expect(await again.bash()).toBe('allow');
+  });
+
+  it('come back when both turns hit the usage limit, and not for what the person types then', async () => {
+    const f = setup(); f.begin(PEER); void f.end({ goesOn: true });
+    f.begin(MINE); expect(await f.bash()).toBe('allow'); void f.end({ goesOn: true });
+    // The limit resets: the bridge carries on, with nobody's name on it.
+    f.begin(null); expect(await f.bash()).toBe('deny'); void f.end({ goesOn: true });
+    f.begin(MINE); expect(await f.bash()).toBe('allow'); void f.end();
+    f.begin(plainCause('reminder')); expect(await f.bash()).toBe('allow');
   });
 
   it('are over with the person\'s own turn when nothing takes the other one up again', async () => {

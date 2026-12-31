@@ -267,7 +267,7 @@ describe('a turn of the Codex session, in the running bridge', () => {
     const why = 'Codex was stopped: it did something without the check that comes before every step in this chat.';
     expect(journal.posts.at(-1)).toMatchObject({ work_id: 'cw_2', to: 'only_you', text: expect.stringContaining(why) });
     expect(said()).toContain(why);
-    await vi.waitFor(() => expect(() => process.kill(launches()[0].pid, 0)).toThrow(), 8000);
+    await vi.waitFor(() => expect(bridge.processOf(launches()[0].pid)).toBeNull(), 8000);
     // The check finds the hook still empty.
     f.ask('three');
     await reported('cw_3', 'failed');
