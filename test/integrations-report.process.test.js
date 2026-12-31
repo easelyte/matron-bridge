@@ -15,6 +15,15 @@ const claudeServers = [
 const reports = (bridge) => bridge.frames.filter((frame) => frame.op === 'integrations_report');
 const gmail = (report) => report?.services.find((row) => row.id === 'gmail');
 
+// The connector gate in a chat's settings as one argv. Claude Code gets a shell
+// command, and on Windows a program with its arguments (lib/hook-command.js).
+function gateOf(settings) {
+  const hook = settings.hooks.PreToolUse.flatMap(({ hooks }) => hooks)
+    .find(({ command, args = [] }) => [command, ...args].some((part) => part.includes('connector-gate')));
+  return hook && (hook.args ? [hook.command, ...hook.args] : [...hook.command.matchAll(/'([^']*)'|\S+/g)].map((m) => m[1] ?? m[0]));
+}
+const gatePolicyOf = (gate) => decodeGatePolicy(gate[gate.indexOf('--policy') + 1]);
+
 // Stands in for `codex app-server`, so no installed Codex is ever run.
 const codexStub = `const fs = require('node:fs');
 require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
@@ -120,14 +129,15 @@ describe('integrations report from a running bridge', () => {
       await expect.poll(find).toBeTruthy();
       const { args } = find();
       const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
-      const gate = settings.hooks.PreToolUse.flatMap(({ hooks }) => hooks).find((hook) => hook.command.includes('connector-gate'))?.command;
+      const gate = gateOf(settings);
       return {
         strict: args.includes('--strict-mcp-config'),
         gate,
-        servers: gate && decodeGatePolicy(/--policy '([^']+)'/.exec(gate)[1]).servers,
+        servers: gate && gatePolicyOf(gate).servers,
         call(tool) {
-          const r = spawnSync('/bin/sh', ['-c', gate], { input: JSON.stringify({ tool_name: tool }), encoding: 'utf8',
-            env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` } });
+          const r = spawnSync(gate[0], gate.slice(1), { input: JSON.stringify({ tool_name: tool }), encoding: 'utf8',
+            env: { ...process.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}` } });
+          expect(r.status).toBe(0);
           return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason : null;
         },
       };
@@ -205,9 +215,9 @@ describe('integrations report from a running bridge', () => {
       const file = path.join(bridge.home, '.matron-bridge-integration-settings.json');
       expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ v: 1, record: null, policy: { every: { claude_ai_Gmail: ['get_message'] }, perChat: {} } });
       const { args } = bridge.stubLaunches().find((launched) => launched.args.includes('--session-id'));
-      const gate = JSON.parse(args[args.indexOf('--settings') + 1]).hooks.PreToolUse.flatMap(({ hooks }) => hooks).find((hook) => hook.command.includes('connector-gate')).command;
-      expect(gate).toMatch(new RegExp(`--policy '[^']+' --settings '${file}'$`));
-      expect(decodeGatePolicy(/--policy '([^']+)'/.exec(gate)[1]).servers).toEqual({ claude_ai_Gmail: ['get_message'] });
+      const gate = gateOf(JSON.parse(args[args.indexOf('--settings') + 1]));
+      expect(gate.slice(-2)).toEqual(['--settings', file]);
+      expect(gatePolicyOf(gate).servers).toEqual({ claude_ai_Gmail: ['get_message'] });
     } finally {
       await bridge.close();
     }

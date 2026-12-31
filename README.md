@@ -665,7 +665,8 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   always read only and no longer follows `connectors` or
   `BRIDGE_CLAUDEAI_CONNECTORS`; every other service still does. Turning a service
   off, or allowing less, works at once, also in sessions already running. More
-  access starts with new sessions. The bridge keeps the settings in
+  access starts with new sessions; switching a service back on also gives it back to
+  running sessions that started with it. The bridge keeps the settings in
   `~/.matron-bridge-integration-settings.json` (0600), so they also hold after a
   restart without the journal. The gate reads that file on every connector call,
   and a missing or unreadable file blocks connector tools. If the file is
