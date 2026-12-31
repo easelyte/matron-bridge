@@ -62,6 +62,26 @@ describe('chat_post', () => {
     expect(f.sent().at(-1).to).toBe('chat');
   });
 
+  it('answers the last request from a turn that begins by itself later, and not from one the person typed', async () => {
+    const f = setup({ by: 'peer' });
+    f.say('I am on it.');
+    await f.end();
+    f.begin();
+    await f.post({ text: 'Done now.' });
+    expect(f.sent().at(-1)).toMatchObject({ to: 'other_person', work_id: 'cw_1' });
+    await f.end();
+    const typed = [userMessageCause('convo', 9)];
+    f.begin();
+    f.session.currentTurn = { causes: typed };
+    await f.post({ text: 'As you asked here.' });
+    expect(f.sent().at(-1)).toMatchObject({ to: 'chat', work_id: null });
+    await f.end({ causes: typed });
+    f.session.currentTurn = null;
+    f.begin();
+    await f.post({ text: 'And the rest.' });
+    expect(f.sent().at(-1)).toMatchObject({ to: 'chat', work_id: null });
+  });
+
   it('sends nothing when the text can\'t be checked for secrets, or is none', async () => {
     const f = setup({ redact: () => { throw new Error('broken'); } });
     expect((await f.post({ text: 'x' })).status).toBe(503);

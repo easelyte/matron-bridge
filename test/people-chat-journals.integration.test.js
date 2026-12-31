@@ -277,9 +277,9 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
 
 // The bridge's side of a session, by kind of agent, each with its stand-in.
 const AGENTS = {
-  claude: { next: { version: '2.0.1' }, bridge: { chatClaude: { version: '2.0.0', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_CODEX_TRANSPORT: 'exec' },
+  claude: { name: 'Claude', offers: ['people_chat_session'], next: { version: '2.0.1' }, bridge: { chatClaude: { version: '2.0.0', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_CODEX_TRANSPORT: 'exec' },
     hook: ({ args }) => JSON.parse(args[args.indexOf('--settings') + 1]).hooks.PreToolUse[0].hooks[0].command },
-  codex: { next: { version: '0.178.0' }, bridge: { chatCodex: { version: '0.177.1', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' },
+  codex: { name: 'Codex', offers: ['people_chat_session_codex'], next: { version: '0.178.0' }, bridge: { chatCodex: { version: '0.177.1', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' },
     hook: ({ config }) => config.hooks.PreToolUse[0].hooks[0].command },
 };
 (knowsSessions ? it : it.skip).each([['one journal', 'claude'], ['two journals', 'claude'], ['one journal', 'codex'], ['two journals', 'codex']])('the running bridge and a real journal: a session behind a people chat (%s, %s)', async (where, kind) => {
@@ -298,6 +298,7 @@ const AGENTS = {
     } finally { process.chdir(cwd); }
     const { priya, sam } = c;
     sam.phone = await sam.connect(sam.token);
+    priya.s.db.prepare('DELETE FROM chat_agents WHERE user_id=? AND remote=0').run(priya.id);
     const bridge = await startBridge({ interactive: false, ...agent.bridge, env: {
       ...agent.env, MATRON_PEOPLE_CHAT_SESSION: '1',
       JOURNAL_WS_URL: priya.s.base.replace('http:', 'ws:') + '/ws', JOURNAL_TOKEN: priya.box.token,
@@ -334,6 +335,14 @@ const AGENTS = {
       return { status: response.status, ...(await response.json()) };
     };
     const upload = async (p, body) => (await (await fetch(`${p.s.base}/media`, { method: 'POST', headers: { authorization: `Bearer ${p.token}`, 'content-type': 'text/plain' }, body })).json()).media_id;
+
+    // The box offers sessions and nothing of the agent of before, which is
+    // enough for the agent to be there, for both.
+    const offers = () => JSON.parse(priya.s.db.prepare('SELECT features FROM devices WHERE id=?').pluck().get(priya.box.deviceId) ?? '[]').filter(name => name.startsWith('people_chat'));
+    await expect.poll(offers, { timeout: 15_000 }).toEqual(agent.offers);
+    const agentOf = async (p, mine) => (await p.http(`/people-chats/${p.half().id}`)).json.people_chat.agents.find(entry => entry.mine === mine);
+    await expect.poll(() => agentOf(priya, true)).toMatchObject({ name: agent.name, state: 'active', session: { convo_id: null, state: 'none', kind } });
+    await expect.poll(() => agentOf(sam, false)).toMatchObject({ state: 'active' });
 
     // The first message starts the session, with its file.
     // It is refused until the box is there and has passed its check.
