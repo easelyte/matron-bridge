@@ -485,8 +485,8 @@ const AGENTS = {
     expect(await heard(9)).toMatch(/^carry on/);
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
 
-    // The other person's journal comes off the list: from the next turn on it
-    // is documents alone, and nothing crosses without a tap.
+    // The other person's journal comes off the list: at once it is
+    // documents alone, and nothing crosses without a tap.
     const { chatServices } = await import(pathToFileURL(path.resolve(journal, 'src/people-chat-services.js')).href);
     const bash = () => guard('Bash', { command: 'ls' });
     await j.own(priya, 'one more [[hold]]');
@@ -494,7 +494,7 @@ const AGENTS = {
     expect(await bash()).toBe('goes on');
     const { fullTools } = chatServices(priya.s.db);
     chatServices(priya.s.db).fullTools = [];
-    expect(await bash()).toBe('goes on');
+    expect(await bash()).toBe('deny');
     release();
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
     await j.own(priya, 'and strict [[hold]]');
@@ -513,6 +513,21 @@ const AGENTS = {
     expect(sam.texts()).toHaveLength(sams);
     release();
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
+
+    // A Yes is taken back for good, also in the middle of its turn.
+    chatServices(priya.s.db).fullTools = fullTools;
+    const set = theirs => priya.http('/settings', { method: 'PATCH', body: { people_chat: { own: 'anything', theirs, posts: 'itself' } } });
+    await set('files');
+    await j.send(sam, { body: 'Claude, look again [[hold]]', to: 'peer' });
+    await c.flush();
+    expect((await priya.http(`/people-chats/${priya.half().id}/asks`, { method: 'POST', body: { seqs: [last(priya).seq], decision: 'yes' } })).status).toBe(200);
+    await heard(12);
+    const reads = () => guard('mcp__ask-user__chat_read', {});
+    expect(await reads()).toBe('goes on');
+    await set('never');
+    await set('files');
+    expect([await reads(), states().at(-1)]).toEqual(['deny', 'failed']);
+    release();
 
     // The end of the chat ends the session.
     expect((await priya.http(`/people-chats/${priya.half().id}`, { method: 'DELETE' })).status).toBe(200);
