@@ -518,7 +518,7 @@ const AGENTS = {
     chatServices(priya.s.db).fullTools = fullTools;
     const set = theirs => priya.http('/settings', { method: 'PATCH', body: { people_chat: { own: 'anything', theirs, posts: 'itself' } } });
     await set('files');
-    await j.send(sam, { body: 'Claude, look again [[hold]]', to: 'peer' });
+    await j.own(sam, 'Claude, look again [[hold]]', { to: 'peer' });
     await c.flush();
     expect((await priya.http(`/people-chats/${priya.half().id}/asks`, { method: 'POST', body: { seqs: [last(priya).seq], decision: 'yes' } })).status).toBe(200);
     await heard(12);
