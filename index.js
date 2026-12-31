@@ -174,6 +174,7 @@ import {
 import { messageModel, sessionMessageModel, withMessageModel } from './lib/message-model.js';
 import { CONNECTORS_EXTRA, CONNECTOR_DISALLOWED_TOOLS, connectorsBlockedCode, connectorsBlockedReason, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
 import { createIntegrationsReportStore, createIntegrationsReporter, readIntegrationsState } from './lib/integrations-report.js';
+import { createCodexIntegrationsRefresher, readCodexApps } from './lib/codex-integrations.js';
 import { aliasLabel, crashRestartModel, extractModelFlag, isValidModelArg, modelFromEvent, modelOptions, normalizeModelArg, VALID_ALIAS_HINT } from './lib/model-aliases.js';
 import { switchModelInSession, modelButtons, planPrintModelSwitch } from './lib/model-command.js';
 import { writeSavedMediaFile, makeIdentityAwareCleanup } from './lib/saved-media-file.js';
@@ -241,7 +242,7 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, userMessageCause, itemCause, plainCause, noteInputRead, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, replyRelayedFor, userMessageCause, itemCause, plainCause, noteInputRead, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
@@ -284,7 +285,7 @@ import { chatWorkFeatures, createChatWork } from './lib/chat-work.js';
 import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime, peopleChatWorkEnabled } from './lib/people-chat-bridge.js';
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
 import { plantedWords } from './lib/people-chat-planted.js';
-import { chatPrompt, chatRestartWords, chatsRoot, chatTitle, endChatFolder, isChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
+import { chatPrompt, chatRestartWords, chatsRoot, chatTitle, endChatFolder, instructionsFor, isChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
 import { claudeCall, ranCalls } from './lib/people-chat-call-claude.js';
 import { codexCall } from './lib/people-chat-call-codex.js';
 import { createTrackerShares } from './lib/people-chat-tracker.js';
@@ -1015,7 +1016,8 @@ function loadBridgeSystemPrompt() {
   }
 }
 
-const BRIDGE_SYSTEM_PROMPT = loadBridgeSystemPrompt();
+const BRIDGE_PROMPT_FILE = loadBridgeSystemPrompt();
+const BRIDGE_SYSTEM_PROMPT = instructionsFor(BRIDGE_PROMPT_FILE);
 
 function loadCodexBridgePrompt() {
   try {
@@ -1026,7 +1028,8 @@ function loadCodexBridgePrompt() {
   }
 }
 
-const CODEX_BRIDGE_PROMPT = loadCodexBridgePrompt();
+const CODEX_PROMPT_FILE = loadCodexBridgePrompt();
+const CODEX_BRIDGE_PROMPT = instructionsFor(CODEX_PROMPT_FILE);
 
 // The Coordinator's instruction block (spec 2026-09-23 §2b), appended to the
 // system prompt / Codex developer instructions of the one room that holds
@@ -1689,6 +1692,7 @@ function handleJournalReconnect() {
   // status too (a box that just woke reports itself before anyone asks).
   publishBoxStatus('reconnect');
   publishIntegrationsReport({ reconnect: true });
+  codexIntegrations.refresh();
   // Codex quotas are account-scoped and need no session, so a box that just
   // woke can report them without waiting for a turn to end (throttled).
   refreshCodexLimits();
@@ -2180,10 +2184,18 @@ const integrationsReport = createIntegrationsReportStore({
 // Which Claude login the report's observations belong to. Kept in the 0600 state
 // file only, never in the report.
 const integrationsLogin = () => accountKey(getAccountIdentity());
+const codexIntegrations = createCodexIntegrationsRefresher({
+  read: () => readCodexApps({ cwd: DEFAULT_WORKDIR }),
+  enabled: () => JOURNAL_ENABLED && journalPublisher.integrationsSupported() === true,
+  available: codexSpawnable,
+  onRead: () => publishIntegrationsReport(),
+  warn: (message) => console.warn(message),
+});
 const publishIntegrationsReport = createIntegrationsReporter({
   publisher: journalPublisher,
   build: () => integrationsReport.build({
     login: integrationsLogin(),
+    codex: codexIntegrations.snapshot(),
     storedSecrets: new Set(integrationsReport.requiredSecrets.filter((name) => MCP_SECRET_STORE.has(name))),
   }),
   warn: (message) => console.warn(message),
@@ -2857,7 +2869,7 @@ function journalOnReconnect() {
   // retry triggers. Safe on the FIRST hello_ok of a fresh boot — inherited
   // records are already `pending_inherited` (relabelled at load), which the
   // driver skips (state gate, not timing).
-  republishPendingReleases();
+  republishPendingReleases({ reconnected: true });
   // Boot reconciliation (spec §5): expire every `pending_inherited` orphan.
   // DEFERRED behind a quiet-period timer, re-armed by every inbound journal
   // frame (journalHandleInboundEvent), so it fires only AFTER the reconnect
@@ -3985,8 +3997,9 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   const printCoord = claudeCoordinatorArgs({ coordinator: !!options.coordinator, basePrompt: trackerLinksNow(BRIDGE_SYSTEM_PROMPT), block: trackerLinksNow(COORDINATOR_BLOCK), baseDisallowed: ['AskUserQuestion'], memoryBlock: memoryBlockNow({ coordinator: !!options.coordinator, workdir: cwd }), noticesBlock: noticesBlockNow({ coordinator: !!options.coordinator }), matronMdBlock: matronMd.block });
   if (inChatFolder) {
     // No memories, MATRON.md or worktree notice: what the chat is, instead.
+    // A people chat goes without the rules for keeping records as well.
     Object.assign(matronMd, { files: [], truncated: false });
-    Object.assign(printCoord, claudeCoordinatorArgs({ basePrompt: trackerLinksNow(BRIDGE_SYSTEM_PROMPT), baseDisallowed: ['AskUserQuestion'], noticesBlock: noticesBlockNow({ coordinator: false }), matronMdBlock: peopleChat ? chatPrompt(peopleChat) : '' }));
+    Object.assign(printCoord, claudeCoordinatorArgs({ basePrompt: trackerLinksNow(peopleChat ? instructionsFor(BRIDGE_PROMPT_FILE, { peopleChat: true }) : BRIDGE_SYSTEM_PROMPT), baseDisallowed: ['AskUserQuestion'], noticesBlock: peopleChat ? '' : noticesBlockNow({ coordinator: false }), matronMdBlock: peopleChat ? chatPrompt(peopleChat) : '' }));
   }
   const args = [
     '--print',
@@ -4487,7 +4500,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   const inChatFolder = CODEX_APP_SERVER && (!!peopleChat || isChatFolder(cwd));
   if (inChatFolder) {
     Object.assign(matronMd, { files: [], truncated: false });
-    Object.assign(codexCoord, codexCoordinatorOptions({ coordinator: false, baseInstructions: trackerLinksNow(CODEX_BRIDGE_PROMPT), baseSandbox: CODEX_SANDBOX_MODE, noticesBlock: noticesBlockNow({ coordinator: false }), matronMdBlock: peopleChat ? chatPrompt(peopleChat) : '' }));
+    Object.assign(codexCoord, codexCoordinatorOptions({ coordinator: false, baseInstructions: trackerLinksNow(peopleChat ? instructionsFor(CODEX_PROMPT_FILE, { peopleChat: true }) : CODEX_BRIDGE_PROMPT), baseSandbox: CODEX_SANDBOX_MODE, noticesBlock: peopleChat ? '' : noticesBlockNow({ coordinator: false }), matronMdBlock: peopleChat ? chatPrompt(peopleChat) : '' }));
   }
   // Shared by the session object below and MATRON_CONVO_ID in the child env.
   const codexJournalConvoId = options.journalConvoId || persisted?.journalConvoId || resumeSessionId || newSessionConvoId();
@@ -4611,6 +4624,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     ...(peopleChat ? { saidYes: request => session.allowedCalls.take(request) } : {}),
     onLoginComplete: s => {
       void refreshCodexMetadata(s, { force: true });
+      codexIntegrations.loginChanged();
       flushPendingSessionQueue(s);
     },
     publishText: (s, message) => { s.responseBuffer += message; flushResponse(s); }, enabled: JOURNAL_ENABLED,
@@ -5756,10 +5770,12 @@ async function handleInteractivePrompt(session, prompt) {
         // The agent's own words before its question: a reply like any
         // other, tagged with its turn's causes (see flushResponse).
         flushingReplyCauses = replyTurnCauses(session);
+        flushingRelayedFor = relayedForReply(session);
         try {
           withMessageModel(session, sessionMessageModel(session), () => session.sendCallback(preamble));
         } finally {
           flushingReplyCauses = null;
+          flushingRelayedFor = null;
         }
       }
     } catch (e) { debug('extractPreamble failed:', e?.message); }
@@ -7852,6 +7868,7 @@ function flushResponse(session) {
     // The callback drives sendToRoom synchronously (see armReplyRef above),
     // which tags each chunk's text event with these causes.
     flushingReplyCauses = replyTurnCauses(session);
+    flushingRelayedFor = relayedForReply(session);
     try {
       withMessageModel(session, stamp, () => {
         for (const chunk of chunks) {
@@ -7860,6 +7877,7 @@ function flushResponse(session) {
       });
     } finally {
       flushingReplyCauses = null;
+      flushingRelayedFor = null;
     }
   }
   // Remember which ref this reply's text event carried (session._lastReplyRef)
@@ -8611,8 +8629,9 @@ function startResumeReadyWatcher(session) {
     // A surfaced TUI prompt (e.g. the resume-summary picker) means claude
     // wants a structured answer, not a free message — let the prompt flow
     // handle it and keep holding; the user's answer produces more PTY data
-    // that re-arms this check. The same goes for a menu the bridge can't read.
-    if (session.pendingInteractivePrompt || session.pendingUnclassifiedPrompt) return;
+    // that re-arms this check. The same goes for a menu the bridge can't read,
+    // if the terminal can tell it from quoted text (see above).
+    if (session.pendingInteractivePrompt || (iv.screen?.available && session.pendingUnclassifiedPrompt)) return;
     if (isIdleReadyScreen(buf)) finish('idle');
   };
 
@@ -9287,6 +9306,27 @@ function deduplicateFilename(dir, filename) {
 // The causes of the reply flushResponse is sending right now (null
 // otherwise): set around its synchronous sendCallback loop.
 let flushingReplyCauses = null;
+// The user's requests that reply answers through a room (null otherwise),
+// for showing it under them: display only, never a cause of anything.
+let flushingRelayedFor = null;
+
+// `relayed_for` for the reply `session` is flushing: the requests it wrote
+// into the rooms whose messages started this turn (lib/turn-cause.js).
+// Display bookkeeping, so a failure costs the tag and never the reply.
+function relayedForReply(session) {
+  try {
+    const key = session?.roomId;
+    if (!key) return null;
+    return replyRelayedFor(session, {
+      convoId: journalConvoIdFor(session),
+      requestsFor: (roomId) => agentRooms.requestsFor(roomId, key),
+      answered: (roomId, refs) => agentRooms.noteAnswered(roomId, key, refs),
+    });
+  } catch (e) {
+    debug('relayedForReply failed:', e?.message);
+    return null;
+  }
+}
 
 async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = null, failed = notice?.failed, silenceKind = notice?.kind } = {}) {
   // Journal mirror: every session reply and bridge notice that flows through
@@ -9302,6 +9342,10 @@ async function sendToRoom(roomId, text, { skipJournalMirror = false, notice = nu
       // here without a notice tag do not), and they are the causes of the
       // session that produced it, read when it flushed.
       if (!notice && flushingReplyCauses) payload.turn_causes = flushingReplyCauses;
+      // A reply relaying a room's answer also names the user's requests it
+      // answers, in a field of its own: `turn_causes` still says a room
+      // message started the turn.
+      if (!notice && flushingRelayedFor) payload.relayed_for = flushingRelayedFor;
       // Thread the streaming overlay's ref into the durable message so a
       // viewing client retires its overlay by ref (payload.message_ref is the
       // only channel the server exposes to a client — the durable event shape
@@ -9801,6 +9845,7 @@ async function runCodexControl(session, text, reply = journalSessionCommandCtx(s
     status: journalStatus,
     persist: extra => persistSession(session.roomId, session.claudeSessionId, session.workdir, session.originRoomId, extra),
     send: body => sendTextToSession(session, body, { skipJournalMirror: true }),
+    onLogout: () => codexIntegrations.loginChanged(),
     ...(peopleChatAgent === 'codex' ? { peopleChatSignIn: peopleChatLogin } : {}),
   });
 }
@@ -19283,6 +19328,7 @@ async function main() {
     heartbeatClaudeLimits();
     publishBoxStatus('heartbeat');
     publishIntegrationsReport();
+    codexIntegrations.refresh();
   }, BOX_STATUS_REPUBLISH_MS);
   if (typeof _boxStatusRepublishHandle.unref === 'function') _boxStatusRepublishHandle.unref();
   // Retention: the relocated codex-viz sink tree lives outside Claude Code's

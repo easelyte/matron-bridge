@@ -25,6 +25,7 @@ const folder = () => path.join(bridge.home, '.matron-people-chats', 'pr_sample')
 const records = () => Object.values(JSON.parse(fs.readFileSync(path.join(bridge.home, '.claude-matrix-sessions.json'), 'utf8')));
 // What the apps show for a conversation: the last state its row was given.
 const stateOf = convo => bridge.frames.filter(frame => frame.op === 'convo_upsert' && frame.convo_id === convo && frame.session_state).at(-1)?.session_state;
+const promptOf = launch => fs.readFileSync(launch.args[launch.args.indexOf('--append-system-prompt-file') + 1], 'utf8');
 const settingsOf = launch => JSON.parse(launch.args[launch.args.indexOf('--settings') + 1]);
 
 // The journal's side, as docs/people-chats.md and its protocol have it.
@@ -50,6 +51,7 @@ function standIn() {
       return true;
     }
     if (url.pathname === '/grants') return reply(200, { grants: journal.grants });
+    if (/^\/conversations\/[^/]+\/missions$/.test(url.pathname)) return reply(200, { missions: Object.values(journal.missions) });
     const [, list, row] = /^\/(items|missions)\/([^/]+)$/.exec(url.pathname) ?? [];
     if (list) return journal[list][decodeURIComponent(row)] ? reply(200, { [list.slice(0, -1)]: journal[list][decodeURIComponent(row)] }) : reply(404, {});
     const shared = /^\/conversations\/[^/]+\/shared-docs(?:\/([^/]+))?$/.exec(url.pathname);
@@ -194,6 +196,37 @@ describe('the session behind a people chat, in the running bridge', () => {
     // One check for this CLI, whatever restarts.
     expect(fs.readFileSync(path.join(bridge.home, 'checks'), 'utf8')).toBe('2.0.0\n');
   }, 90_000);
+
+  it('is told to keep no records, unlike any other session', async () => {
+    await chat();
+    await vi.waitFor(() => expect(launches()).toHaveLength(1), 8000);
+    expect(promptOf(launches()[0])).toContain('# Your people chat with Priya');
+    const rules = /Run `item_list` at session start|`project_list`|`milestone_post` with|`unseen_mine`|## Things the user needs to read/;
+    expect(promptOf(launches()[0])).not.toMatch(rules);
+    // Also one in the folder of the chat that isn't the chat's own.
+    for (const workdir of [path.join(bridge.home, 'work'), folder()]) {
+      const count = launches().length;
+      await bridge.rpc('start', { workdir, agent: 'claude' });
+      await vi.waitFor(() => expect(launches()).toHaveLength(count + 1), 8000);
+      for (const rule of rules.source.split('|')) expect(promptOf(launches().at(-1))).toMatch(new RegExp(rule));
+      expect(promptOf(launches().at(-1))).not.toContain('not-in-people-chats');
+    }
+  }, 60_000);
+
+  it('is asked for the status of a mission before it sleeps only when it has one, and the chat gets nothing of it', async () => {
+    const f = await chat({ env: { SESSION_IDLE_TIMEOUT_MS: '600000', SESSION_IDLE_CHECK_MS: '200', MATRON_PRE_REAP_HANDOFF_IDLE_MS: '1000' } });
+    f.ask('hello');
+    await reported([['cw_1', 'started'], ['cw_1', 'done']]);
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    expect(lines('heard')).toHaveLength(1);
+    journal.missions.ms_1 = { id: 'ms_1', num: 4, current: true, status_updated_at: null };
+    f.ask('put this on a mission');
+    expect((await heard(3))[2]).toMatch(/^\[pre-reap handoff from the bridge\]/);
+    await vi.waitFor(async () => expect(stateOf(f.convo)).not.toBe('running'), 8000);
+    f.ask('thanks');
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_3', 'done']), 8000);
+    expect(journal.posts.map(post => post.text.split('\n')[0])).toEqual(['echo: hello', 'echo: put this on a mission', 'echo: thanks']);
+  }, 60_000);
 
   it('runs in auto mode, whatever the other chats do and whatever was saved', async () => {
     const f = await chat({ env: { MATRON_PERMISSION_MODE: 'bypass' } });

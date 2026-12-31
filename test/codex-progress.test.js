@@ -40,7 +40,7 @@ function harness() {
     recordConversationMessage: (s, role, text) => s.chatHistory.push({ role, text }),
     applyFallbackTitle: vi.fn(), SERVER_LABEL: 'bridge', updateRoomName: vi.fn(),
     splitMessage: text => [text],
-    armReplyRef, settleReplyRef, sessionMessageModel, withMessageModel, replyTurnCauses: () => null,
+    armReplyRef, settleReplyRef, sessionMessageModel, withMessageModel, replyTurnCauses: () => null, relayedForReply: () => null,
   });
   vm.runInContext(['codexToolIndicator', 'handleCodexEvent', 'flushResponse'].map(functionSource).join('\n'), context);
   codex.on('event', event => context.handleCodexEvent(session, event));

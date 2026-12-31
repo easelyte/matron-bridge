@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS } from '../lib/journal-publisher.js';
+import { createQueuedReleaseRetry, RELEASE_RETRY_MS } from '../lib/queued-release-retry.js';
 
 // A socket whose send-confirmation is caller-controlled: send() records the
 // frame + its callback but does NOT auto-confirm unless `autoConfirm` is set.
@@ -193,5 +194,101 @@ describe('journal-publisher — queued-release durability hooks', () => {
 
   it('exports a sane FLUSH_TIMEOUT_MS default', () => {
     expect(FLUSH_TIMEOUT_MS).toBe(2000);
+  });
+});
+
+// The retry driver on the real publisher, wired as index.js wires it: every
+// confirmed send offers the pending releases again.
+describe('queued-release retry on a live socket', () => {
+  function setup({ queueLimit } = {}) {
+    const records = [];
+    const clock = { now: 1_000_000 };
+    let retry;
+    const publisher = makePublisher({
+      onSendCapacity: () => retry.republishPendingReleases(),
+      onReconnect: () => retry.republishPendingReleases({ reconnected: true }),
+      ...(queueLimit ? { queueLimit } : {}),
+    });
+    retry = createQueuedReleaseRetry({
+      releaseOutbox: {
+        put: (key, rec) => { records.push({ key, ...rec }); return true; },
+        list: () => records,
+        pendingCount: () => records.filter(r => r.status === 'pending').length,
+      },
+      journalPublisher: publisher,
+      now: () => clock.now,
+    });
+    const release = () => retry.emitRelease('convo-1', { promptId: 'pr_1', action: 'send', releasedIds: ['it_1'] });
+    return { publisher, retry, records, clock, release };
+  }
+  const releases = (sock) => sock.sent.filter(f => f.payload?.kind === 'queued_release');
+  // Confirms every send a moment after it was made, as a real socket does.
+  async function confirmFor(sock, turns) {
+    for (let i = 0; i < turns; i++) {
+      sock.confirmAll();
+      await new Promise(r => setImmediate(r));
+    }
+  }
+
+  it('sends a release once while its echo is on the way, however many sends complete', async () => {
+    const { publisher, release } = setup();
+    const sock = await connected();
+    release();
+    await confirmFor(sock, 20);
+    publisher.publishText('convo-1', { body: 'other traffic' });
+    await confirmFor(sock, 20);
+    expect(releases(sock)).toHaveLength(1);
+  });
+
+  it('sends a release again when no echo has come for the retry time, once', async () => {
+    const { publisher, clock, release } = setup();
+    const sock = await connected();
+    release();
+    await confirmFor(sock, 5);
+    clock.now += RELEASE_RETRY_MS;
+    publisher.publishText('convo-1', { body: 'other traffic' });
+    await confirmFor(sock, 20);
+    expect(releases(sock)).toHaveLength(2);
+    expect(new Set(releases(sock).map(f => f.idem_key)).size).toBe(1);
+  });
+
+  it('sends a release again at the next chance when the full queue dropped it', async () => {
+    const { publisher, release } = setup({ queueLimit: 1 });
+    const sock = await connected();
+    sock.readyState = WebSocket.CONNECTING; // nothing leaves the queue
+    release();
+    publisher.publishText('convo-1', { body: 'pushes the release out' });
+    expect(publisher.hasQueuedIdem('qr\0pr_1\0it_1\0send')).toBe(false);
+    sock.readyState = WebSocket.OPEN;
+    publisher.publishText('convo-1', { body: 'other traffic' });
+    await confirmFor(sock, 20);
+    expect(releases(sock)).toHaveLength(1);
+  });
+
+  it('counts the wait from when the frame left the queue, not from when it was queued', async () => {
+    const { clock, release } = setup();
+    const sock = await connected();
+    release();
+    clock.now += RELEASE_RETRY_MS * 2; // the socket is slow to take it
+    await confirmFor(sock, 20);
+    expect(releases(sock)).toHaveLength(1);
+  });
+
+  it('sends a release made while disconnected once when the connection comes up', async () => {
+    const { release } = setup();
+    release();
+    const sock = await connected();
+    await confirmFor(sock, 20);
+    expect(releases(sock)).toHaveLength(1);
+  });
+
+  it('sends a release again on a new connection without waiting', async () => {
+    const { retry, release } = setup();
+    const sock = await connected();
+    release();
+    await confirmFor(sock, 5);
+    retry.republishPendingReleases({ reconnected: true });
+    await confirmFor(sock, 20);
+    expect(releases(sock)).toHaveLength(2);
   });
 });

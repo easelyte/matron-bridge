@@ -1550,7 +1550,7 @@ describe('queued-release publisher wiring', () => {
         action: 'cancel',
         released: ['pr_123::0'],
         at: 1_722_000_000_000,
-      }, { idemKey: 'qr\u0000pr_123\u0000pr_123::0\u0000cancel' });
+      }, expect.objectContaining({ idemKey: 'qr\u0000pr_123\u0000pr_123::0\u0000cancel' }));
     } finally {
       now.mockRestore();
     }
