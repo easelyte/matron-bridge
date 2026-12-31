@@ -108,10 +108,11 @@ describe('the thread of a people chat session', () => {
     const settings = { config: { skills: { config: [] }, mcp_servers: { linear: { command: 'x', tool_timeout_sec: '' } }, plugins: { 'a@b': { enabled: true } }, web_search: 'live' } };
     const profile = chatProfile({ cwd: dir, guard });
     const config = await profile.config({ limited: true, config: { mcp_servers: { 'ask-user': { command: 'node' }, 'show-file': { command: 'node' } } }, rpc: rpc({ 'skills/list': { data: [{ skills: [{ scope: 'repo', path: `${dir}/x` }] }] }, 'config/read': settings }) });
-    expect(config).toMatchObject({ web_search: 'disabled', 'features.shell_tool': false, 'features.unified_exec': false, 'features.apps': false, 'features.plugins': false, 'features.hooks': true, 'features.goals': false, project_doc_max_bytes: 0,
+    expect(config).toMatchObject({ web_search: 'disabled', 'features.shell_tool': false, 'features.unified_exec': false, 'features.sleep_tool': false, 'features.apps': false, 'features.plugins': false, 'features.hooks': true, 'features.goals': false, project_doc_max_bytes: 0,
       plugins: { 'a@b': { enabled: false } }, skills: { include_instructions: false, config: [{ path: `${dir}/x`, enabled: false }] }, hooks: { PreToolUse: [{ matcher: '*' }] }, projects: { [dir]: { trust_level: 'untrusted' } } });
     expect(config.mcp_servers).toEqual({ linear: { enabled: false }, 'show-file': { enabled: false }, 'ask-user': { command: 'node', enabled: true, default_tools_approval_mode: 'approve',
       enabled_tools: ['docs_create', 'docs_read', 'docs_edit', 'docs_shared_read', 'docs_shared_edit', 'chat_post', 'chat_read', 'chat_file_get'] } });
+    expect(profile.limitedWords).toMatch(/^\[Matron: this chat allows only documents and files: .*Never suggest a restart, a flag or a browser/);
     // An administrator's settings that keep the web on end it before it starts.
     const { trusted_hash: currentHash } = config.hooks.state[GATE_HOOK_KEY];
     const listed = { 'hooks/list': { data: [{ hooks: [{ key: GATE_HOOK_KEY, eventName: 'preToolUse', enabled: true, trustStatus: 'trusted', currentHash }] }] } };

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
+import { codexModelUsage } from '../lib/usage-tokens.js';
 import { CodexAppServerSession, codexInput, codexPlanConfig } from '../lib/codex-app-session.js';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -51,6 +52,22 @@ describe('native Codex session lifecycle', () => {
     expect(h.clients).toHaveLength(1);
     expect(h.clients[0].request.mock.calls.filter(([m]) => m === 'thread/start')).toHaveLength(1);
     h.complete(); h.session.kill();
+  });
+
+  it('gives a limited turn no environment and says what it may use, and the next one everything', async () => {
+    const h = setup({ profile: { config: async () => ({}), limitedWords: '[only documents]' } });
+    for (const limited of [true, async () => true, false]) {
+      h.session.send([{ type: 'text', text: 'hello' }], { limited }); await settle(); await settle();
+      h.complete();
+    }
+    const hello = { type: 'text', text: 'hello' };
+    const turns = h.clients.flatMap(client => client.request.mock.calls).filter(([method]) => method === 'turn/start').map(([, params]) => params);
+    expect(turns.map(({ input, environments }) => ({ input, environments }))).toEqual([
+      { input: [hello, { type: 'text', text: '[only documents]' }], environments: [] },
+      { input: [hello, { type: 'text', text: '[only documents]' }], environments: [] },
+      { input: [hello], environments: undefined },
+    ]);
+    h.session.kill();
   });
 
   it('supports native images without silently accepting unsupported inputs', async () => {
@@ -254,6 +271,18 @@ describe('native Codex session lifecycle', () => {
     h.send(); await settle();
     h.clients[0].notify('thread/tokenUsage/updated', { threadId: 'saved', turnId: h.session.turnId, tokenUsage: { total: { inputTokens: 50100 } } });
     h.complete(); expect(h.events.at(-1).usage.input_tokens).toBe(100); h.session.kill();
+  });
+
+  it('reports the cache writes of the turn alone, apart from other input', async () => {
+    const h = setup({ threadId: 'saved' });
+    const total = (inputTokens, cachedInputTokens, cacheWriteInputTokens) => h.clients[0].notify('thread/tokenUsage/updated',
+      { threadId: 'saved', turnId: h.session.turnId, tokenUsage: { total: { inputTokens, cachedInputTokens, cacheWriteInputTokens, outputTokens: 1 } } });
+    h.send(); await settle(); total(100, 50, 20); h.complete();
+    h.send(); await settle(); total(200, 80, 45); h.complete();
+    const { usage } = h.events.at(-1);
+    expect(usage).toMatchObject({ input_tokens: 100, cached_input_tokens: 30, cache_write_input_tokens: 25 });
+    expect(codexModelUsage('gpt', usage)[0]).toMatchObject({ inputTokens: 45, cacheReadInputTokens: 30, cacheCreationInputTokens: 25 });
+    h.session.kill();
   });
 
   it('reports the fresh thread’s own usage after a cross-provider switch, not zero', async () => {

@@ -406,6 +406,7 @@ import { createCodexAccountReader, codexSessionOptions } from './lib/codex-accou
 import { withCodexProviderKeys, restrictedModelRefusal, startableCodexModel } from './lib/codex-providers.js';
 import { createCodexLimitsRefresher, createStreamStatusDebouncer, codexStreamFresh, BOX_STATUS_REPUBLISH_MS, accountKey, reconcileLimitsIdentity, claudeLimitsHeartbeatDue, shutdownLimitsWaitMs } from './lib/box-status.js';
 import { noteAssistantUsage, takeTurnUsage, codexModelUsage } from './lib/usage-tokens.js';
+import { createCliUsageScanner } from './lib/cli-usage.js';
 import { CodexTelemetryReader, codexUsageFor } from './lib/codex-telemetry.js';
 
 // Child processes get the .env keys only by allowlist (lib/journal-cred-scope.js).
@@ -3167,6 +3168,20 @@ function refreshCodexLimits() {
   return codexLimits.refresh();
 }
 const codexTelemetryReader = new CodexTelemetryReader();
+// Tokens of the agent work no chat reports: Codex started from a shell, and
+// both agents' sub-agents.
+const cliUsage = createCliUsageScanner({
+  stateFile: path.join(os.homedir(), '.matron-bridge-cli-usage.json'),
+  identity: () => {
+    const id = journalPublisher.identity();
+    return id && `${JOURNAL_WS_URL}#${id.deviceId}`;
+  },
+  publish: (frame, onDelivered, onEvicted) => journalPublisher.publishUsageTokens(frame, onDelivered, onEvicted),
+  chatThreads: () => new Set([
+    ...Object.values(loadPersistedSessions()).flatMap(r => [r?.sessionId, r?.agentSessions?.[AGENT_CODEX]?.sessionId]),
+    ...[...sessions.values()].map(s => s.claudeSessionId),
+  ]),
+});
 const parseRateLimitEvent = createRateLimitParser(debug);
 const streamLimitsStatus = createStreamStatusDebouncer({
   snapshot: () => [usageLimitsCache.identityKey, codexLimits.cache.account,
@@ -19372,6 +19387,7 @@ async function main() {
   // before the previous process's interruptions have been surfaced.
   startCodeUpdateWatcher();
   startHeapGuard();
+  if (JOURNAL_ENABLED && process.env.MATRON_CODEX_USAGE_HOMES !== 'off') cliUsage.start();
 }
 
 main().catch(err => {
