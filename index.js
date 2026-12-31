@@ -1986,25 +1986,28 @@ const peopleChats = createPeopleChatBridge({
     peopleChatCapability = enabled;
     journalPublisher.refreshFeatures();
   },
-  onSignIn: (kind, reason) => { void peopleChatSignInCard?.need(kind, reason); },
-  onBlocked: reason => { void peopleChatBlockedCard?.need(reason); },
+  onSignIn: (kind, reason) => { void peopleChatSignInCard?.need(CHAT_SESSION_KIND ? null : kind, reason); },
+  onBlocked: reason => { void peopleChatBlockedCard?.need(CHAT_SESSION_KIND ? null : reason); },
 });
+// The agent of before asks for nothing where sessions answer in its place.
+const peopleChatSignedOut = () => !CHAT_SESSION_KIND && peopleChats.signedOut();
+const peopleChatCardWords = CHAT_SESSION_KIND ? { works: 'Not needed any more: your chats with people use your ordinary Codex sign-in now.' } : {};
 // Tells the user, and nobody else, that a Codex people chat agent waits for
 // its sign-in (lib/people-chat-sign-in.js).
 const peopleChatSignInCard = peopleChatAgent !== 'codex' ? null : createPeopleChatSignInCard({
   client: itemsClient, convoId: JOURNAL_CONTROL_CONVO_ID, box: loginBoxName,
   file: path.join(bridgeStateDir(), 'people-chat-sign-in-card.json'),
-  signIn: (...args) => peopleChatLogin(...args),
+  signIn: (...args) => peopleChatLogin(...args), ...peopleChatCardWords,
 });
 const peopleChatBlockedCard = peopleChatAgent !== 'codex' ? null : createPeopleChatBlockedCard({
   client: itemsClient, convoId: JOURNAL_CONTROL_CONVO_ID, box: loginBoxName,
   file: path.join(bridgeStateDir(), 'people-chat-blocked-card.json'),
-  check: () => peopleChats.checkSignIn({ signedIn: false }),
+  check: () => peopleChats.checkSignIn({ signedIn: false }), ...peopleChatCardWords,
 });
 
 function peopleChatHelloFeatures() {
   peopleChatCapability = peopleChats.cachedCapability();
-  return peopleChatFeatures(peopleChatCapability, peopleChatAgent, { work: PEOPLE_CHAT_WORK, signedOut: peopleChats.signedOut() });
+  return peopleChatFeatures(peopleChatCapability, peopleChatAgent, { work: PEOPLE_CHAT_WORK, signedOut: peopleChatSignedOut() });
 }
 
 function onPeopleChatFrame(frame) {
@@ -2036,7 +2039,7 @@ async function startPeopleChatForRpc(request) {
   }
   journalPublisher.respondRpc({
     requestId: request.request_id, toDeviceId: request.from_device_id, ok,
-    ...(ok ? { result: {} } : { error: { code: peopleChats.signedOut() ? 'signed_out' : 'unavailable', detail: 'Your agent could not start safely.' } }),
+    ...(ok ? { result: {} } : { error: { code: peopleChatSignedOut() ? 'signed_out' : 'unavailable', detail: 'Your agent could not start safely.' } }),
   });
 }
 
@@ -2085,7 +2088,11 @@ const journalPublisher = createJournalPublisher({
   onRpcRequest: (request) => request.params?.people_chat != null
     ? void startPeopleChatForRpc(request) : journalRpcHandler(request),
   ...(peopleChatEnabled ? {
-    onHelloSent: () => { if (!peopleChatCapability) return peopleChats.capability(); },
+    onHelloSent: () => {
+      // A card from before the sessions were on.
+      if (CHAT_SESSION_KIND) { void peopleChatSignInCard?.need(null); void peopleChatBlockedCard?.need(null); }
+      if (!peopleChatCapability) return peopleChats.capability();
+    },
     onPeopleChatHello: chats => peopleChats.hello(Array.isArray(chats) ? chats.filter(chat => !chatSessionRecord(chat?.link_id)) : chats),
     onPeopleChatFrame,
   } : {}),

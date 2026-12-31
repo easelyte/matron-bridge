@@ -32,11 +32,12 @@ const PASS = { version: '0.177.1', check: 'pass' };
 
 // The journal's side of one chat.
 function standIn() {
-  const state = { reports: [], posts: [] };
+  const state = { reports: [], posts: [], items: [] };
   state.request = (req, res) => {
     const reply = data => { res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data)); return true; };
     const { pathname } = new URL(req.url, 'http://journal');
     if (pathname === '/chat-work') return reply({ work: [] });
+    if (pathname.startsWith('/items')) { state.items.push(`${req.method} ${pathname}`); return reply({ item: { id: 'it_new', state: 'open' } }); }
     if (req.method === 'GET' && pathname.endsWith('/chat')) return reply({ chat_id: 'pr_sample', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] });
     if (!/^\/chat-work\/[^/]+\/answer$|\/chat-posts$/.test(pathname)) return false;
     let raw = '';
@@ -181,6 +182,23 @@ describe('the Codex session behind a people chat, in the running bridge', () => 
     await reported('cw_2', 'done');
     expect(launches()).toHaveLength(2);
     expect(launches()[1]).toMatchObject({ resumed: true, config: { skills: { config: [{ path: skill, enabled: false }] } } });
+  }, 60_000);
+});
+
+describe('the agent of before, while sessions answer in its place', () => {
+  const cards = { 'sign-in': 'first', blocked: 'blocked' };
+  it('asks for no sign-in, and closes the cards it filed', async () => {
+    const f = await chat();
+    f.ask('hello');
+    await reported('cw_1', 'done');
+    // The agent of before was looked at, and has no sign-in.
+    await vi.waitFor(() => expect(bridge.output).toContain('The people chat agent is not available.'), 8000);
+    expect(journal.items).toEqual([]);
+    expect(hellos().flatMap(hello => hello.features)).not.toContain('people_chat_signed_out');
+    await bridge.terminate();
+    for (const [name, kind] of Object.entries(cards)) fs.writeFileSync(path.join(bridge.home, '.local/state/matron-bridge', `people-chat-${name}-card.json`), JSON.stringify({ key: name, id: `it_${name}`, kind }));
+    await restart();
+    await vi.waitFor(() => expect(journal.items.sort()).toEqual(['POST /items/it_blocked/close', 'POST /items/it_sign-in/close']), 8000);
   }, 60_000);
 });
 
