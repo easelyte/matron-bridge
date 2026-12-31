@@ -16,7 +16,8 @@ const integration = enabled ? it : it.skip;
 const protocol = journal && path.join(journal, 'docs/protocol.md');
 const canDetach = enabled && fs.existsSync(protocol) && fs.readFileSync(protocol, 'utf8').includes("event: 'detached'");
 const sessionWorld = journal && path.join(journal, 'test/people-chat-session-world.js');
-const knowsSessions = enabled && fs.existsSync(sessionWorld) && fs.existsSync(path.join(journal, 'test/people-chat-yes.test.js'));
+// One without the levels keeps every chat at its strictest.
+const knowsSessions = enabled && fs.existsSync(sessionWorld) && fs.existsSync(path.join(journal, 'test/people-chat-level.test.js'));
 // A journal that predates people_chat_to stores such a post, but notifies nobody.
 const knowsReader = enabled && fs.existsSync(protocol) && fs.readFileSync(protocol, 'utf8').includes('people_chat_to');
 
@@ -484,6 +485,32 @@ const AGENTS = {
     expect(await heard(9)).toMatch(/^carry on/);
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
 
+    // The other person's journal comes off the list: from the next turn on it
+    // is documents alone, and nothing crosses without a tap.
+    const { chatServices } = await import(pathToFileURL(path.resolve(journal, 'src/people-chat-services.js')).href);
+    const bash = () => guard('Bash', { command: 'ls' });
+    await j.own(priya, 'one more [[hold]]');
+    await heard(10);
+    expect(await bash()).toBe('goes on');
+    const { fullTools } = chatServices(priya.s.db);
+    chatServices(priya.s.db).fullTools = [];
+    expect(await bash()).toBe('goes on');
+    release();
+    await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
+    await j.own(priya, 'and strict [[hold]]');
+    await heard(11);
+    expect([await bash(), await guard('mcp__ask-user__docs_edit', { doc_id: made.doc.id })]).toEqual(['deny', 'goes on']);
+    chatServices(priya.s.db).fullTools = fullTools;
+    expect(await bash()).toBe('deny');
+    chatServices(priya.s.db).fullTools = [];
+    const sams = sam.texts().length;
+    expect((await tool('/chat-post', { text: 'Only with a tap.' })).message).toContain('shows it to Sam with a tap');
+    await c.flush();
+    expect(last(priya).payload).toMatchObject({ notice: 'chat.private', why: 'strict' });
+    expect(sam.texts()).toHaveLength(sams);
+    release();
+    await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
+
     // The end of the chat ends the session.
     expect((await priya.http(`/people-chats/${priya.half().id}`, { method: 'DELETE' })).status).toBe(200);
     await expect.poll(() => fs.existsSync(path.join(folder, '.ended')), { timeout: 10_000 }).toBe(true);
@@ -491,4 +518,4 @@ const AGENTS = {
   } finally {
     for (const cleanup of cleanups.reverse()) await cleanup();
   }
-}, 150_000);
+}, 180_000);

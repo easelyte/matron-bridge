@@ -32,13 +32,13 @@ const PASS = { version: '0.177.1', check: 'pass' };
 
 // The journal's side of one chat.
 function standIn() {
-  const state = { reports: [], posts: [], items: [], docs: [] };
+  const state = { level: 'open', reports: [], posts: [], items: [], docs: [] };
   state.request = (req, res) => {
     const reply = data => { res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data)); return true; };
     const { pathname } = new URL(req.url, 'http://journal');
     if (pathname === '/chat-work') return reply({ work: [] });
     if (pathname.startsWith('/items')) { state.items.push(`${req.method} ${pathname}`); return reply({ item: { id: 'it_new', state: 'open' } }); }
-    if (req.method === 'GET' && pathname.endsWith('/chat')) return reply({ chat_id: 'pr_sample', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: state.docs });
+    if (req.method === 'GET' && pathname.endsWith('/chat')) return reply({ chat_id: 'pr_sample', level: state.level, me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: state.docs });
     if (!/^\/chat-work\/[^/]+\/answer$|\/chat-posts$/.test(pathname)) return false;
     let raw = '';
     req.on('data', chunk => { raw += chunk; }).on('end', () => {
@@ -69,7 +69,7 @@ async function chat(options) {
     convo,
     ask(body, more = {}) {
       const work_id = `cw_${++asked}`;
-      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', ...more } } });
+      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', level: journal.level, ...more } } });
       return work_id;
     },
     session: async () => (await bridge.post('/sessions')).find(session => session.alive && session.workdir === folder()),
@@ -484,6 +484,32 @@ describe('a turn on the other person\'s request, with Codex in the running bridg
     expect(await f.guard('Bash', { command: 'ls' })).toBe('goes on');
   }, 90_000);
 
+  it('has the same in its person\'s own turn at the strictest level, and asks more at `careful`', async () => {
+    const f = await chat();
+    const turn = async (level) => { journal.level = level; f.ask('mine [[hold]]'); await heard(lines('heard').length + 1); return launches().at(-1); };
+    const over = async () => { f.release(); await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000); };
+    expect((await turn('open')).config).not.toHaveProperty('web_search');
+    await over();
+    for (const level of ['strict', undefined]) {
+      expect(await turn(level)).toMatchObject({ sandbox: 'read-only', approvalPolicy: 'never', config: { web_search: 'disabled', 'features.shell_tool': false } });
+      journal.level = 'open';
+      expect(await f.guard('Bash', { command: 'ls' })).toBe('deny');
+      expect(await f.guard('mcp__ask_user__chat_post', { text: 'x' })).toBe('goes on');
+      await f.post('Hello.');
+      expect(journal.posts.at(-1).to).toBe('only_you');
+      await over();
+    }
+    const careful = await turn('careful');
+    expect(careful).toMatchObject({ approvalPolicy: 'on-request', config: { web_search: 'disabled' } });
+    expect(careful.config).not.toHaveProperty(['features.shell_tool']);
+    const waits = f.guard('Bash', { command: 'ls' });
+    await f.tap(1, 0);
+    expect(await waits).toBe('goes on');
+    await over();
+    expect((await turn('open')).config).not.toHaveProperty('web_search');
+    f.release();
+  }, 90_000);
+
   it('doesn\'t begin with a file in the folder that gives instructions, and names it', async () => {
     const f = await chat();
     f.ask('mine');
@@ -543,7 +569,7 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     const convo = (await start()).result.convo_id;
     const idle = () => vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 20_000);
     let asked = 0;
-    const ask = (body, more = {}) => bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id: `cw_${++asked}`, chat_id: 'pr_sample', by: 'me', ...more } } });
+    const ask = (body, more = {}) => bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id: `cw_${++asked}`, chat_id: 'pr_sample', by: 'me', level: journal.level, ...more } } });
     return { requests, called, put, settings, before: fs.readFileSync(settings, 'utf8'), convo, idle, ask };
   }
   const tool = call => `try{text(JSON.stringify(await ${call}))}catch(e){text("ERR "+e)}`;
@@ -603,6 +629,21 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     await vi.waitFor(() => expect(fs.existsSync(path.join(folder(), 'made-own'))).toBe(true), 40_000);
     await f.idle();
     expect(f.requests.at(-1)).toContain('PEER-WORDS');
+  }, 180_000);
+
+  it('follows the level: documents alone at the strictest, and no web without a question at `careful`', async () => {
+    const direct = { type: 'function_call', name: 'exec_command', arguments: '{"cmd":"touch made"}' };
+    const steps = ['text("WEB "+typeof tools.web__run+" RUN "+typeof tools.exec_command)', direct, null, 'text("WEB "+typeof tools.web__run)', null, 'text("WEB "+typeof tools.web__run)', null];
+    const f = await realChat(n => steps[n - 1]);
+    f.put(f.settings, `${f.before}web_search = "live"\n`);
+    for (const [level, count] of [['strict', 3], ['careful', 5], ['open', 7]]) {
+      journal.level = level;
+      f.ask(`words at ${level}`);
+      await vi.waitFor(() => expect(f.requests).toHaveLength(count), 40_000);
+      await f.idle();
+    }
+    expect(fs.existsSync(path.join(folder(), 'made'))).toBe(false);
+    expect([1, 4, 6].map(at => f.requests[at].match(/WEB \w+(?: RUN \w+)?(?!.*WEB \w)/)?.[0])).toEqual(['WEB undefined RUN undefined', 'WEB undefined', 'WEB function']);
   }, 180_000);
 
   it('has them alone with a model that gets its tools one by one as well', async () => {

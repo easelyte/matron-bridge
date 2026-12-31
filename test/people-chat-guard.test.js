@@ -155,7 +155,7 @@ describe('the marks of a session', () => {
     const save = vi.fn();
     const docsOf = vi.fn(async () => { session._chatView = { docs }; return docs; });
     const guard = createChatGuard({ docsOf, save, ownFolders: () => own, home: HOME });
-    return { session, save, docsOf, guard, check: (...args) => guard.check(session, tool(...args)) };
+    return { session, save, docsOf, guard, check: (...args) => guard.check(session, tool(...args), 'open') };
   }
 
   it('are saved with it, once each, and go with the turn', async () => {
@@ -222,7 +222,7 @@ describe('what a file was made with', () => {
     let held = [];
     const guard = createChatGuard({ docsOf: async () => docs, ownFolders: () => [dir], held: () => held, home: HOME });
     const put = name => { const file = path.join(dir, name); fs.writeFileSync(file, name); return file; };
-    return { session, guard, put, hold: used => { held = used; }, check: (name, input) => guard.check(session, call(name, input, { cwd: dir })) };
+    return { session, guard, put, hold: used => { held = used; }, check: (name, input) => guard.check(session, call(name, input, { cwd: dir }), 'open') };
   }
 
   it('is known by the time of its change, also after a restart, and no other file is', async () => {

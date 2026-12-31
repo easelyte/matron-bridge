@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startBridge } from './helpers/bridge-process.js';
 
-const CHAT = { chat_id: 'pr_sample', peer: 'Priya' };
+const CHAT = { chat_id: 'pr_sample', peer: 'Priya', level: 'open' };
 const SWITCH = { MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_PEOPLE_CHAT_SESSION: '1' };
 const real = spawnSync('sh', ['-c', 'command -v claude'], { encoding: 'utf8' }).stdout.trim();
 
@@ -31,7 +31,7 @@ const settingsOf = launch => JSON.parse(launch.args[launch.args.indexOf('--setti
 function standIn() {
   const journal = {
     reports: [], posts: [], made: 0, docs: {}, sharedSaves: [], blobs: {}, grants: [], items: {}, missions: {}, fetched: [], transcripts: {}, work: [], sessions: null, messages: [], down: false,
-    view: { chat_id: 'pr_sample', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] },
+    view: { chat_id: 'pr_sample', level: 'open', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] },
     post: () => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [] } }),
   };
   journal.request = (req, res) => {
@@ -109,7 +109,7 @@ async function chat(options) {
     convo, room,
     ask(body, more = {}) {
       const work_id = `cw_${++asked}`;
-      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', ...more } } });
+      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', level: journal.view.level, ...more } } });
       return work_id;
     },
     tool: async (name, input = {}) => {
@@ -442,6 +442,47 @@ describe('a turn on the other person\'s request, in the running bridge', () => {
     expect(card.options.map(option => option.label).join()).not.toMatch(/always/i);
     f.release();
   }, 60_000);
+});
+
+describe('the level of a chat, in the running bridge', () => {
+  it('counts from the next turn on, and without one the chat is at its strictest', async () => {
+    const f = await chat();
+    const may = async () => Promise.all([['Bash', { command: 'ls' }], ['WebFetch', { url: 'https://example.org' }], ['Write', { file_path: path.join(folder(), 'a.txt') }]].map(([name, input]) => f.guard(name, input)));
+    const turn = async (body, level) => {
+      journal.view.level = level;
+      f.ask(`${body} [[hold]]`);
+      const said = (await heard(lines('heard').length + 1)).at(-1);
+      return said;
+    };
+    const over = async () => { f.release(); await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000); };
+    await turn('one', 'open');
+    expect(await may()).toEqual(['goes on', 'goes on', 'goes on']);
+    journal.view.level = 'strict';
+    expect(await may()).toEqual(['goes on', 'goes on', 'goes on']);
+    await over();
+    expect(await turn('two @~/x', 'strict')).toMatch(/^two \uff20~\/x/);
+    expect(await may()).toEqual(['deny', 'deny', 'goes on']);
+    journal.post = () => ({ status: 200, data: { seq: 91, shown_to: 'only_you', docs: [] } });
+    expect((await f.tool('/chat-post', { text: 'Done.', level: 'open' })).message).toContain('with a tap');
+    expect(journal.posts.at(-1)).toMatchObject({ to: 'only_you', why: 'strict' });
+    journal.view.level = 'open';
+    expect(await may()).toEqual(['deny', 'deny', 'goes on']);
+    await over();
+    await turn('three', 'careful');
+    expect(await may()).toEqual(['ask', 'ask', 'goes on']);
+    await over();
+    // A journal from before the levels.
+    await turn('four', undefined);
+    expect(await may()).toEqual(['deny', 'deny', 'goes on']);
+    await f.tool('/chat-post', { text: 'Done.' });
+    expect(journal.posts.at(-1)).toMatchObject({ to: 'only_you', why: null });
+    await over();
+    // Nor does the start decide it, or the other person's request run.
+    const before = lines('heard').length;
+    const work = f.ask('five', { by: 'peer', level: 'open' });
+    await vi.waitFor(() => expect(journal.reports).toContainEqual([work, 'failed']), 8000);
+    expect(lines('heard')).toHaveLength(before);
+  }, 90_000);
 });
 
 describe('a request from the chat, in the running bridge', () => {

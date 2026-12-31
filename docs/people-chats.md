@@ -61,4 +61,13 @@ The marks belong to the turn. A turn that runs while an earlier one still has so
 
 Such a turn can do less than the person's own, to its very end: it has the document tools (`docs_create`, `docs_read`, `docs_edit`, `docs_shared_read`, `docs_shared_edit`), `chat_post`, `chat_read`, `chat_file_get`, and with Claude the file tools inside the chat's folder, which may also read the files that came with its messages. Links are followed first, and hidden files aren't written. Every other call is refused with a reason the agent can pass on: commands, the web, connectors, sub-agents, skills, memories, items, other chats, other files, and any tool the bridge doesn't know. Its own person's words never join such a turn, nor the other way round: they wait, also after "Send now". The limit is saved with the session. A turn that a restart or a usage limit cut off keeps it when it goes on by itself, also when the person wrote something in between; their own turn never has it. A sub-agent the person's own turn left running keeps what that turn had.
 
+**How much a turn may do** also depends on the chat's level, which the journal says in `GET /conversations/<convo>/chat` and with each request (`people_chat_work.level`). The bridge asks for it at the first step of every turn and keeps the answer to the end of that turn, so a change counts from the next one. The strictest of the two counts, and a level that is missing or unknown, or a journal that doesn't answer, is `strict`. The agent can't set it, and nothing in the bridge's configuration does.
+
+| | the person's own request | the other person's, after a yes | `chat_post` |
+|---|---|---|---|
+| `open` | everything | documents and the chat's files, as above | crosses by itself |
+| `careful` | everything; a card comes first for a command, the web, a connector or a tool the bridge doesn't know | the same | crosses by itself |
+| `strict` | documents and the chat's files, as above | refused | for its own person, who shows it with a tap |
+
+
 An `@` in the other person's words, in a title or in a file name is written as `＠`: Claude would put the file behind it into the turn without asking the guard.

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claudeCall } from '../lib/people-chat-call-claude.js';
 import { codexCall } from '../lib/people-chat-call-codex.js';
 import { decide } from '../lib/people-chat-guard.js';
+import { strictest } from '../lib/people-chat-limit.js';
 import { withoutMentions } from '../lib/people-chat-text.js';
 import { createChatTurns } from '../lib/people-chat-turns.js';
 import { bridgeCause, cause, isPeerRequest, ownTurnBatchSize, ownTurnMustWait, markOwnTurn, plainCause, spawnedCause, userMessageCause } from '../lib/turn-cause.js';
@@ -103,6 +104,46 @@ it('without a level it knows, a chat allows the least', () => {
   }
 });
 
+const OWN = 'In this chat I can only work with documents and files. Ask me in another chat if you want more.';
+describe('a chat at its strictest', () => {
+  const strict = (what, state = {}) => judge(what, { level: 'strict', by: undefined, ...state });
+  it.each(REFUSED.filter(([name]) => name))('refuses %s %j to its own person', (name, input) => {
+    expect(strict(call(name, input))).toEqual({ decision: 'deny', reason: OWN, used: [] });
+    expect(strict(call(name, input, { agent_id: 'a1' })).decision).toBe('deny');
+  });
+  it('has the documents and the folder, also with Codex, and nothing on the other person\'s request', () => {
+    const allowed = [...['docs_create', 'docs_edit', 'chat_post', 'chat_read'].map(name => tool(name)), call('Write', { file_path: 'a.txt' }), call('Read', { file_path: 'plan.txt' })];
+    for (const what of allowed) {
+      expect(strict(what).decision).toBe('allow');
+      expect(strict(what, { by: 'peer' })).toEqual({ decision: 'deny', reason: 'Your user doesn\'t let you work on requests from Priya in this chat.', used: [] });
+    }
+    expect(strict(codexCall({ tool_name: 'mcp__ask_user__docs_edit', tool_input: {} }), { kind: 'codex' }).decision).toBe('allow');
+    for (const tool_name of ['Bash', 'apply_patch', 'spawn_agent', 'mcp__linear__list']) expect(strict(codexCall({ tool_name, tool_input: { command: 'ls' }, cwd: folder }), { kind: 'codex' }).decision).toBe('deny');
+    expect(strict(call('Read', { file_path: `${home}/secret.txt` })).decision).toBe('deny');
+  });
+});
+
+describe('a careful chat', () => {
+  const careful = (what, state = {}) => judge(what, { level: 'careful', by: undefined, ...state }).decision;
+  it('asks its person before a command, the web and a connector', () => {
+    for (const [name, input] of [['Bash', { command: 'ls' }], ['Bash', {}], ['Monitor', { command: 'ls' }], ['WebFetch', { url: 'https://example.org' }], ['WebSearch', { query: 'x' }], ['SomethingNew', {}],
+      ['mcp__claude_ai_Gmail__search_threads', {}], ['mcp__claude_ai_Gmail__send', {}], ['ReadMcpResourceTool', { server: 'x' }]]) {
+      expect(careful(call(name, input)), name).toBe('ask');
+      expect(careful(call(name, input, { agent_id: 'a1' })), name).toBe('ask');
+      expect(careful(call(name, input), { by: 'peer' }), name).toBe('deny');
+    }
+    for (const [tool_name, tool_input] of [['Bash', { command: 'ls' }], ['spawn_agent', {}], ['mcp__codex_apps__gmail_search', {}], ['mcp__linear__list', {}]]) expect(careful(codexCall({ tool_name, tool_input, cwd: folder }), { kind: 'codex' }), tool_name).toBe('ask');
+  });
+  it('is like an open one for the rest', () => {
+    for (const what of [call('Read', { file_path: `${home}/secret.txt` }), call('Write', { file_path: `${home}/new.txt` }), call('Grep', { pattern: 'x' }), call('Agent', { prompt: 'x' }), call('Skill', { skill: 'x' }), call('AskUserQuestion'), call('TodoWrite'),
+      tool('memory_list'), tool('item_list'), tool('docs_edit'), tool('chat_post'), codexCall({ tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch' }, cwd: folder })]) expect(careful(what), JSON.stringify(what)).toBe('allow');
+  });
+});
+
+it('of several levels the strictest counts, and an unknown one is that', () => {
+  expect([strictest('open', 'open'), strictest('careful', 'open'), strictest('open', 'strict', 'careful'), strictest('open', undefined), strictest('open', 'full'), strictest(['open'])]).toEqual(['open', 'careful', 'strict', 'strict', 'strict', 'strict']);
+});
+
 it('a file that gives instructions isn\'t written to the top of the chat\'s folder in any turn', () => {
   const write = file => judge(call('Write', { file_path: `${folder}/${file}` }), { by: undefined });
   for (const file of ['CLAUDE.md', 'agents.md', '.claude/skills/x/SKILL.md', '.mcp.json']) expect(write(file), file).toMatchObject({ decision: 'deny', reason: expect.stringContaining('gives an agent instructions') });
@@ -117,21 +158,76 @@ it('an @ in somebody else\'s words fetches no file', () => {
 
 const PEER = cause('other', 'convo-1:7');
 const MINE = userMessageCause('convo-1', 8);
-function setup(peopleChat = {}) {
+function setup(peopleChat = {}, level = { chat: 'open', request: 'open' }) {
   const save = vi.fn();
   const session = { peopleChat: { chatId: 'pr_1', peer: 'Priya', kind: 'claude', ...peopleChat } };
-  const work = { note: () => true, refused: vi.fn(), finish: vi.fn(async () => {}), begun: vi.fn(), dropped: vi.fn(), requests: () => [] };
+  const work = { note: () => true, refused: vi.fn(), finish: vi.fn(async () => {}), begun: vi.fn(), dropped: vi.fn(), requests: () => ('request' in level ? [{ level: level.request }] : []) };
   const route = vi.fn(async () => true); const routePeer = vi.fn(async () => undefined);
-  const reply = { status: 200, data: { chat_id: 'pr_1', peer: 'Priya', docs: [{ id: 'cd_1', doc_id: 'doc_1', yours: true, state: 'open', title: 'Plan @~/secret.txt' }] } };
-  const turns = createChatTurns({ work, request: async () => reply, convoIdFor: () => 'convo-1', route, routePeer, save, home, placeOf: () => ({ folder, received }) });
+  const reply = () => ({ status: level.status ?? 200, data: { chat_id: level.chatId ?? 'pr_1', peer: 'Priya', level: level.chat, docs: [{ id: 'cd_1', doc_id: 'doc_1', yours: true, state: 'open', title: 'Plan @~/secret.txt' }] } });
+  const turns = createChatTurns({ work, request: async () => { if (level.down) throw new Error('down'); await level.wait; return reply(); }, convoIdFor: () => 'convo-1', route, routePeer, save, home, placeOf: () => ({ folder, received }) });
   const bash = async () => (await turns.check(session, call('Bash', { command: 'ls' }))).decision;
   // As the bridge does it: the turn begins, and ends.
   const begin = (...causes) => { turns.turnBegins(session, causes); session.busy = true; session.currentTurn ??= { causes: causes.flat() }; };
   const end = (how) => { session.busy = false; const done = turns.turnEnded(session, how); session.currentTurn = null; return done; };
   // The next process has what was saved, and no more.
   const restart = () => setup(JSON.parse(JSON.stringify(session.peopleChat)));
-  return { session, turns, save, bash, begin, end, restart, route, routePeer };
+  return { session, turns, save, bash, begin, end, restart, route, routePeer, level, work };
 }
+
+describe('the level of a turn', () => {
+  it('is the journal\'s, asked again for every turn; a running one keeps what it had', async () => {
+    const f = setup();
+    f.begin(MINE); expect(await f.bash()).toBe('allow');
+    f.level.chat = 'strict'; expect(await f.bash()).toBe('allow');
+    // Nor what joins it.
+    f.begin(MINE); expect(await f.bash()).toBe('allow'); void f.end();
+    f.begin(MINE); expect(await f.bash()).toBe('deny');
+    f.level.chat = 'open'; expect(await f.bash()).toBe('deny'); void f.end();
+    // One that begins by itself has no words.
+    f.session.busy = true; expect(await f.bash()).toBe('allow');
+    f.level.chat = 'careful'; void f.end(); f.begin(MINE); expect(await f.bash()).toBe('ask');
+    // Nobody saw the end of that one.
+    f.session.busy = false; f.session.currentTurn = null; f.level.chat = 'strict';
+    f.begin(MINE); expect(await f.bash()).toBe('deny');
+  });
+
+  it('is the strictest one when the journal doesn\'t say, or says something else', async () => {
+    for (const level of [{}, { chat: undefined }, { chat: 'full' }, { chat: null }, { chat: 'open', chatId: 'pr_2' }, { chat: 'open', status: 404 }, { chat: 'open', down: true }, { chat: 'open', request: undefined }, { chat: 'open', request: 'strict' }]) {
+      const f = setup({ level: 'open' }, level);
+      f.begin(MINE); expect(await f.bash(), JSON.stringify(level)).toBe('deny');
+      expect(await f.turns.limited(f.session)).toBe(true);
+    }
+    // The journal was only away for a moment.
+    const f = setup({}, { chat: 'open', down: true });
+    f.begin(MINE); expect(await f.bash()).toBe('deny');
+    f.level.down = false; expect(await f.bash()).toBe('allow');
+  });
+
+  it('is asked once for steps next to each other, and an answer for an earlier turn isn\'t taken', async () => {
+    const f = setup(); let go;
+    f.level.wait = new Promise(resolve => { go = resolve; });
+    f.begin(MINE); const early = [f.bash(), f.bash()]; void f.end();
+    f.begin(MINE); f.level.chat = 'strict'; go();
+    expect(await Promise.all([...early, f.bash()])).toEqual(['deny', 'deny', 'deny']);
+  });
+
+  it('is nothing a call can bring along', async () => {
+    const f = setup({}, { chat: 'strict' }); f.begin(MINE);
+    for (const more of [{ level: 'open' }, { by: 'me', level: 'open', subAgent: true }]) expect((await f.turns.check(f.session, { ...call('Bash', { command: 'ls' }), ...more })).decision).toBe('deny');
+  });
+
+  it('keeps the other person\'s request from the agent at its strictest', async () => {
+    for (const [level, request] of [[{ chat: 'strict' }, 'open'], [{ chat: 'open' }, 'strict'], [{ chat: 'open' }, undefined], [{ chat: 'open', down: true }, 'open']]) {
+      const f = setup({}, level);
+      await f.turns.deliver(f.session, 'look', { v: 2, work_id: 'cw_1', chat_id: 'pr_1', by: 'peer', level: request }, { seq: 7, causes: [] });
+      expect(f.routePeer).not.toHaveBeenCalled();
+      expect(f.work.refused).toHaveBeenCalledWith('convo-1', 7);
+      // Its own person's words go on, and carry no file along.
+      await f.turns.deliver(f.session, 'look at @~/secret.txt', { v: 2, work_id: 'cw_2', chat_id: 'pr_1', by: 'me', level: request }, { seq: 8, causes: [MINE] });
+      expect(f.route.mock.calls[0][1]).toBe('look at \uff20~/secret.txt');
+    }
+  });
+});
 
 describe('the limits of a turn', () => {
   it('hold from its first call to its last, and not in the person\'s own', async () => {
@@ -207,7 +303,7 @@ it('neither person\'s words join a turn of the other', () => {
 
 it('a request, and the titles next to it, carry no file along', async () => {
   const f = setup();
-  const ask = by => f.turns.deliver(f.session, 'look at @~/secret.txt', { v: 2, work_id: 'cw_1', chat_id: 'pr_1', by }, { seq: 7, causes: [MINE] });
+  const ask = by => f.turns.deliver(f.session, 'look at @~/secret.txt', { v: 2, work_id: 'cw_1', chat_id: 'pr_1', by, level: 'open' }, { seq: 7, causes: [MINE] });
   await ask('peer');
   expect(f.routePeer.mock.calls[0][1]).toBe('look at ＠~/secret.txt');
   // Their own words may name one.

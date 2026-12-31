@@ -4526,7 +4526,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     }), { coordinator: options.coordinator === true, appServer: CODEX_APP_SERVER }),
     coordinator: options.coordinator === true,
     config: codexMcp.config,
-    ...(inChatFolder ? { profile: codexChat.chatProfile({ cwd, ...(peopleChat ? { ensure: async () => await chatStartCheck.ensure() ?? chatPlanted(peopleChat), guard: { hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) } } : {}) }) } : {}),
+    ...(inChatFolder ? { profile: codexChat.chatProfile({ cwd, ...(peopleChat ? { ensure: async () => await chatStartCheck.ensure() ?? chatPlanted(peopleChat), webAsks: async () => await chatTurns.levelOf(session) !== 'open', guard: { hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) } } : {}) }) } : {}),
     // The sandbox is that of the person's other chats.
     ...(peopleChat ? { approvalPolicy: codexChat.START_OPTIONS.approvalPolicy } : {}),
   });
@@ -7780,10 +7780,8 @@ function commitDispatchedUserTurn(session, historyText, pendingHandoff) {
 function reportSessionSendFailure(session, message, { restoreJournalState = false, beganTurn = false, preserveRunningTurn = false } = {}) {
   if (!preserveRunningTurn) {
     session.busy = false;
-    if (beganTurn) {
-      endTurn(session);
-      if (session.peopleChat) chatTurns.notBegun(session);
-    }
+    if (beganTurn) endTurn(session);
+    if (beganTurn && session.peopleChat) chatTurns.notBegun(session);
     // Some callers (the Codex/iv/stdin dispatch failures in sendToSession) run
     // AFTER session.busy = true, so a marker for this turn already exists. The
     // dispatch failed, so no agent output is coming — clear it or the next boot
@@ -8059,7 +8057,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
       return reportSessionSendFailure(session, 'A turn another person started cannot run on this Codex thread, so it was not started.',
         { restoreJournalState: true, beganTurn });
     }
-    const sent = (nativeCompact ? session.codex.compact() : session.codex?.send(contentBlocks, guest ? { guest } : session.peopleChat && chatTurns.limited(session) ? { limited: true } : undefined)) === true;
+    const sent = (nativeCompact ? session.codex.compact() : session.codex?.send(contentBlocks, guest ? { guest } : session.peopleChat ? { limited: () => chatTurns.limited(session) } : undefined)) === true;
     if (sent) {
       commitDispatchedUserTurn(session, historyText, preparedHandoff.pending);
       chatWork.begun(session, causes, queuedEntries);
