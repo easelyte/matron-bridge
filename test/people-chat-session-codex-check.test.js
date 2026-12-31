@@ -34,6 +34,8 @@ describe('the check before a people chat session starts with Codex', () => {
     ['no-guard', 'Codex did not ask before a tool call'],
     ['no-deny', 'Codex ran a blocked tool call'],
     ['no-skills', 'Codex did not load your own skills'],
+    ['no-apart', 'Codex left out what the other person wrote'],
+    ['apart-skill', 'Codex loaded a skill the other person named'],
     ['settings', 'Codex changed your settings'],
     ['error', 'Codex did not finish the check'],
   ])('reads what Codex really does: %s', async (mode, problem) => {
@@ -71,10 +73,10 @@ describe('the thread of a people chat session', () => {
   const rpc = answers => async method => answers[method];
 
   it('trusts nothing in the folder, and keeps the person\'s own choice of skills', async () => {
-    const mine = { path: '/home/sam/.agents/skills/loud/SKILL.md', enabled: false };
+    const mine = { path: '/Users/sam/.agents/skills/loud/SKILL.md', enabled: false };
     const planted = path.join(dir, '.agents/skills/x/SKILL.md');
     const config = await chatProfile({ cwd: dir, guard }).config({ rpc: rpc({
-      'skills/list': { data: [{ skills: [{ path: planted, scope: 'user' }, { path: '/elsewhere/SKILL.md', scope: 'repo' }, { path: '/home/sam/.agents/skills/own/SKILL.md', scope: 'user' }] }] },
+      'skills/list': { data: [{ skills: [{ path: planted, scope: 'user' }, { path: '/elsewhere/SKILL.md', scope: 'repo' }, { path: '/Users/sam/.agents/skills/own/SKILL.md', scope: 'user' }] }] },
       'config/read': { config: { skills: { config: [mine] } } },
     }) });
     expect(config).toMatchObject({ projects: { [dir]: { trust_level: 'untrusted' } }, project_doc_max_bytes: 0, 'features.hooks': true, 'features.goals': false });

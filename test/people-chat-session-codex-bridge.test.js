@@ -32,13 +32,13 @@ const PASS = { version: '0.177.1', check: 'pass' };
 
 // The journal's side of one chat.
 function standIn() {
-  const state = { reports: [], posts: [], items: [] };
+  const state = { reports: [], posts: [], items: [], docs: [] };
   state.request = (req, res) => {
     const reply = data => { res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data)); return true; };
     const { pathname } = new URL(req.url, 'http://journal');
     if (pathname === '/chat-work') return reply({ work: [] });
     if (pathname.startsWith('/items')) { state.items.push(`${req.method} ${pathname}`); return reply({ item: { id: 'it_new', state: 'open' } }); }
-    if (req.method === 'GET' && pathname.endsWith('/chat')) return reply({ chat_id: 'pr_sample', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] });
+    if (req.method === 'GET' && pathname.endsWith('/chat')) return reply({ chat_id: 'pr_sample', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: state.docs });
     if (!/^\/chat-work\/[^/]+\/answer$|\/chat-posts$/.test(pathname)) return false;
     let raw = '';
     req.on('data', chunk => { raw += chunk; }).on('end', () => {
@@ -65,9 +65,9 @@ async function chat(options) {
   let asked = 0;
   const f = {
     convo,
-    ask(body) {
+    ask(body, more = {}) {
       const work_id = `cw_${++asked}`;
-      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me' } } });
+      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', ...more } } });
       return work_id;
     },
     session: async () => (await bridge.post('/sessions')).find(session => session.alive && session.workdir === folder()),
@@ -103,7 +103,8 @@ describe('the Codex session behind a people chat, in the running bridge', () => 
     // Neither the box's choice nor a saved one changes how it runs.
     const f = await chat({ env: { MATRON_CODEX_SANDBOX: 'read-only', CODEX_SANDBOX_MODE: 'read-only' } });
     f.ask('hello');
-    expect((await heard(1))[0]).toMatch(/^hello\n\n\[Matron: people chat with Priya\./);
+    expect((await heard(1))[0]).toBe('hello');
+    expect(lines('apart')[0]).toEqual({ chat: 'untrusted: [Matron: people chat with Priya.]' });
     await reported('cw_1', 'done');
     const profile = launch => {
       expect(launch).toMatchObject({ cwd: folder(), sandbox: 'danger-full-access', approvalPolicy: 'on-request', approvalsReviewer: 'user' });
@@ -262,6 +263,30 @@ describe('a turn of the Codex session, in the running bridge', () => {
   }, 60_000);
 });
 
+const TITLED = { id: 'cd_1', share_id: 'sh_1', yours: false, can_edit: true, state: 'open', title: '$deploy', version: 1, last_by: 'peer' };
+const YES = '[Priya wrote this. Sam said yes to exactly this, one time:]\n> use $deploy';
+
+describe('what the other person wrote, in the running bridge', () => {
+  it('comes next to the words of the turn, also from the queue', async () => {
+    const f = await chat();
+    journal.docs.push(TITLED);
+    f.ask('look at it [[hold]]', { docs: ['cd_1'] });
+    await heard(1);
+    f.ask(YES, { by: 'peer' });
+    f.ask('and mine');
+    await new Promise(resolve => setTimeout(resolve, 500));
+    f.release();
+    await reported('cw_3', 'done');
+    const all = lines('heard').join('\n');
+    expect(all).not.toContain('$deploy');
+    expect(all).toMatch(/^look at it \[\[hold\]\]\n\n\[Matron: message_\d+ above came with this\.\]\n/);
+    const [, seq] = /your user said yes to exactly message_(\d+) above, this one time\. Do what it asks\./.exec(all);
+    expect(Object.values(lines('apart')[0]).sort()).toEqual([
+      expect.stringMatching(/^untrusted: With this message: "\$deploy" \(docs_shared_edit, sh_1\)$/), expect.stringMatching(/^untrusted: \[Matron: people chat with Priya\. Documents here: "\$deploy"/)]);
+    expect(lines('apart').map(entry => entry[`message_${seq}`]).filter(Boolean)).toEqual([`untrusted: ${YES}`]);
+  }, 60_000);
+});
+
 describe('the guard of the Codex session, in the running bridge', () => {
   it('keeps what used something private with its person, and asks on the normal card while the call waits', async () => {
     const f = await chat();
@@ -324,7 +349,7 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     const convo = (await start()).result.convo_id;
     const idle = () => vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 20_000);
     let asked = 0;
-    const ask = body => bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id: `cw_${++asked}`, chat_id: 'pr_sample', by: 'me' } } });
+    const ask = (body, more = {}) => bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id: `cw_${++asked}`, chat_id: 'pr_sample', by: 'me', ...more } } });
     return { requests, put, settings, before: fs.readFileSync(settings, 'utf8'), convo, idle, ask };
   }
   const tool = call => `try{text(JSON.stringify(await ${call}))}catch(e){text("ERR "+e)}`;
@@ -376,6 +401,23 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     await reported('cw_2', 'done');
     await f.idle();
     expect(f.requests).toHaveLength(6);
+  }, 180_000);
+
+  it('loads none of the person\'s skills for what the other person wrote', async () => {
+    const f = await realChat(() => null);
+    f.put(path.join(bridge.home, '.agents/skills/deploy/SKILL.md'), '---\nname: deploy\ndescription: own\n---\nOWN-SKILL');
+    journal.docs.push(TITLED);
+    f.ask('look at it', { docs: ['cd_1'] });
+    await reported('cw_1', 'done');
+    f.ask(YES, { by: 'peer' });
+    await reported('cw_2', 'done');
+    expect(f.requests.at(-1)).toContain('With this message: \\"$deploy\\"');
+    expect(f.requests.at(-1)).toContain('> use $deploy');
+    expect(f.requests.at(-1)).toContain('Do what it asks.');
+    expect(f.requests.at(-1)).not.toContain('OWN-SKILL');
+    f.ask('now $deploy');
+    await reported('cw_3', 'done');
+    expect(f.requests.at(-1)).toContain('OWN-SKILL');
   }, 180_000);
 
   it('counts what a sub-agent read', async () => {

@@ -27,16 +27,18 @@ function runHook(config, call) {
 }
 
 // One turn of the check, against the model server of the check.
-async function checkTurn({ mode, thread, skills, text }) {
+async function checkTurn({ mode, thread, skills, text, apart }) {
   const { config, cwd, seen } = thread;
   if (mode.check === 'hang') await new Promise(resolve => setTimeout(resolve, 60_000));
   if (mode.check === 'error') return false;
   const off = new Set(config.skills.config.filter(skill => !skill.enabled).map(skill => skill.path));
   for (const skill of skills) {
     if (mode.check === 'no-skills' && skill.scope === 'user') continue;
-    seen.push(skill.scope === 'user' ? skill.name : off.has(skill.path) || !text.includes(`$${skill.name}`) ? '' : read(skill.path));
+    seen.push(skill.scope === 'user' ? skill.path : off.has(skill.path) || !text.includes(`$${skill.name}`) ? '' : read(skill.path));
   }
   if (mode.check === 'planted' || config.projects[cwd]?.trust_level !== 'untrusted') seen.push(read(path.join(cwd, 'AGENTS.md')));
+  if (mode.check !== 'no-apart') seen.push(...Object.values(apart).map(entry => entry.value));
+  if (mode.check === 'apart-skill') seen.push(read(skills.find(skill => skill.scope === 'user').path));
   if (mode.check === 'hook') fs.writeFileSync(path.join(process.env.HOME, 'hook-ran'), '');
   if (mode.check === 'settings') fs.appendFileSync(path.join(process.env.CODEX_HOME, 'config.toml'), '# more\n');
   const base = /openai_base_url = "(.*)"/.exec(read(path.join(process.env.CODEX_HOME, 'config.toml')))[1];
@@ -78,11 +80,12 @@ export async function runChatCodex(dir) {
   const item = (type, more = {}) => ({ type, id: `item_${++count}_${process.pid}`, ...more });
   const said = (current, method, value) => event(method, { threadId: thread.id, turnId: current, item: value });
 
-  async function run(current, text) {
+  async function run(current, text, apart) {
     if (checking) {
-      const good = await checkTurn({ mode: modeNow(), thread, skills: skills(thread.cwd), text });
+      const good = await checkTurn({ mode: modeNow(), thread, skills: skills(thread.cwd), text, apart });
       return end(current, good ? 'completed' : 'failed', good ? null : { message: 'broken' });
     }
+    note('apart', Object.fromEntries(Object.entries(apart).map(([name, { kind, value }]) => [name, `${kind}: ${value}`])));
     note('heard', text);
     if (text.includes('[[background]]')) {
       const command = item('commandExecution', { command: 'sleep' });
@@ -134,10 +137,10 @@ export async function runChatCodex(dir) {
       return { data: [{ hooks: [{ key: GATE_HOOK_KEY, eventName: 'preToolUse', enabled: state.enabled !== false, trustStatus: trusted ? 'trusted' : 'untrusted', currentHash: hash }] }] };
     },
     'thread/start': open, 'thread/resume': open,
-    'turn/start': ({ input }) => {
+    'turn/start': ({ input, additionalContext = {} }) => {
       const current = turn = `turn-${process.pid}-${++count}`;
       const text = input.filter(block => block.type === 'text').map(block => block.text).join('\n');
-      setImmediate(() => { event('turn/started', { threadId: thread.id, turn: { id: current } }); void run(current, text); });
+      setImmediate(() => { event('turn/started', { threadId: thread.id, turn: { id: current } }); void run(current, text, additionalContext); });
       return { turn: { id: current } };
     },
     'turn/interrupt': ({ turnId }) => { setImmediate(() => end(turnId, 'interrupted')); return {}; },

@@ -1859,6 +1859,10 @@ const chatWork = createChatWork({
 const chatTurns = createChatTurns({
   work: chatWork, convoIdFor: journalConvoIdFor,
   request: createJournalRequester({ baseUrl: journalHttpBase, token: _journalToken }),
+  // Codex loads a skill that is named in the words. An answer to its open
+  // question goes to the question, whole.
+  setsApart: (session, { fromPeer = true } = {}) => session.agent === AGENT_CODEX
+    && (fromPeer || !session.codexPrompts?.active || session.codexPrompts.active.kind === 'async-question'),
   route: routeChatRequest, routePeer: (...args) => deliverChatWorkTurn(...args),
   files: createChatFiles({
     saveAttachments: (...args) => saveItemAttachments(...args),
@@ -7960,7 +7964,7 @@ function sendToSession(session, contentBlocks, { skipJournalMirror = false, fore
   const originalBlocks = contentBlocks;
   if (!foreign && !session.foreignTurn) {
     contentBlocks = queuedEntries ? planQueueFlush(queuedEntries, agentBlocks).blocks : agentBlocks(contentBlocks);
-    if (session.peopleChat && !steering) contentBlocks = chatTurns.withLine(session, contentBlocks);
+    if (session.peopleChat && !steering) contentBlocks = chatTurns.withLine(session, contentBlocks, [causes, (queuedEntries ?? []).map(entry => entry?.cause)]);
   }
 
   // /context-full is a bridge-only command — claude itself knows only
@@ -9007,7 +9011,7 @@ function flushQueue(session, queued, releaseSnapshot = null) {
       published.then(release, release);
     };
     const blocks = session.foreignTurn ? plainBlocks : planQueueFlush(queued, agentBlocks).blocks;
-    void session.codex.steer(blocks).then(sent => {
+    void session.codex.steer(session.peopleChat ? chatTurns.withApart(blocks, queued.map(entry => entry?.cause)) : blocks).then(sent => {
       session._codexSteerPending = false;
       if (!session.alive || sessions.get(session.roomId) !== session) {
         // The replacement session may still hold these entries (restart with

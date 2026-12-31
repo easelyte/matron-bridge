@@ -7,7 +7,7 @@ import { decide } from '../lib/people-chat-guard.js';
 import { peopleChatSessionKind } from '../lib/people-chat-session.js';
 import { hasPersonsYes, watchBackground } from '../lib/people-chat-session-codex.js';
 
-const HOME = '/home/sam';
+const HOME = '/Users/sam';
 const CHAT = `${HOME}/.matron-people-chats/pr_1`;
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
 
