@@ -67,7 +67,7 @@ async function randomPort() {
 // generated MCP config beside index.js. Where available, bwrap adds a read-only
 // filesystem view, private /tmp and PID namespace. Otherwise own a process group.
 export async function startBridge({ confine = true, interactive = true, env: extraEnv = {}, beforeRelaunch,
-  journalRequest, journalFeatures, localMcpConfig, claudeServers, claudeVersion = '2.1.400', postTimeoutMs = 1000, chatClaude = null } = {}) {
+  journalRequest, journalFeatures, localMcpConfig, claudeServers, claudeVersion = '2.1.400', postTimeoutMs = 1000, chatClaude = null, chatCodex = null } = {}) {
   const confined = confine && bwrapAvailable;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-process-'));
   const checkout = path.join(home, 'bridge');
@@ -206,6 +206,13 @@ process.stdout.write('\\n? for shortcuts\\n');
       } else fs.writeFileSync(path.join(home, 'bin', 'claude'), `#!${process.execPath}
 import(${JSON.stringify(path.join(helpers, 'stub-chat-claude.mjs'))}).then(stub => stub.runChatClaude(${JSON.stringify(home)}));\n`, { mode: 0o755 });
     }
+    if (chatCodex) {
+      fs.writeFileSync(path.join(home, 'check-mode'), JSON.stringify(chatCodex));
+      fs.copyFileSync(path.join(repo, 'ask-user.js'), path.join(checkout, 'ask-user.js'));
+      if (chatCodex.real) fs.symlinkSync(chatCodex.real, path.join(home, 'bin', 'codex'));
+      else fs.writeFileSync(path.join(home, 'bin', 'codex'), `#!${process.execPath}
+import(${JSON.stringify(path.join(repo, 'test/helpers/stub-chat-codex.mjs'))}).then(stub => stub.runChatCodex(${JSON.stringify(home)}));\n`, { mode: 0o755 });
+    }
     journal = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     // The bridge also asks the journal over HTTP (GET /me names the owner, and
     // user messages are held until it is known). ws answers every plain request
@@ -228,7 +235,7 @@ import(${JSON.stringify(path.join(helpers, 'stub-chat-claude.mjs'))}).then(stub 
         // A journal sends each saved event back. The bridge sends a released
         // queue card again after every frame that went out, until it reads that:
         // not reading for a moment gives it the time to.
-        if (chatClaude && frame.op === 'publish' && (frame.type === 'prompt' || frame.payload?.kind === 'queued_release')) {
+        if ((chatClaude || chatCodex) && frame.op === 'publish' && (frame.type === 'prompt' || frame.payload?.kind === 'queued_release')) {
           frame.echoed = ++seq;
           socket.send(JSON.stringify({ kind: 'journal', seq, sender: 'agent:box', ts: Date.now(), convo_id: frame.convo_id, type: frame.type, payload: frame.payload }));
           if (frame.type === 'prompt_reply') { socket._socket.pause(); setTimeout(() => socket._socket.resume(), 100); }

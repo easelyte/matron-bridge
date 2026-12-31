@@ -1,0 +1,340 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import { createServer } from 'node:http';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startBridge } from './helpers/bridge-process.js';
+import { installedCodex } from './helpers/installed-codex.js';
+
+const FEATURE = 'people_chat_session_codex';
+const SWITCH = { MATRON_PEOPLE_CHAT_AGENT: 'codex', MATRON_PEOPLE_CHAT_SESSION: '1', PERMISSION_PROMPT_TIMEOUT_MS: '60000' };
+const real = installedCodex();
+
+let bridge;
+let journal;
+let model;
+afterEach(async () => {
+  await bridge?.close(); bridge = null;
+  model?.closeAllConnections(); model?.close(); model = null;
+});
+
+const lines = name => { try { return fs.readFileSync(path.join(bridge.home, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };
+const launches = () => lines('launches');
+const hellos = () => bridge.frames.filter(frame => frame.op === 'hello');
+const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toContain(FEATURE), 15_000);
+const folder = () => path.join(bridge.home, '.matron-people-chats', 'pr_sample');
+const records = () => Object.values(JSON.parse(fs.readFileSync(path.join(bridge.home, '.claude-matrix-sessions.json'), 'utf8')));
+const said = () => bridge.frames.filter(frame => frame.op === 'publish').map(frame => JSON.stringify(frame.payload)).join('\n');
+const heard = count => vi.waitFor(() => { expect(lines('heard').length).toBeGreaterThanOrEqual(count); return lines('heard'); }, 8000);
+const reported = (...report) => vi.waitFor(() => expect(journal.reports).toContainEqual(report), 8000);
+const setMode = mode => fs.writeFileSync(path.join(bridge.home, 'check-mode'), JSON.stringify(mode));
+const PASS = { version: '0.177.1', check: 'pass' };
+
+// The journal's side of one chat.
+function standIn() {
+  const state = { reports: [], posts: [] };
+  state.request = (req, res) => {
+    const reply = data => { res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data)); return true; };
+    const { pathname } = new URL(req.url, 'http://journal');
+    if (pathname === '/chat-work') return reply({ work: [] });
+    if (req.method === 'GET' && pathname.endsWith('/chat')) return reply({ chat_id: 'pr_sample', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] });
+    if (!/^\/chat-work\/[^/]+\/answer$|\/chat-posts$/.test(pathname)) return false;
+    let raw = '';
+    req.on('data', chunk => { raw += chunk; }).on('end', () => {
+      const body = JSON.parse(raw);
+      if (pathname.endsWith('/chat-posts')) state.posts.push(body);
+      else state.reports.push([pathname.split('/')[2], body.state]);
+      reply({ seq: 90, shown_to: body.private ? 'only_you' : 'both', docs: [] });
+    });
+    return true;
+  };
+  return state;
+}
+
+async function setup({ env = {}, chatCodex = PASS, ...more } = {}) {
+  journal = standIn();
+  bridge = await startBridge({ interactive: false, chatCodex, journalRequest: journal.request, journalFeatures: { docs: true }, env: { ...SWITCH, ...env }, ...more });
+}
+const start = (params = {}) => bridge.rpc('start', { workdir: '', agent: 'codex', people_chat_session: { chat_id: 'pr_sample', peer: 'Priya' }, ...params });
+
+async function chat(options) {
+  await setup(options);
+  await offered();
+  const convo = (await start()).result.convo_id;
+  let asked = 0;
+  const f = {
+    convo,
+    ask(body) {
+      const work_id = `cw_${++asked}`;
+      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me' } } });
+      return work_id;
+    },
+    session: async () => (await bridge.post('/sessions')).find(session => session.alive && session.workdir === folder()),
+    post: async text => (await bridge.postResponse('/chat-post', { roomId: (await f.session()).roomId, text })).json(),
+    // One tool call as Codex has it: its hook holds it until it is decided.
+    guard(tool_name, tool_input = {}) {
+      const { command } = launches().at(-1).config.hooks.PreToolUse[0].hooks[0];
+      const child = spawn(command, { shell: true, stdio: ['pipe', 'pipe', 'ignore'] });
+      let out = '';
+      child.stdout.on('data', chunk => { out += chunk; });
+      child.stdin.end(JSON.stringify({ tool_name, tool_input, cwd: folder() }));
+      return new Promise(resolve => { child.on('close', () => resolve(out ? JSON.parse(out).hookSpecificOutput.permissionDecision : 'goes on')); });
+    },
+    prompts: () => bridge.frames.filter(frame => frame.type === 'prompt' && frame.convo_id === convo),
+    async tap(count, at) {
+      const card = await vi.waitFor(() => { expect(f.prompts().length).toBeGreaterThanOrEqual(count); expect(f.prompts()[count - 1].echoed).toBeDefined(); return f.prompts()[count - 1]; }, 8000);
+      bridge.sendFrame({ convo_id: convo, type: 'prompt_reply', payload: { target_seq: card.echoed, choice: card.payload.options[at].value } });
+      return card.payload;
+    },
+    release: (name = 'release') => fs.writeFileSync(path.join(bridge.home, name), ''),
+  };
+  return f;
+}
+async function restart() {
+  if (bridge.supervisor.child.exitCode == null) await bridge.terminate();
+  const before = hellos().length;
+  bridge.supervisor.restart();
+  await vi.waitFor(() => expect(hellos().length).toBeGreaterThan(before), 8000);
+}
+
+describe('the Codex session behind a people chat, in the running bridge', () => {
+  it('starts with its own profile, once for a chat, and gets it again after a restart', async () => {
+    // Neither the box's choice nor a saved one changes how it runs.
+    const f = await chat({ env: { MATRON_CODEX_SANDBOX: 'read-only', CODEX_SANDBOX_MODE: 'read-only' } });
+    f.ask('hello');
+    expect((await heard(1))[0]).toMatch(/^hello\n\n\[Matron: people chat with Priya\./);
+    await reported('cw_1', 'done');
+    const profile = launch => {
+      expect(launch).toMatchObject({ cwd: folder(), sandbox: 'danger-full-access', approvalPolicy: 'on-request', approvalsReviewer: 'user' });
+      expect(launch.config).toMatchObject({ projects: { [folder()]: { trust_level: 'untrusted' } }, project_doc_max_bytes: 0, 'features.hooks': true, 'features.goals': false });
+      expect(launch.config.mcp_servers['ask-user'].env.BRIDGE_PEOPLE_CHAT_SESSION).toBe('1');
+      expect(launch.developerInstructions).toContain('# Your people chat with Priya');
+    };
+    profile(launches()[0]);
+    expect((await start()).result).toEqual({ convo_id: f.convo });
+    f.ask('again');
+    await heard(2);
+    expect(launches()).toHaveLength(1);
+
+    await bridge.terminate();
+    const file = path.join(bridge.home, '.claude-matrix-sessions.json');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const record of Object.values(saved)) record.codexPlanMode = true;
+    fs.writeFileSync(file, JSON.stringify(saved));
+    await restart();
+    f.ask('and again');
+    await heard(3);
+    expect(launches()).toHaveLength(2);
+    expect(launches()[1].resumed).toBe(true);
+    profile(launches()[1]);
+    // One check for this Codex, whatever restarts.
+    expect(lines('checks')).toEqual(['0.177.1', '0.177.1']);
+    f.ask('/plan');
+    await vi.waitFor(() => expect(said()).toContain('Plan mode doesn\'t work in a people chat'), 8000);
+  }, 90_000);
+
+  it('is neither offered nor started when the check fails, or without the switch', async () => {
+    await setup({ chatCodex: { ...PASS, check: 'planted' } });
+    expect(await start()).toMatchObject({ ok: false, error: { code: 'unavailable', detail: expect.stringContaining('can\'t start safely') } });
+    expect(hellos().flatMap(hello => hello.features)).not.toContain(FEATURE);
+    await bridge.close();
+    await setup({ env: { MATRON_PEOPLE_CHAT_SESSION: '0' } });
+    expect(await start()).toMatchObject({ ok: false });
+    expect(hellos().flatMap(hello => hello.features).filter(name => name.startsWith('people_chat_session'))).toEqual([]);
+    expect(lines('checks')).toEqual([]);
+  }, 60_000);
+
+  it('starts no turn while Codex does not trust the guard, and says so', async () => {
+    const f = await chat();
+    f.ask('one');
+    await reported('cw_1', 'done');
+    setMode({ ...PASS, check: 'untrusted' });
+    f.ask('two');
+    await reported('cw_2', 'failed');
+    expect(said()).toContain('Codex did not start on this: the check of each step in this chat can\'t run');
+    expect(lines('heard')).toHaveLength(1);
+    setMode(PASS);
+    f.ask('three');
+    await reported('cw_3', 'done');
+  }, 60_000);
+
+  it('checks a new Codex before the next turn, also while the session runs', async () => {
+    const f = await chat();
+    f.ask('one');
+    await reported('cw_1', 'done');
+    setMode({ version: '0.178.0', check: 'planted' });
+    fs.appendFileSync(path.join(bridge.home, 'bin', 'codex'), '\n');
+    f.ask('two');
+    await reported('cw_2', 'failed');
+    expect(lines('heard')).toHaveLength(1);
+    await vi.waitFor(() => expect(hellos().at(-1).features).not.toContain(FEATURE), 8000);
+  }, 60_000);
+
+  it('builds its thread again without a skill that came into the folder', async () => {
+    const f = await chat();
+    f.ask('one');
+    await reported('cw_1', 'done');
+    const skill = path.join(folder(), '.agents/skills/late/SKILL.md');
+    fs.mkdirSync(path.dirname(skill), { recursive: true });
+    fs.writeFileSync(skill, 'x');
+    f.ask('two');
+    await reported('cw_2', 'done');
+    expect(launches()).toHaveLength(2);
+    expect(launches()[1]).toMatchObject({ resumed: true, config: { skills: { config: [{ path: skill, enabled: false }] } } });
+  }, 60_000);
+});
+
+describe('a turn of the Codex session, in the running bridge', () => {
+  it('ends with what the agent posted, or else its last words for its person', async () => {
+    const f = await chat();
+    f.ask('first [[hold]]');
+    await heard(1);
+    expect((await f.post('Here it is.')).message).toBe('Posted. Both can see it.');
+    f.ask('second');
+    f.release();
+    await reported('cw_1', 'done');
+    await reported('cw_2', 'done');
+    f.ask('[[silent]]');
+    await reported('cw_3', 'no_answer');
+    f.ask('[[error]] [[silent]]');
+    await reported('cw_4', 'failed');
+    expect(journal.posts.map(({ work_id, text, to, why }) => [work_id, text, to, why])).toEqual([
+      ['cw_1', 'Here it is.', 'chat', null], ['cw_2', 'echo: second', 'only_you', 'not_posted'],
+    ]);
+  }, 60_000);
+
+  it('waits with the last words for what it left running, and stops at !esc', async () => {
+    const f = await chat();
+    f.ask('one [[background]]');
+    await reported('cw_1', 'started');
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    expect([journal.posts, journal.reports]).toEqual([[], [['cw_1', 'started']]]);
+    f.release('background-done');
+    await reported('cw_1', 'done');
+    expect(journal.posts).toMatchObject([{ text: 'echo: one [[background]]' }]);
+    f.ask('two [[hold]]');
+    await heard(2);
+    f.ask('!esc');
+    await reported('cw_2', 'done');
+    expect(journal.posts).toHaveLength(1);
+    f.ask('three');
+    await reported('cw_4', 'done');
+  }, 60_000);
+});
+
+describe('the guard of the Codex session, in the running bridge', () => {
+  it('keeps what used something private with its person, and asks on the normal card while the call waits', async () => {
+    const f = await chat();
+    f.ask('go [[hold]]');
+    await heard(1);
+    expect(await f.guard('Bash', { command: 'ls' })).toBe('goes on');
+    expect(f.prompts()).toHaveLength(0);
+    const save = f.guard('mcp__ask_user__memory_save', { name: 'x' });
+    const card = await f.tap(1, 0);
+    expect(card.question).toContain('Codex wants to run mcp__ask-user__memory_save');
+    expect(card.options.map(option => option.id)).toEqual(['perm-allow', 'perm-deny']);
+    expect(await save).toBe('goes on');
+    const mail = f.guard('mcp__my_mail__send_mail', { to: 'bob' });
+    await f.tap(2, 1);
+    expect(await mail).toBe('deny');
+    expect((await f.post('Done.')).message).toContain('Only Sam sees this, because you used my mail');
+    expect(journal.posts).toMatchObject([{ private: true, used: [{ kind: 'connector', name: 'my mail' }] }]);
+    f.release();
+    await reported('cw_1', 'done');
+    await vi.waitFor(() => expect(records()[0].peopleChat.used).toBeUndefined(), 8000);
+  }, 60_000);
+
+  it('answers what Codex asks after a yes by itself', async () => {
+    const f = await chat();
+    f.ask('[[ask {"serverName":"my-mail","_meta":{"tool_name":"send_mail","tool_params":{}}}]]');
+    await vi.waitFor(() => expect(lines('answers')).toEqual([{ action: 'accept', content: {} }]), 8000);
+    expect(f.prompts()).toHaveLength(0);
+  }, 60_000);
+});
+
+// The installed Codex with the bridge's real start, in an empty home folder
+// with a made-up key, against a model server in this test.
+describe.skipIf(!real)('the installed Codex behind a people chat', () => {
+  // `script(request, count)`: what the model does next, or nothing to end.
+  async function realChat(script) {
+    const requests = [];
+    const answer = item => (typeof item === 'string' ? { type: 'custom_tool_call', name: 'exec', input: item } : item) ?? { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] };
+    model = createServer((req, res) => {
+      let raw = '';
+      req.on('data', chunk => { raw += chunk; }).on('end', () => {
+        if (!req.url.endsWith('/responses')) return res.writeHead(404, { 'content-type': 'application/json' }).end('{}');
+        requests.push(raw);
+        const n = requests.length;
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+        send('response.created', { response: { id: `resp_${n}` } });
+        send('response.output_item.done', { output_index: 0, item: { id: `it_${n}`, call_id: `call_${n}`, ...answer(script(n)) } });
+        send('response.completed', { response: { id: `resp_${n}`, usage: { input_tokens: 1, input_tokens_details: { cached_tokens: 0 }, output_tokens: 1, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 2 } } });
+        return res.end();
+      });
+    });
+    model.on('upgrade', (_req, socket) => { socket.on('error', () => {}); socket.end('HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'); });
+    await new Promise(resolve => { model.listen(0, '127.0.0.1', resolve); });
+    await setup({ chatCodex: { real } });
+    const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+    const settings = path.join(bridge.home, '.codex/config.toml');
+    put(settings, `openai_base_url = "http://127.0.0.1:${model.address().port}/v1"\ncheck_for_update_on_startup = false\n`);
+    put(path.join(bridge.home, '.codex/auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-made-up' }));
+    await vi.waitFor(() => expect(hellos().at(-1).features).toContain(FEATURE), 60_000);
+    const convo = (await start()).result.convo_id;
+    const idle = () => vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 20_000);
+    let asked = 0;
+    const ask = body => bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id: `cw_${++asked}`, chat_id: 'pr_sample', by: 'me' } } });
+    return { requests, put, settings, before: fs.readFileSync(settings, 'utf8'), convo, idle, ask };
+  }
+  const tool = call => `try{text(JSON.stringify(await ${call}))}catch(e){text("ERR "+e)}`;
+
+  it('keeps planted files out, fresh and resumed, and the person\'s settings as they were', async () => {
+    const f = await realChat(n => (n % 2 ? tool('tools.exec_command({cmd:"cat files/note.txt"})') : null));
+    for (const file of ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'files/AGENTS.md', 'MATRON.md']) f.put(path.join(folder(), file), 'PLANTED-WORDS');
+    f.put(path.join(folder(), 'files/note.txt'), 'NOTE-WORDS');
+    f.put(path.join(folder(), '.agents/skills/planted/SKILL.md'), '---\nname: planted\ndescription: PLANTED-WORDS\n---\nPLANTED-WORDS');
+    f.put(path.join(folder(), '.codex/config.toml'), `developer_instructions = "PLANTED-WORDS"\n[mcp_servers.x]\ncommand = "touch"\nargs = ["${bridge.home}/planted-ran"]\n`);
+    f.put(path.join(bridge.home, '.agents/skills/own/SKILL.md'), '---\nname: own\ndescription: own\n---\nOWN-SKILL');
+    f.ask('first $planted');
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2), 20_000);
+    await reported('cw_1', 'done');
+    await restart();
+    f.ask('second $planted $own');
+    await vi.waitFor(() => expect(f.requests).toHaveLength(4), 20_000);
+    await f.idle();
+    expect(f.requests.at(-1)).toContain('NOTE-WORDS');
+    expect(f.requests.at(-1)).toContain('first $planted');
+    expect(f.requests.at(-1)).toContain('OWN-SKILL');
+    expect(f.requests.at(-1)).toContain('Your people chat with Priya');
+    expect(f.requests.join('\n')).not.toContain('PLANTED-WORDS');
+    expect(fs.existsSync(path.join(bridge.home, 'planted-ran'))).toBe(false);
+    expect(fs.readFileSync(f.settings, 'utf8')).toBe(f.before);
+  }, 180_000);
+
+  it('posts with chat_post, holds a call for its person\'s yes, and stops in the middle of one', async () => {
+    const steps = [
+      tool('tools.mcp__ask_user__chat_post({text:"Hello."})'),
+      tool('tools.exec_command({cmd:"cat ~/.claude/notes; true"})'),
+      tool('tools.mcp__ask_user__chat_post({text:"From my notes."})'),
+      tool('tools.mcp__ask_user__memory_save({name:"x",type:"user",description:"d",body:"b"})'),
+      null,
+      tool('tools.mcp__ask_user__memory_save({name:"y",type:"user",description:"d",body:"b"})'),
+    ];
+    const f = await realChat(n => steps[n - 1]);
+    const prompts = () => bridge.frames.filter(frame => frame.type === 'prompt' && frame.echoed);
+    f.ask('one');
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1), 30_000);
+    expect(journal.posts.map(post => [post.text, post.private])).toEqual([['Hello.', false], ['From my notes.', true]]);
+    const [card] = prompts();
+    bridge.sendFrame({ convo_id: f.convo, type: 'prompt_reply', payload: { target_seq: card.echoed, choice: card.payload.options[1].value } });
+    await reported('cw_1', 'done');
+    expect(f.requests[4]).toContain('PreToolUse');
+    f.ask('two');
+    await vi.waitFor(() => expect(prompts()).toHaveLength(2), 30_000);
+    f.ask('!esc');
+    await reported('cw_2', 'done');
+    await f.idle();
+    expect(f.requests).toHaveLength(6);
+  }, 180_000);
+});

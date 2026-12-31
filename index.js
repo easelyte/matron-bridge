@@ -285,9 +285,12 @@ import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, 
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
 import { chatIdOfFolder, chatPrompt, chatTitle, endChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
 import { claudeCall } from './lib/people-chat-call-claude.js';
+import { codexCall } from './lib/people-chat-call-codex.js';
 import { createChatFiles } from './lib/people-chat-files.js';
+import { agentName } from './lib/people-chat-guard.js';
 import { CHAT_SESSION_ROUTES, createChatTurns } from './lib/people-chat-turns.js';
 import { chatSettings, createStartCheck, START_ARGS, START_ENV } from './lib/people-chat-session-claude.js';
+import * as codexChat from './lib/people-chat-session-codex.js';
 import { createPeopleChatBlockedCard, createPeopleChatSignInCard } from './lib/people-chat-sign-in.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
 import { createSessionStateLatch } from './lib/journal-session-state.js';
@@ -1883,7 +1886,10 @@ function endChatTurn(session, event, causes) {
 function routeChatRequest(session, text, options) {
   return journalRouteTextToSession(session, text, options);
 }
-const chatStartCheck = createStartCheck({
+// By kind of agent: the check of its CLI, and what reads one of its calls.
+const CHAT_CHECKS = { claude: createStartCheck, codex: codexChat.createStartCheck };
+const CHAT_CALLS = { claude: claudeCall, codex: codexCall };
+const chatStartCheck = CHAT_CHECKS[CHAT_SESSION_KIND ?? 'claude']({
   file: path.join(bridgeStateDir(), 'people-chat-session-check.json'),
   onChange: () => journalPublisher.refreshFeatures(),
 });
@@ -4416,13 +4422,18 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   // A bridge-made worktree adds its notice ahead of the repository's MATRON.md.
   const worktreeInfo = worktreeService.info(cwd);
   matronMd.block = [worktreeNoticeBlock(worktreeInfo), matronMd.block].filter(Boolean).join('\n\n');
-  const codexCoord = codexCoordinatorOptions({ coordinator: !!options.coordinator, baseInstructions: trackerLinksNow(CODEX_BRIDGE_PROMPT), block: trackerLinksNow(COORDINATOR_BLOCK), baseSandbox: CODEX_SANDBOX_MODE, memoryBlock: memoryBlockNow({ coordinator: !!options.coordinator, workdir: cwd }), noticesBlock: noticesBlockNow({ coordinator: !!options.coordinator }), matronMdBlock: matronMd.block });
+  // The session of a people chat, and any other one in the folder of a chat:
+  // no memories, MATRON.md or worktree notice, but what the chat is.
+  const peopleChat = options.peopleChat || persisted?.peopleChat || null;
+  const inChatFolder = CODEX_APP_SERVER && (!!peopleChat || chatIdOfFolder(cwd) !== null);
+  if (inChatFolder) Object.assign(matronMd, { files: [], truncated: false, block: peopleChat ? chatPrompt(peopleChat) : '' });
+  const codexCoord = codexCoordinatorOptions({ coordinator: !!options.coordinator, baseInstructions: trackerLinksNow(CODEX_BRIDGE_PROMPT), block: trackerLinksNow(COORDINATOR_BLOCK), baseSandbox: CODEX_SANDBOX_MODE, memoryBlock: inChatFolder ? '' : memoryBlockNow({ coordinator: !!options.coordinator, workdir: cwd }), noticesBlock: noticesBlockNow({ coordinator: !!options.coordinator }), matronMdBlock: matronMd.block });
   // Shared by the session object below and MATRON_CONVO_ID in the child env.
   const codexJournalConvoId = options.journalConvoId || persisted?.journalConvoId || resumeSessionId || newSessionConvoId();
   const Adapter = CODEX_APP_SERVER ? CodexAppServerSession : CodexExecSession;
   const codexMcp = CODEX_APP_SERVER
     ? codexMcpPlan({ baseConfig: RAW_MCP_CONFIG, extras, secrets: MCP_SECRET_STORE,
-      bridgeDir: __dirname, roomId, apiPort: API_PORT, showFileToken, apiHeaderFile: apiHeaderFileFor(roomId), chatWork: PEOPLE_CHAT_WORK,
+      bridgeDir: __dirname, roomId, apiPort: API_PORT, showFileToken, apiHeaderFile: apiHeaderFileFor(roomId), chatWork: PEOPLE_CHAT_WORK, peopleChat: !!peopleChat,
       toolRole: toolRoleFor({ coordinator: options.coordinator === true, roleKnown: options.roleKnown === true }) })
     : { config: {}, skipped: [] };
   const codex = new Adapter({
@@ -4454,8 +4465,10 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     }), { coordinator: options.coordinator === true, appServer: CODEX_APP_SERVER }),
     coordinator: options.coordinator === true,
     config: codexMcp.config,
+    ...(inChatFolder ? { profile: codexChat.chatProfile({ cwd, ...(peopleChat ? { ensure: chatStartCheck.ensure, guard: { hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) } } : {}) }) } : {}),
+    ...(peopleChat ? codexChat.START_OPTIONS : {}),
   });
-  codex.planMode = CODEX_APP_SERVER && persisted?.codexPlanMode === true;
+  codex.planMode = CODEX_APP_SERVER && !peopleChat && persisted?.codexPlanMode === true;
 
   const session = {
     agent: AGENT_CODEX,
@@ -4463,6 +4476,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     proc: null,
     roomId,
     coordinator: !!options.coordinator,
+    ...(peopleChat ? { peopleChat } : {}),
     workdir: cwd,
     // The MATRON.md files this spawn read (lib/matron-md.js), for the
     // start, resume and restart messages and /status.
@@ -4531,12 +4545,20 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     },
     publishPrompt: (s, payload) => s.sendButtonMessage?.(payload.question, payload.options, payload.mode, payload) ?? false,
     submitAsyncAnswer: submitCodexAsyncAnswer,
+    // A sub-agent asks as well, so this comes before the queue of questions.
+    ...(peopleChat ? { saidYes: codexChat.hasPersonsYes } : {}),
     onLoginComplete: s => {
       void refreshCodexMetadata(s, { force: true });
       flushPendingSessionQueue(s);
     },
     publishText: (s, message) => { s.responseBuffer += message; flushResponse(s); }, enabled: JOURNAL_ENABLED,
   });
+
+  if (peopleChat) {
+    // What is typed into a running command counts as a command.
+    session.leftRunning = codexChat.watchBackground(codex, command => { void chatTurns.check(session, { tool: 'other', cwd, command }).catch(() => {}); });
+    codex.on('turn-refused', reason => { session._codexTurnRefusal = codexChat.refusedWords(reason); });
+  }
 
   codex.on('spawn', ({ child, args }) => {
     session.proc = child;
@@ -4618,6 +4640,12 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
       const text = foreignGateNotice(turn?.person || 'another person', reason);
       journalPublishNotice(journalConvoIdFor(session), turn?.roomId ? text : text.replace('The message is safe in the room.', 'The comment is safe on the item.'));
       finishCodexTurn(session);
+      return;
+    }
+    if (session._codexTurnRefusal && session.alive) {
+      const error = session._codexTurnRefusal;
+      session._codexTurnRefusal = null;
+      finishCodexTurn(session, { error });
       return;
     }
     if (shuttingDown || !session.alive) {
@@ -4926,6 +4954,7 @@ function finishCodexTurn(session, {
   // A turn another person started ends here: disarm the gate before anything
   // else (queued input, room flush) can start the next turn.
   if (CODEX_FOREIGN_TURNS) foreignSessions.end(session);
+  if (!discardOutput) endChatTurn(session, { is_error: !!error }, causesForAsk(session));
   endTurn(session);
   // Authoritative Codex turn-end (idempotent via _codexTurnFinished above) —
   // but ONLY for a turn that actually ended on its own terms. discardOutput is
@@ -9029,6 +9058,7 @@ function flushQueue(session, queued, releaseSnapshot = null) {
     // after that child has exited and released the adapter's process slot.
     restore();
     session._codexInterrupted = true;
+    if (session.peopleChat) chatTurns.stopped(session);
     if (session.codex?.interrupt('SIGINT')) return 'deferred';
     session._codexInterrupted = false;
     console.log(`[QUEUE] could not interrupt active Codex turn; kept ${queued.length} queued message(s)`);
@@ -9678,10 +9708,15 @@ const peopleChatLogin = createPeopleChatSignIn({
   signIn: signInCodexPeopleChat, onSignedIn: () => peopleChats.checkSignIn(),
 });
 
-function runCodexControl(session, text, reply) {
+async function runCodexControl(session, text, reply = journalSessionCommandCtx(session).sendReply) {
+  // Plan mode turns hooks and tools off, and with them the check of each step.
+  if (session.peopleChat && /^[/!](?:plan|mode)\b/i.test(text.trim())) {
+    await reply('Plan mode doesn\'t work in a people chat. Ask for a plan in your own words instead.');
+    return true;
+  }
   return handleCodexControl(session, text, {
     beforeDispatch: () => journalPublisher.flushCursor(),
-    reply: reply || journalSessionCommandCtx(session).sendReply,
+    reply,
     status: journalStatus,
     persist: extra => persistSession(session.roomId, session.claudeSessionId, session.workdir, session.originRoomId, extra),
     send: body => sendTextToSession(session, body, { skipJournalMirror: true }),
@@ -16790,7 +16825,7 @@ const apiServer = createServer(async (req, res) => {
           toolName,
         });
         // In a people chat some calls are the person's to allow every time.
-        const chatGuard = permSession.peopleChat ? await chatTurns.check(permSession, claudeCall({ tool_name: toolName, tool_input: input })) : null;
+        const chatGuard = permSession.peopleChat ? await chatTurns.check(permSession, CHAT_CALLS[permSession.peopleChat.kind]({ tool_name: toolName, tool_input: input })) : null;
         const chatAsks = chatGuard?.decision === 'ask';
         if (chatAsks && outcome.kind === 'allow') outcome.kind = 'card';
         // An interactive session's hook (lib/permission-hook-cover.js): an
@@ -16820,7 +16855,7 @@ const apiServer = createServer(async (req, res) => {
           return;
         }
         const { id: permRequestId } = permissionRegistry.create({ roomId, toolName });
-        const card = renderPermissionCard({ toolName, input });
+        const card = renderPermissionCard({ toolName, input, ...(permSession.peopleChat ? { who: agentName(permSession.peopleChat.kind) } : {}) });
         if (chatGuard?.question) Object.assign(card, { plain: chatGuard.question, permission: { tool: toolName, input: chatGuard.question } });
         const { buttons: permBtns, mode: permMode } = permissionButtons(permRequestId, toolName, { always: !chatAsks });
         try {
@@ -18214,6 +18249,7 @@ async function printModeInterrupt(session, sendReply) {
       return;
     }
     session._codexInterrupted = true;
+    if (session.peopleChat) chatTurns.stopped(session);
     if (session.codex.interrupt('SIGINT')) {
       await sendReply(plain('codexInterrupt') ?? '⏹ Interrupt sent — waiting for Codex to stop this turn.');
     } else {
@@ -18430,6 +18466,7 @@ function readProcessTableAsync() {
 // `idleSince` is the session's last activity (default: now, at a turn end), so
 // the sweep applies the same eight-hour cap as the reaper and the update restart.
 function sessionHasBackgroundWork(session, table, idleSince = Date.now()) {
+  if (session.leftRunning) return session.leftRunning();
   try {
     const now = Date.now();
     const hold = table.unreadable
