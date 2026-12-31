@@ -1898,6 +1898,7 @@ function routeChatRequest(session, text, options) {
 // By kind of agent: the check of its CLI, and what reads one of its calls.
 const CHAT_CHECKS = { claude: createStartCheck, codex: codexChat.createStartCheck };
 const CHAT_CALLS = { claude: claudeCall, codex: codexCall };
+const checkChatCall = async (session, call) => chatTurns.check(session, session.nameConnector ? await session.nameConnector(call) : call);
 const chatStartCheck = CHAT_CHECKS[CHAT_SESSION_KIND ?? 'claude']({
   file: path.join(bridgeStateDir(), 'people-chat-session-check.json'),
   onChange: () => journalPublisher.refreshFeatures(),
@@ -4565,7 +4566,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     publishPrompt: (s, payload) => s.sendButtonMessage?.(payload.question, payload.options, payload.mode, payload) ?? false,
     submitAsyncAnswer: submitCodexAsyncAnswer,
     // A sub-agent asks as well, so this comes before the queue of questions.
-    ...(peopleChat ? { saidYes: codexChat.hasPersonsYes } : {}),
+    ...(peopleChat ? { saidYes: request => session.allowedCalls.take(request) } : {}),
     onLoginComplete: s => {
       void refreshCodexMetadata(s, { force: true });
       flushPendingSessionQueue(s);
@@ -4576,7 +4577,9 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   if (peopleChat) {
     // What is typed into a running command counts as a command.
     session.leftRunning = codexChat.watchBackground(codex, command => { void chatTurns.check(session, { tool: 'other', cwd, command }).catch(() => {}); });
-    codexChat.watchStop(codex, () => permissionRegistry.withdraw(roomId));
+    session.nameConnector = codexChat.connectorNames(codex);
+    session.allowedCalls = codexChat.allowedCalls();
+    codexChat.watchStop(codex, () => { permissionRegistry.withdraw(roomId); session.allowedCalls.clear(); });
     codex.on('turn-refused', reason => { session._codexTurnRefusal = codexChat.refusedWords(reason); });
   }
 
@@ -13265,6 +13268,7 @@ function answerPermissionFromButton(session, requestId, verdict, sendReply) {
     session.permAllowedTools.add(result.toolName);
   }
   const { toolName } = result;
+  if (result.behavior === 'allow') session.allowedCalls?.add(toolName, result.input);
   const text = plain('permissionAnswered', { toolName, verdict })
     ?? (verdict === 'always' ? `✅ Always allowing ${toolName} for this session.`
       : verdict === 'deny' ? `⛔ Denied: ${toolName}` : `✅ Allowed once: ${toolName}`);
@@ -16693,7 +16697,7 @@ const apiServer = createServer(async (req, res) => {
       // hook asks before every tool call. No such session: no answer.
       if (url.pathname === '/people-chat-check') {
         const checked = sessions.get(data.roomId);
-        const answer = checked?.peopleChat ? await chatTurns.check(checked, data.call) : null;
+        const answer = checked?.peopleChat ? await checkChatCall(checked, data.call) : null;
         res.writeHead(answer ? 200 : 404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(answer ?? { error: 'No people chat session for roomId' }));
         return;
@@ -16847,7 +16851,7 @@ const apiServer = createServer(async (req, res) => {
           toolName,
         });
         // In a people chat some calls are the person's to allow every time.
-        const chatGuard = permSession.peopleChat ? await chatTurns.check(permSession, CHAT_CALLS[permSession.peopleChat.kind]({ tool_name: toolName, tool_input: input })) : null;
+        const chatGuard = permSession.peopleChat ? await checkChatCall(permSession, CHAT_CALLS[permSession.peopleChat.kind]({ tool_name: toolName, tool_input: input })) : null;
         const chatAsks = chatGuard?.decision === 'ask';
         if (chatAsks && outcome.kind === 'allow') outcome.kind = 'card';
         // An interactive session's hook (lib/permission-hook-cover.js): an
@@ -16876,7 +16880,7 @@ const apiServer = createServer(async (req, res) => {
           res.end(JSON.stringify({ behavior: 'deny', message: inputRefusal }));
           return;
         }
-        const { id: permRequestId } = permissionRegistry.create({ roomId, toolName });
+        const { id: permRequestId } = permissionRegistry.create({ roomId, toolName, ...(permSession.allowedCalls ? { input } : {}) });
         const card = renderPermissionCard({ toolName, input, ...(permSession.peopleChat ? { who: agentName(permSession.peopleChat.kind) } : {}) });
         if (chatGuard?.question) Object.assign(card, { plain: chatGuard.question, permission: { tool: toolName, input: chatGuard.question } });
         const { buttons: permBtns, mode: permMode } = permissionButtons(permRequestId, toolName, { always: !chatAsks });

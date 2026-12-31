@@ -140,6 +140,7 @@ export async function runChatCodex(dir) {
       const trusted = state.trusted_hash === hash && modeNow().check !== 'untrusted';
       return { data: [{ hooks: [{ key: GATE_HOOK_KEY, eventName: 'preToolUse', enabled: state.enabled !== false, trustStatus: trusted ? 'trusted' : 'untrusted', currentHash: hash }] }] };
     },
+    'mcpServerStatus/list': () => ({ data: [{ name: 'codex_apps', tools: modeNow().apps ?? {} }] }),
     'thread/start': open, 'thread/resume': open,
     'turn/start': ({ input, additionalContext = {} }) => {
       const current = turn = `turn-${process.pid}-${++count}`;

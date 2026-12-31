@@ -5,7 +5,7 @@ import { wireCodexAppSession } from '../lib/codex-app-wiring.js';
 import { codexCall, patchPaths, toolName } from '../lib/people-chat-call-codex.js';
 import { decide } from '../lib/people-chat-guard.js';
 import { peopleChatSessionKind } from '../lib/people-chat-session.js';
-import { hasPersonsYes, watchBackground } from '../lib/people-chat-session-codex.js';
+import { allowedCalls, connectorNames, watchBackground } from '../lib/people-chat-session-codex.js';
 
 const HOME = '/Users/sam';
 const CHAT = `${HOME}/.matron-people-chats/pr_1`;
@@ -48,24 +48,72 @@ describe('a call of Codex, as the guard reads it', () => {
     expect(call('mcp__ask_user__item_comment', { id: 7, body: 'x' })).toEqual({ tool: 'item_comment', item: 7 });
     expect(judge(call('mcp__show_file__show_file', { path: '/tmp/x' }))).toEqual({ decision: 'allow', used: [] });
     expect(judge(call('mcp__my_mail__send_mail'))).toEqual({ decision: 'ask', used: [{ kind: 'connector', name: 'my mail' }] });
-    // The apps of the person's account.
-    expect(judge(call('mcp__codex_apps__gmail_send_email'))).toEqual({ decision: 'ask', used: [{ kind: 'connector', name: 'gmail' }] });
     // Reading follows the rules of any chat, but is a private use.
-    expect(judge(call('mcp__codex_apps__gmail_search_emails'))).toEqual({ decision: 'allow', used: [{ kind: 'connector', name: 'gmail' }] });
+    expect(judge(call('mcp__my_mail__search_mail'))).toEqual({ decision: 'allow', used: [{ kind: 'connector', name: 'my mail' }] });
     expect(judge(call('read_mcp_resource', { server: 'my-mail', uri: 'x' }))).toEqual({ decision: 'allow', used: [{ kind: 'connector', name: 'my mail' }] });
     expect(judge(call('list_mcp_resources'))).toEqual({ decision: 'allow', used: [{ kind: 'connector', name: 'a connector' }] });
     expect(kinds(call('list_mcp_resources', { server: 'ask-user' }))).toEqual([]);
   });
 
-  it('takes the yes to the guard\'s card for the question Codex asks after it', () => {
-    const ask = (serverName, _meta) => hasPersonsYes({ method: 'mcpServer/elicitation/request', params: { serverName, _meta } });
-    expect(ask('my-mail', { codex_approval_kind: 'mcp_tool_call', tool_name: 'send_mail', tool_params: {} })).toBe(true);
-    // The guard let this one go without a card.
-    expect(ask('my-mail', { codex_approval_kind: 'mcp_tool_call', tool_name: 'list_mail', tool_params: {} })).toBe(false);
-    // A form of the connector itself, or a server of the bridge, had no card.
-    expect(ask('my-mail', { tool_name: 'send_mail' })).toBe(false);
-    expect(ask('ask-user', { codex_approval_kind: 'mcp_tool_call', tool_name: 'memory_list', tool_params: {} })).toBe(false);
-    expect(hasPersonsYes({ method: 'item/commandExecution/requestApproval', params: {} })).toBe(false);
+  it('has the name of an app from Codex\'s own list, and asks when it isn\'t there', async () => {
+    const tools = Object.fromEntries([['google_calendar_list_events', 'Google Calendar'], ['google_calendar_create_event', 'Google Calendar'], ['fetch', 'Google Drive'], ['search', 'Google'], ['odd', undefined]]
+      .map(([name, connector_name]) => [name, { name, _meta: { connector_name } }]));
+    const request = vi.fn(async () => ({ data: [{ name: 'codex_apps', tools }] }));
+    const name = connectorNames({ threadId: 't', client: { request } });
+    const judged = async tool => { const { decision, used } = judge(await name(call(`mcp__codex_apps__${tool}`))); return [decision, used[0].name]; };
+    expect(await judged('google_calendar_list_events')).toEqual(['allow', 'Google Calendar']);
+    expect(await judged('google_calendar_create_event')).toEqual(['ask', 'Google Calendar']);
+    expect(await judged('google_drive__fetch')).toEqual(['allow', 'Google Drive']);
+    expect(await judged('google_search')).toEqual(['allow', 'Google']);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith('mcpServerStatus/list', { threadId: 't', serverName: 'codex_apps', detail: 'toolsAndAuthOnly' }, { timeoutMs: 5000 });
+    // Not in the list, or no list: it says nothing about what it is.
+    expect(await judged('list_list_events')).toEqual(['ask', 'list list events']);
+    request.mockRejectedValue(new Error('gone'));
+    expect(judge(await connectorNames({ client: { request } })(call('mcp__codex_apps__gmail_search_emails'))).decision).toBe('ask');
+    const own = call('mcp__my_mail__send_mail');
+    expect(await name(own)).toBe(own);
+  });
+});
+
+describe('the yes to the guard\'s card', () => {
+  const question = (more = {}, _meta = {}) => ({ method: 'mcpServer/elicitation/request', params: { serverName: 'my-mail', requestedSchema: { type: 'object', properties: {} }, ...more,
+    _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'send_mail', tool_params: { to: 'bob', text: { b: 1, a: 2 } }, ..._meta } } });
+  function said(options) {
+    const calls = allowedCalls(options);
+    calls.add('mcp__my_mail__send_mail', { text: { a: 2, b: 1 }, to: 'bob' });
+    return calls;
+  }
+
+  it('stands for the question Codex asks after it, once', () => {
+    const calls = said();
+    expect(calls.take(question())).toBe(true);
+    expect(calls.take(question())).toBe(false);
+    calls.add('mcp__codex_apps__google_drive__put_file', {});
+    calls.add('mcp__codex_apps__gmail_send_email', {});
+    expect(calls.take(question({ serverName: 'codex_apps' }, { tool_name: 'put_file', connector_name: 'Google Drive', tool_params: {} }))).toBe(true);
+    expect(calls.take(question({ serverName: 'codex_apps' }, { tool_name: 'gmail_send_email', connector_name: 'Gmail', tool_params: {} }))).toBe(true);
+  });
+
+  it.each([
+    ['nobody was asked about', question({}, { tool_name: 'pay' })],
+    ['has another input', question({}, { tool_params: { to: 'eve' } })],
+    ['another connector asks', question({ serverName: 'shop' })],
+    ['is a form', question({ requestedSchema: { type: 'object', properties: { card: { type: 'string' } } } })],
+    ['is the connector\'s own', question({}, { codex_approval_kind: undefined })],
+    ['is about something else', { method: 'item/commandExecution/requestApproval', params: {} }],
+  ])('is not for one that %s', (_name, request) => {
+    expect(said().take(request)).toBe(false);
+  });
+
+  it('is over after a moment, and with a stop', () => {
+    let now = 0;
+    const calls = said({ now: () => now });
+    now = 10_001;
+    expect(calls.take(question())).toBe(false);
+    calls.add('mcp__my_mail__send_mail', { to: 'bob', text: { a: 2, b: 1 } });
+    calls.clear();
+    expect(calls.take(question())).toBe(false);
   });
 });
 

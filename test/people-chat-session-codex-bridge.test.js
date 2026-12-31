@@ -340,11 +340,25 @@ describe('the guard of the Codex session, in the running bridge', () => {
     expect(lines('cleaned')).toHaveLength(1);
   }, 60_000);
 
-  it('answers what Codex asks after a yes by itself', async () => {
-    const f = await chat();
-    f.ask('[[ask {"serverName":"my-mail","_meta":{"tool_name":"send_mail","tool_params":{}}}]]');
-    await vi.waitFor(() => expect(lines('answers')).toEqual([{ action: 'accept', content: {} }]), 8000);
+  it('knows an app of two words, and answers only what Codex asks after a yes by itself', async () => {
+    const question = '[[ask {"serverName":"codex_apps","_meta":{"tool_name":"make_event","connector_name":"Google Calendar","tool_params":{"day":1}}}]]';
+    const f = await chat({ chatCodex: { ...PASS, apps: { make_event: { name: 'make_event', _meta: { connector_name: 'Google Calendar' } } } } });
+    f.ask('go [[hold]]');
+    await heard(1);
+    expect(await f.guard('mcp__codex_apps__google_calendar_list_events')).toBe('goes on');
     expect(f.prompts()).toHaveLength(0);
+    const made = f.guard('mcp__codex_apps__google_calendar__make_event', { day: 1 });
+    await f.tap(1, 0);
+    expect(await made).toBe('goes on');
+    f.release();
+    await reported('cw_1', 'done');
+    f.ask(question);
+    await vi.waitFor(() => expect(lines('answers')).toEqual([{ action: 'accept', content: {} }]), 8000);
+    expect(f.prompts()).toHaveLength(1);
+    // The same again without a yes: the person is asked.
+    f.ask(question);
+    await f.tap(2, 1);
+    await vi.waitFor(() => expect(lines('answers')[1]).toEqual({ action: 'decline', content: null }), 8000);
   }, 60_000);
 });
 
