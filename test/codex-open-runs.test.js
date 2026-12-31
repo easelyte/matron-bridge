@@ -161,10 +161,30 @@ describe('open Codex runs', () => {
     expect(runs.all()).toEqual([]);
   });
 
-  it('reads the meta of a finished or dead run once', () => {
+  it('sees a live run again after its process could not be looked at once', () => {
+    addRun('chat');
+    let alive = false;
+    const { runs } = tracker({ alive: () => alive });
+    expect(runs.all()).toEqual([]);
+    alive = true;
+    expect(runs.all()).toHaveLength(1);
+  });
+
+  it('still needs the records of a live run past the caps, until it ends', () => {
+    const quiet = { alive: true };
+    addRun('chat');
+    const { runs } = tracker({ now: T0 + 2 * WORK_HOLD_MAX_MS, alive: () => quiet.alive });
+    expect(runs.forSession('chat')).toEqual([]);
+    expect(runs.inUse('chat')).toBe(true);
+    quiet.alive = false;
+    expect(runs.inUse('chat')).toBe(false);
+    for (const id of [undefined, '..', 'nobody']) expect(runs.inUse(id)).toBe(false);
+  });
+
+  it('reads the meta of a finished run once', () => {
     addRun('chat', { exitCode: 0 });
-    addRun('chat', { suffix: 'dead', wrapperPid: 7 });
-    const { runs, fsImpl } = tracker({ alive: (meta) => meta.wrapperPid !== 7 });
+    addRun('chat', { suffix: 'dead', interrupted: true });
+    const { runs, fsImpl } = tracker();
     for (let i = 0; i < 3; i++) { runs.forSession('chat'); runs.all(); }
     expect(fsImpl.openSync).toHaveBeenCalledTimes(2);
   });

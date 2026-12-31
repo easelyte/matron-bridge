@@ -28,9 +28,9 @@ beforeEach(() => {
 });
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-function addRun(sessionId, suffix = 'abcd') {
+function addRun(sessionId, suffix = 'abcd', started = now - 60_000) {
   const dir = path.join(root, sessionId, 'codex-runs');
-  const runId = `${now - 60_000}-4242-${suffix}`;
+  const runId = `${started}-4242-${suffix}`;
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, `codex-${runId}.meta.json`), JSON.stringify({
     runId, wrapperPid: 4242, wrapperStartTicks: '99', deadlineTs: now + 3600_000,
@@ -141,6 +141,19 @@ describe('the run records at teardown', () => {
     running = false;
     teardownSubagentTracking(session);
     expect(sink()).toBe(false);
+  });
+
+  it('stay for a live run that has been quiet too long to hold a restart, so it can hold again', () => {
+    addRun('chat', 'abcd', now - 3 * 3600_000);
+    const session = chat({ alive: false });
+    const { teardownSubagentTracking, sessionsHoldingRestart } = load([session]);
+    expect(sessionsHoldingRestart().holders).toEqual([]);
+    teardownSubagentTracking(session);
+    expect(sink()).toBe(true);
+    const transcript = path.join(root, 'chat', 'codex-runs', `codex-${now - 3 * 3600_000}-4242-abcd.jsonl`);
+    fs.writeFileSync(transcript, '{}\n');
+    fs.utimesSync(transcript, now / 1000, now / 1000);
+    expect(sessionsHoldingRestart().holders).toHaveLength(1);
   });
 
   it('stay when the record cannot be read', () => {

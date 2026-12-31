@@ -55,7 +55,7 @@ describe('visualization sink teardown wiring', () => {
   ])('uses the session environment with a bridge fallback (%j, %j, %s)', (codexSpawnEnv, env, claudeSessionId, removes) => {
     const remove = vi.fn();
     const teardown = vm.runInNewContext(`(${source.slice(start, end)})`, {
-      codexOpenRuns: { forSession: () => [] },
+      codexOpenRuns: { inUse: () => false },
       removeCodexSinkForSession: remove, process: { env }, sessions: new Map(),
     });
     teardown({ codexSpawnEnv, claudeSessionId });
@@ -71,7 +71,7 @@ describe('visualization sink teardown wiring', () => {
       codexWatcher: { stop }, subagentWatcher: { stop }, subagentConvos: { finishAll },
     };
     const teardown = vm.runInNewContext(`(${source.slice(start, end)})`, {
-      codexOpenRuns: { forSession: () => [] },
+      codexOpenRuns: { inUse: () => false },
       removeCodexSinkForSession: () => calls.push("remove"), sessions: new Map(),
     });
     teardown(session);
@@ -86,7 +86,7 @@ describe('visualization sink teardown wiring', () => {
     const remove = vi.fn();
     const sessions = new Map();
     const teardown = vm.runInNewContext(`(${source.slice(start, end)})`, {
-      codexOpenRuns: { forSession: () => [] },
+      codexOpenRuns: { inUse: () => false },
       removeCodexSinkForSession: remove, process: { env: { MATRON_CODEX_VIZ: '1' } }, sessions,
     });
     const old = { claudeSessionId: 'example' };

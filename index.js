@@ -6501,7 +6501,7 @@ function teardownSubagentTracking(session) {
   if (vizEnv.MATRON_CODEX_VIZ === '1' && session.claudeSessionId && !session._codexSinkRemoved) {
     const resumed = [...sessions.values()].some(
       (other) => other !== session && other.alive !== false && other.claudeSessionId === session.claudeSessionId);
-    if (resumed || !codexOpenRuns.forSession(session.claudeSessionId).length) {
+    if (resumed || !codexOpenRuns.inUse(session.claudeSessionId)) {
       session._codexSinkRemoved = true;
       if (!resumed) removeCodexSinkForSession(session.claudeSessionId);
     }
