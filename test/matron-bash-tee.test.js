@@ -42,6 +42,18 @@ describe('matron-bash-tee.sh', () => {
     );
   });
 
+  it('keeps the other settings of the command, such as running in the background', async () => {
+    const { stdout } = await runHook({
+      session_id: 's1',
+      tool_use_id: 'toolu_abc',
+      tool_name: 'Bash',
+      tool_input: { command: 'sleep 60', run_in_background: true, timeout: 7200000, description: 'Wait' }
+    }, { MATRON_BASH_TEE_ENABLED: '1' });
+    const { command, ...rest } = JSON.parse(stdout).hookSpecificOutput.updatedInput;
+    expect(command).toContain("-- bash -c 'sleep 60'");
+    expect(rest).toEqual({ run_in_background: true, timeout: 7200000, description: 'Wait' });
+  });
+
   it('rewrites to a command that still runs when the install path has a space', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tee it's "));
     try {

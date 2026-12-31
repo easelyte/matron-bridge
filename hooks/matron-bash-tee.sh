@@ -35,9 +35,11 @@ QUOTED_CMD=$(echo "$INPUT" | jq -r '.tool_input.command | @sh')
 QUOTED_TEE=$(jq -rn --arg p "$TEE_BIN" '$p | @sh')
 NEW_CMD="$QUOTED_TEE $LOG_PATH -- bash -c $QUOTED_CMD"
 
-jq -n --arg c "$NEW_CMD" '{
+# updatedInput replaces the whole input, so carry the other settings along: without
+# them a background command runs in the foreground and its time limit is lost.
+echo "$INPUT" | jq --arg c "$NEW_CMD" '{
   hookSpecificOutput: {
     hookEventName: "PreToolUse",
-    updatedInput: { command: $c }
+    updatedInput: (.tool_input + { command: $c })
   }
 }'

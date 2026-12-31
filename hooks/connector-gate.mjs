@@ -11,7 +11,14 @@
 // through. Any failure here prints the deny JSON and exits 2 (blocking).
 //
 // The policy is baked into the hook command at spawn (`--policy <base64url>`),
-// never read from the environment or a file the session can edit.
+// never read from the environment. A connector call must also be allowed by the
+// settings file (`--settings <path>`, lib/integration-settings.js) as it is now,
+// so what the owner turns off stops in open chats at once. The session could
+// edit that file, but the file can only take away from the baked policy.
+// `--chosen`: connectors were picked for this chat, not just on by default.
+// Without `--settings` at all, the chat was started by a bridge from before that
+// file, whose code was replaced under it: its baked policy alone counts, until the
+// bridge starts again and ends the chat. This bridge always passes the flag.
 
 function deny(reason) {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } };
@@ -24,7 +31,9 @@ async function readStdin() {
 }
 
 async function main() {
-  const { connectorGateDecision, decodeGatePolicy, splitMcpToolName } = await import('../lib/claudeai-connectors.js');
+  const { readFileSync } = await import('node:fs');
+  const { decodeGatePolicy, splitMcpToolName } = await import('../lib/claudeai-connectors.js');
+  const { connectorCallDecision } = await import('../lib/integration-settings.js');
   let toolName;
   try {
     toolName = JSON.parse(await readStdin())?.tool_name;
@@ -33,12 +42,15 @@ async function main() {
   }
   if (!splitMcpToolName(toolName)) return null;
   const argv = process.argv.slice(2);
-  const i = argv.indexOf('--policy');
+  const option = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const policy = (() => {
-    try { return i >= 0 && argv[i + 1] ? decodeGatePolicy(argv[i + 1]) : null; } catch { return null; }
+    try { return option('--policy') ? decodeGatePolicy(option('--policy')) : null; } catch { return null; }
   })();
   if (!policy) return deny('The bridge connector policy could not be read, so this MCP call was not allowed.');
-  const verdict = connectorGateDecision(toolName, policy);
+  const verdict = connectorCallDecision(toolName, policy, {
+    chosen: argv.includes('--chosen'),
+    readFile: argv.includes('--settings') ? () => readFileSync(option('--settings'), 'utf8') : null,
+  });
   return verdict ? deny(verdict.reason) : null;
 }
 

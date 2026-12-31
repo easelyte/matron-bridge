@@ -40,6 +40,14 @@ describe('matron-bash-tee.mjs', () => {
     );
   });
 
+  it('keeps the other settings of the command, such as running in the background', async () => {
+    const tool_input = { command: 'sleep 60', run_in_background: true, timeout: 7200000, description: 'Wait' };
+    const { stdout } = await runHook('matron-bash-tee.mjs', { ...base, tool_input }, { MATRON_BASH_TEE_ENABLED: '1' });
+    const { command, ...rest } = JSON.parse(stdout).hookSpecificOutput.updatedInput;
+    expect(command).toContain("-- bash -c 'sleep 60'");
+    expect(rest).toEqual({ run_in_background: true, timeout: 7200000, description: 'Wait' });
+  });
+
   it('is silent (exit 0, no output) when disabled, for non-Bash tools, and on bad input', async () => {
     for (const [input, env] of [
       [base, {}],

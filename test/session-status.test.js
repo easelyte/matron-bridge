@@ -729,7 +729,7 @@ describe('index.js wiring', () => {
   it('journalStatus publishes extras from effectiveExtras (legacy Codex exec has none)', () => {
     const start = src.indexOf('function journalStatus(');
     const body = src.slice(start, src.indexOf('\nfunction ', start + 1));
-    expect(body).toContain('extras: isCodex && !CODEX_APP_SERVER ? [] : effectiveExtras(session.mcpExtras ?? [], DEFAULT_MCP_EXTRAS).filter(');
+    expect(body).toContain('extras: isCodex && !CODEX_APP_SERVER ? [] : effectiveExtras(session.mcpExtras ?? [], defaultExtrasOf(session)).filter(');
     // ...and legacy exec really gets no MCP config, which is why [].
     expect(src).toContain('const codexMcp = CODEX_APP_SERVER\n    ? codexMcpPlan({');
     expect(src).toContain(': { config: {}, skipped: [] };');
@@ -744,9 +744,9 @@ describe('index.js wiring', () => {
     const body = src.slice(start, src.indexOf('\nfunction ', start + 1));
     // Evaluate the actual status argument without starting the bridge.
     const expression = body.match(/^ {4}extras: (.+),$/m)[1];
-    const extrasFor = new Function('session', 'isCodex', 'CODEX_APP_SERVER', 'effectiveExtras', 'DEFAULT_MCP_EXTRAS', 'CONNECTORS_EXTRA', `return ${expression};`);
+    const extrasFor = new Function('session', 'isCodex', 'CODEX_APP_SERVER', 'effectiveExtras', 'defaultExtrasOf', 'CONNECTORS_EXTRA', `return ${expression};`);
     const statusFor = (session, defaults = []) => buildSessionStatus({
-      extras: extrasFor(session, isCodex, appServer, effectiveExtras, defaults, 'connectors'),
+      extras: extrasFor(session, isCodex, appServer, effectiveExtras, () => defaults, 'connectors'),
     });
     const legacyExec = isCodex && !appServer;
     // Pin-roots failure leaves no token, even though share was requested.
