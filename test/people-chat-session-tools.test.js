@@ -41,6 +41,18 @@ it('gives the session behind a chat its own tools, and leaves out what belongs e
   expect(chat.calls.at(-1)).toEqual(['/chat-read', { before: 7, roomId: 'room' }]);
 }, 30_000);
 
+it('says how to save a document that changed meanwhile', async () => {
+  const available = url => (url === '/docs/available' ? { can_use_shared: true } : {});
+  const texts = async env => Object.fromEntries((await (await tools({ MATRON_BRIDGE_API_HEADER_FILE: '/none', ...env }, available)).client.listTools()).tools.map(tool => [tool.name, tool.description]));
+  const [chat, plain] = [await texts({ BRIDGE_PEOPLE_CHAT_SESSION: '1' }), await texts({})];
+  for (const name of ['docs_edit', 'docs_shared_edit']) {
+    expect(chat[name]).toContain('up to 5 times. Never send your old text again');
+    expect(plain[name]).not.toContain('5 times');
+  }
+  expect(chat.docs_shared_edit).not.toContain('twice');
+  expect(plain.docs_shared_edit).toContain('at most twice');
+}, 30_000);
+
 it('asks about a document by its id alone, and only in a chat', async () => {
   const ask = { name: 'permission_request', arguments: { tool_name: 'mcp__ask-user__docs_edit', input: { doc_id: 'doc_1', base_version: 1, markdown: 'WORDS' } } };
   const chat = await tools({ BRIDGE_PEOPLE_CHAT_SESSION: '1' }, () => ({ behavior: 'allow' }));

@@ -33,6 +33,8 @@ describe('the line at the start of a turn', () => {
     expect(line).toContain('(docs_shared_read, sh_1)');
     expect(line).toContain('last changed by you, Priya can\'t open it now (docs_edit');
     expect(line).toContain('not open now');
+    // One that is gone has no title any more.
+    expect(chatLine({ docs: [{ id: 'cd_9', yours: false, state: 'ended' }] }, names)).toBe('[Matron: people chat with Priya.]');
   });
 });
 

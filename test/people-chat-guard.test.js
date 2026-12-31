@@ -153,6 +153,14 @@ describe('the marks of a session', () => {
     expect(f.guard.marks(f.session)).toEqual([{ kind: 'documents' }]);
   });
 
+  it('look at the chat again before a change that may ask', async () => {
+    const f = setup();
+    f.session._chatView = { docs: [notes] };
+    f.docsOf.mockImplementation(async () => [{ ...notes, state: 'open' }]);
+    await f.check('search');
+    expect((await f.check('docs_edit', { doc_id: 'doc_3' })).question).toContain('Change “Notes”?');
+  });
+
   it('stay on a document that was made or changed with something private', async () => {
     const f = setup();
     await f.check('search');

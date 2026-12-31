@@ -33,7 +33,7 @@ import { readApiHeaderFile, explainUnauthorized } from './lib/api-header-file.js
 import { withOutboundNotice } from './lib/outbound-redaction.js';
 import { shouldRegister } from './lib/tool-roles.js';
 import { peopleChatTools } from './lib/people-chat-tools.js';
-import { CHAT_SESSION_HIDDEN, CHAT_SESSION_TOOLS } from './lib/people-chat-session-tools.js';
+import { CHAT_DOC_CHANGED, CHAT_SESSION_HIDDEN, CHAT_SESSION_TOOLS } from './lib/people-chat-session-tools.js';
 
 // The session's environment carries the port the bridge really listens on
 // (MATRON_BRIDGE_API_PORT); an explicit BRIDGE_API_URL still wins.
@@ -2092,7 +2092,7 @@ if (docsAvailability && docsAvailability.canUseOwner !== false) {
     inputSchema: z.strictObject({ doc_id: docId.optional(), cursor: z.string().optional() }),
   }, (args) => callDocs('read', args));
   server.registerTool('docs_edit', {
-    description: `Rename a document, replace its complete Markdown, or both. Use the version from docs_read as base_version. Before replacing Markdown, read every chunk and confirm with the owner if a viewer link was hidden. ${sharedDocNote}`,
+    description: `Rename a document, replace its complete Markdown, or both. Use the version from docs_read as base_version. Before replacing Markdown, read every chunk and confirm with the owner if a viewer link was hidden. ${chatSession ? `${CHAT_DOC_CHANGED} ` : ''}${sharedDocNote}`,
     inputSchema: z.strictObject({ doc_id: docId, base_version: z.number().int().positive(), markdown: markdown.optional(), title: title.optional() })
       .refine(({ markdown, title }) => markdown !== undefined || title !== undefined, 'Specify title or markdown.'),
   }, (args) => callDocs('edit', args));
@@ -2143,7 +2143,7 @@ if (docsAvailability?.canUseShared) {
     inputSchema: z.strictObject({ doc_id: docId.optional(), cursor: z.string().optional().describe('Use next_cursor alone for another list page, or with the same doc_id for another part of a document.') }),
   }, (args) => callDocs('shared-read', args));
   server.registerTool('docs_shared_edit', {
-    description: 'Replace the text of a shared document, only when your user asked for this change in this turn. Read every part before editing and use base from the final part. Send the complete text and leave locked_lines exactly as they are. The owner sees the new version at once, so write nothing private in it. Keep hidden-link placeholders intact. If the document changed, read all parts of the newer version, apply the requested change and try again at most twice, then tell your user.',
+    description: `Replace the text of a shared document, only when your user asked for this change in this turn. Read every part before editing and use base from the final part. Send the complete text and leave locked_lines exactly as they are. The owner sees the new version at once, so write nothing private in it. Keep hidden-link placeholders intact. ${chatSession ? CHAT_DOC_CHANGED : 'If the document changed, read all parts of the newer version, apply the requested change and try again at most twice, then tell your user.'}`,
     inputSchema: z.strictObject({
       doc_id: docId,
       base: z.string().describe('Opaque base from the full shared document read.'),

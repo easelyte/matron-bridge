@@ -27,7 +27,7 @@ const settingsOf = launch => JSON.parse(launch.args[launch.args.indexOf('--setti
 // The journal's side, as docs/people-chats.md and its protocol have it.
 function standIn() {
   const journal = {
-    reports: [], posts: [], made: 0, work: [], sessions: null, messages: [], down: false,
+    reports: [], posts: [], made: 0, docs: {}, work: [], sessions: null, messages: [], down: false,
     view: { chat_id: 'pr_sample', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] },
     post: () => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [] } }),
   };
@@ -35,12 +35,16 @@ function standIn() {
     const reply = (status, data) => { res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data)); return true; };
     const url = new URL(req.url, 'http://journal');
     const doc = /^\/conversations\/[^/]+\/docs(?:\/([^/]+))?$/.exec(url.pathname);
-    if (doc && req.method === 'GET') return reply(200, { docs: [] });
+    const kept = journal.docs[doc?.[1]];
+    if (doc && req.method === 'GET') return reply(200, kept ?? { docs: [] });
     if (doc) {
       let raw = '';
       req.on('data', chunk => { raw += chunk; }).on('end', () => {
+        const { markdown, base_version: base, title = kept?.title } = JSON.parse(raw);
+        if (kept && base !== kept.version) return reply(409, { error: 'stale_version', current_version: kept.version });
+        if (kept) Object.assign(kept, { markdown, version: base + 1 });
         const id = doc[1] ?? `doc_${++journal.made}`;
-        reply(doc[1] ? 200 : 201, { doc: { id, title: JSON.parse(raw).title ?? 'Plan', version: 2, home: { kind: 'chat', id: 'x' } } });
+        reply(doc[1] ? 200 : 201, { doc: { id, title: title ?? 'Plan', version: kept?.version ?? 1, home: { kind: 'chat', id: 'x' } } });
       });
       return true;
     }
@@ -405,6 +409,32 @@ describe('a request from the chat, in the running bridge', () => {
     await vi.waitFor(() => expect(records().some(record => record.peopleChat)).toBe(false), 8000);
     await vi.waitFor(() => expect(fs.existsSync(path.join(folder(), '.ended'))).toBe(true), 8000);
   }, 90_000);
+});
+
+describe('a document of the chat, in the running bridge', () => {
+  it('is posted by its id, and changed again on the newest text when two saves cross', async () => {
+    const f = await chat();
+    const home = { kind: 'chat', id: 'x' };
+    journal.docs.doc_7 = { id: 'doc_7', title: 'Launch plan', version: 3, home, markdown: 'one\ntwo\n' };
+    journal.view.docs = [{ id: 'cd_1', doc_id: 'doc_7', share_id: 'sh_1', yours: true, can_edit: true, state: 'open', title: 'Launch plan', version: 3 }];
+    f.ask('make line two a heading [[hold]]');
+    await heard(1);
+    const before = bridge.frames.length;
+    const save = async (version, markdown) => f.docs('edit', { doc_id: 'doc_7', base_version: version, markdown });
+    // The other person saved in between.
+    Object.assign(journal.docs.doc_7, { version: 4, markdown: 'one, and more\ntwo\n' });
+    const stale = await save(3, 'one\n# two\n');
+    expect([stale.status, await stale.json()]).toEqual([409, { error: 'This doc changed. Read the latest version and try again.', current_version: 4 }]);
+    const { markdown, doc } = await (await f.docs('read', { doc_id: 'doc_7' })).json();
+    expect((await save(doc.version, markdown.replace('two', '# two'))).status).toBe(200);
+    expect(journal.docs.doc_7).toMatchObject({ version: 5, markdown: 'one, and more\n# two\n' });
+    // Nobody hears of it: no card, no line, no post.
+    expect(bridge.frames.slice(before).filter(frame => frame.op === 'publish')).toEqual([]);
+    expect(journal.posts).toEqual([]);
+    journal.post = () => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [{ doc_id: 'doc_8', id: 'cd_2', role: 'edit' }] } });
+    expect((await f.tool('/chat-post', { text: 'A second one.', docs: ['doc_8'] })).message).toBe('Posted. Both can see it.');
+    expect(journal.posts[0].docs).toEqual(['doc_8']);
+  }, 60_000);
 });
 
 describe('the guard of a people chat, in the running bridge', () => {
