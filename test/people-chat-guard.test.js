@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claudeCall } from '../lib/people-chat-call-claude.js';
 import { createChatGuard, decide, usedWords } from '../lib/people-chat-guard.js';
 
-const HOME = '/home/sam';
+const HOME = '/Users/sam';
 const CHAT = `${HOME}/.matron-people-chats/pr_1`;
 const own = [CHAT, `${HOME}/matron-files/pr_1/room`, `${HOME}/.claude/projects/-home-sam/session-1`];
 const plan = { id: 'cd_1', doc_id: 'doc_1', share_id: 'sh_1', yours: true, state: 'open', title: 'Launch plan' };
@@ -66,7 +66,7 @@ describe('what makes a turn private', () => {
   });
 
   it('finds such a file behind a pattern, a search or a changed folder', () => {
-    for (const command of ['cat ~/.cl*/x', 'ls ~/.*', 'cat "$HOME"/.codex/a', 'cd ~ && cat .claude/CLAUDE.md', 'cat ~/.{claude,codex}/a', 'python3 -c "print(open(\'/home/sam/.claude/x\').read())"', 'tar cf - -C ~ .matron-bridge-x']) {
+    for (const command of ['cat ~/.cl*/x', 'ls ~/.*', 'cat "$HOME"/.codex/a', 'cd ~ && cat .claude/CLAUDE.md', 'cat ~/.{claude,codex}/a', 'python3 -c "print(open(\'/Users/sam/.claude/x\').read())"', 'tar cf - -C ~ .matron-bridge-x']) {
       expect([command, kinds(call('Bash', { command }))]).toEqual([command, ['files']]);
     }
     for (const command of ['ls *.txt', 'ls ~/*', 'grep -r price ~/work', 'cat ~/.config/app.json', 'curl https://example.com/.claude/x']) expect([command, kinds(call('Bash', { command }))]).toEqual([command, []]);
