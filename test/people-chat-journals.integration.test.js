@@ -278,9 +278,9 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
 
 // The bridge's side of a session, by kind of agent, each with its stand-in.
 const AGENTS = {
-  claude: { name: 'Claude', offers: ['people_chat_session', 'people_chat_levels'], next: { version: '2.0.1' }, bridge: { chatClaude: { version: '2.0.0', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_CODEX_TRANSPORT: 'exec' },
+  claude: { name: 'Claude', offers: ['people_chat_session', 'people_chat_levels', 'people_chat_limits'], next: { version: '2.0.1' }, bridge: { chatClaude: { version: '2.0.0', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_CODEX_TRANSPORT: 'exec' },
     hook: ({ args }) => JSON.parse(args[args.indexOf('--settings') + 1]).hooks.PreToolUse[0].hooks[0].command },
-  codex: { name: 'Codex', offers: ['people_chat_session_codex', 'people_chat_levels'], next: { version: '0.178.0' }, bridge: { chatCodex: { version: '0.177.1', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' },
+  codex: { name: 'Codex', offers: ['people_chat_session_codex', 'people_chat_levels', 'people_chat_limits'], next: { version: '0.178.0' }, bridge: { chatCodex: { version: '0.177.1', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' },
     hook: ({ config }) => config.hooks.PreToolUse[0].hooks[0].command },
 };
 (knowsSessions ? it : it.skip).each([['one journal', 'claude'], ['two journals', 'claude'], ['one journal', 'codex'], ['two journals', 'codex']])('the running bridge and a real journal: a session behind a people chat (%s, %s)', async (where, kind) => {

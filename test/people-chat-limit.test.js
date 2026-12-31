@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claudeCall } from '../lib/people-chat-call-claude.js';
 import { codexCall } from '../lib/people-chat-call-codex.js';
 import { decide } from '../lib/people-chat-guard.js';
-import { strictest } from '../lib/people-chat-limit.js';
+import { limitsOf, STRICT, strictest } from '../lib/people-chat-limit.js';
 import { withoutMentions } from '../lib/people-chat-text.js';
 import { createChatTurns } from '../lib/people-chat-turns.js';
 import { bridgeCause, cause, isPeerRequest, ownTurnBatchSize, ownTurnMustWait, markOwnTurn, plainCause, spawnedCause, takesUp, userMessageCause } from '../lib/turn-cause.js';
@@ -23,7 +23,7 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
 
 const call = (tool_name, tool_input = {}, more = {}) => claudeCall({ tool_name, tool_input, cwd: folder, ...more });
-const judge = (what, state = {}) => decide(what, { level: 'open', by: 'peer', docs: [], peer: 'Priya', kind: 'claude', home, own: [folder], folder, received, ...state });
+const judge = (what, state = {}) => decide(what, { limits: limitsOf({ level: 'open', ...state }), by: 'peer', docs: [], peer: 'Priya', kind: 'claude', home, own: [folder], folder, received, ...state });
 const REASON = 'This was Priya\'s request, so I can only work with documents and files. Ask me yourself if you want more.';
 const tool = (name, input) => call(`mcp__ask-user__${name}`, input);
 
@@ -125,23 +125,79 @@ describe('a chat at its strictest', () => {
 
 describe('a careful chat', () => {
   const careful = (what, state = {}) => judge(what, { level: 'careful', by: undefined, ...state }).decision;
-  it('asks its person before a command, the web and a connector', () => {
+  it('asks its person before a command, the web, a connector that changes something, a start of another agent and an unknown tool', () => {
     for (const [name, input] of [['Bash', { command: 'ls' }], ['Bash', {}], ['Monitor', { command: 'ls' }], ['WebFetch', { url: 'https://example.org' }], ['WebSearch', { query: 'x' }], ['SomethingNew', {}],
-      ['mcp__claude_ai_Gmail__search_threads', {}], ['mcp__claude_ai_Gmail__send', {}], ['ReadMcpResourceTool', { server: 'x' }]]) {
+      ['SomethingNew', { path: 'plan.txt' }], ['SomethingNew', { file_path: `${folder}/plan.txt` }],
+      ...['agent_session_start', 'agent_chat_start', 'agent_chat_invite', 'item_handover', 'routine_create', 'routine_update', 'routine_run'].map(name => [`mcp__ask-user__${name}`, {}]),
+      ['mcp__claude_ai_Gmail__send', {}]]) {
       expect(careful(call(name, input)), name).toBe('ask');
       expect(careful(call(name, input, { agent_id: 'a1' })), name).toBe('ask');
       expect(careful(call(name, input), { by: 'peer' }), name).toBe('deny');
     }
-    for (const [tool_name, tool_input] of [['Bash', { command: 'ls' }], ['spawn_agent', {}], ['mcp__codex_apps__gmail_search', {}], ['mcp__linear__list', {}]]) expect(careful(codexCall({ tool_name, tool_input, cwd: folder }), { kind: 'codex' }), tool_name).toBe('ask');
+    for (const [tool_name, tool_input] of [['Bash', { command: 'ls' }], ['spawn_agent', {}], ['something_new', { path: 'a.txt' }], ['mcp__ask_user__agent_session_start', {}], ['mcp__codex_apps__gmail_search', {}], ['mcp__linear__create_issue', {}]]) expect(careful(codexCall({ tool_name, tool_input, cwd: folder }), { kind: 'codex' }), tool_name).toBe('ask');
   });
   it('is like an open one for the rest', () => {
     for (const what of [call('Read', { file_path: `${home}/secret.txt` }), call('Write', { file_path: `${home}/new.txt` }), call('Grep', { pattern: 'x' }), call('Agent', { prompt: 'x' }), call('Skill', { skill: 'x' }), call('AskUserQuestion'), call('TodoWrite'),
+      call('mcp__claude_ai_Gmail__search_threads'), call('ReadMcpResourceTool', { server: 'x' }), codexCall({ tool_name: 'view_image', tool_input: { path: 'a.png' }, cwd: folder }), codexCall({ tool_name: 'mcp__linear__list', tool_input: {} }),
       tool('memory_list'), tool('item_list'), tool('docs_edit'), tool('chat_post'), codexCall({ tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch' }, cwd: folder })]) expect(careful(what), JSON.stringify(what)).toBe('allow');
   });
 });
 
-it('of several levels the strictest counts, and an unknown one is that', () => {
-  expect([strictest('open', 'open'), strictest('careful', 'open'), strictest('open', 'strict', 'careful'), strictest('open', undefined), strictest('open', 'full'), strictest(['open'])]).toEqual(['open', 'careful', 'strict', 'strict', 'strict', 'strict']);
+describe('the limits', () => {
+  const OPEN = { own: 'anything', theirs: 'files', posts: 'itself' };
+  const CAREFUL = { ...OPEN, own: 'asks' };
+  const LEAST = { own: 'files', theirs: 'never', posts: 'ok' };
+  it('are the three the journal says, else those of its level, else the least', () => {
+    const mix = { own: 'files', theirs: 'files', posts: 'itself' };
+    expect(limitsOf({ level: 'strict', limits: { ...mix, more: 1 } })).toEqual(mix);
+    for (const limits of [undefined, null, 'open', {}, { own: 'anything' }, { ...OPEN, posts: undefined }, { ...OPEN, own: 'all' }, { ...OPEN, theirs: ['files'] }, { ...OPEN, posts: true }]) {
+      expect([limitsOf({ level: 'open', limits }), limitsOf({ level: 'careful', limits }), limitsOf({ level: 'strict', limits }), limitsOf({ limits })], JSON.stringify(limits)).toEqual([OPEN, CAREFUL, LEAST, LEAST]);
+    }
+    for (const level of ['Open', '', null, 1, ['open'], 'constructor']) expect(limitsOf({ level }), String(level)).toEqual(LEAST);
+    expect([limitsOf(), STRICT]).toEqual([LEAST, LEAST]);
+  });
+  it('of several are the least, part by part', () => {
+    expect(strictest(OPEN, CAREFUL)).toEqual(CAREFUL);
+    expect(strictest({ ...OPEN, posts: 'ok' }, { ...OPEN, theirs: 'never' })).toEqual({ own: 'anything', theirs: 'never', posts: 'ok' });
+    expect([strictest(OPEN), strictest(OPEN, LEAST), strictest()]).toEqual([OPEN, LEAST, LEAST]);
+  });
+
+  const MIXES = ['anything', 'asks', 'files'].flatMap(own => ['files', 'never'].flatMap(theirs => ['itself', 'ok'].map(posts => ({ own, theirs, posts }))));
+  it.each(MIXES)('each count by themselves: $own / $theirs / $posts', async (limits) => {
+    const all = (state) => {
+      const at = what => decide(what, { limits, docs: [{ yours: true, state: 'open', doc_id: 'doc_1', title: 'Plan' }], peer: 'Priya', kind: 'claude', home, own: [folder], folder, received, shared: { shared: false }, ...state }).decision;
+      return [call('Bash', { command: 'ls' }), tool('agent_session_start'), call('Read', { file_path: 'plan.txt' }), call('Read', { file_path: `${home}/secret.txt` }), tool('docs_edit', { doc_id: 'doc_1' }), tool('docs_edit', { doc_id: 'mine' }), tool('chat_post')].map(at);
+    };
+    const change = limits.posts === 'ok' ? 'ask' : 'allow';
+    const [command, file] = { anything: ['allow', 'allow'], asks: ['ask', 'allow'], files: ['deny', 'deny'] }[limits.own];
+    expect(all({ by: undefined })).toEqual([command, command, 'allow', file, change, 'allow', 'allow']);
+    expect(all({ by: 'peer' })).toEqual(limits.theirs === 'never' ? Array(7).fill('deny') : ['deny', 'deny', 'allow', 'deny', change, 'allow', 'allow']);
+
+    // And the request itself, with the running turn.
+    const f = setup({}, { chat: 'strict', request: 'strict', limits });
+    const ask = by => f.turns.deliver(f.session, 'see @~/secret.txt', { v: 2, work_id: 'cw_1', chat_id: 'pr_1', by, level: 'strict', limits }, { seq: 7, causes: [MINE] });
+    await ask('peer');
+    expect([f.routePeer.mock.calls.length, f.work.refused.mock.calls.length]).toEqual(limits.theirs === 'never' ? [0, 1] : [1, 0]);
+    await ask('me');
+    expect(f.route.mock.calls[0][1]).toBe(limits.own === 'files' ? 'see ＠~/secret.txt' : 'see @~/secret.txt');
+    f.begin(MINE); expect(await f.bash()).toBe(command);
+    expect(await f.turns.limited(f.session)).toBe(limits.own === 'files'); void f.end();
+    f.begin(PEER); expect([await f.bash(), await f.turns.limited(f.session)]).toEqual(['deny', true]);
+  });
+
+  it('that change while a turn runs count from the next one, whichever way', async () => {
+    const f = setup({}, { chat: 'strict', request: 'open', limits: OPEN });
+    f.begin(MINE); expect(await f.bash()).toBe('allow');
+    f.level.limits = CAREFUL; expect(await f.bash()).toBe('allow'); void f.end();
+    f.begin(MINE); expect(await f.bash()).toBe('ask');
+    f.level.limits = OPEN; expect(await f.bash()).toBe('ask');
+    // Nor for what joins it.
+    f.begin(MINE); expect(await f.bash()).toBe('ask'); void f.end();
+    f.begin(MINE); expect(await f.bash()).toBe('allow'); void f.end();
+    // The request brought less than the chat has now.
+    f.level.requestLimits = CAREFUL;
+    f.begin(MINE); expect(await f.bash()).toBe('ask');
+  });
 });
 
 it('a file that gives instructions isn\'t written to the top of the chat\'s folder in any turn', () => {
@@ -161,9 +217,9 @@ const MINE = userMessageCause('convo-1', 8);
 function setup(peopleChat = {}, level = { chat: 'open', request: 'open' }) {
   const save = vi.fn();
   const session = { peopleChat: { chatId: 'pr_1', peer: 'Priya', kind: 'claude', ...peopleChat } };
-  const work = { note: () => true, refused: vi.fn(), finish: vi.fn(async () => {}), begun: vi.fn(), dropped: vi.fn(), requests: () => ('request' in level ? [{ level: level.request }] : []) };
+  const work = { note: () => true, refused: vi.fn(), finish: vi.fn(async () => {}), begun: vi.fn(), dropped: vi.fn(), requests: () => ('request' in level ? [{ level: level.request, limits: level.requestLimits ?? level.limits }] : []) };
   const route = vi.fn(async () => true); const routePeer = vi.fn(async () => undefined);
-  const reply = () => ({ status: level.status ?? 200, data: { chat_id: level.chatId ?? 'pr_1', peer: 'Priya', level: level.chat, docs: [{ id: 'cd_1', doc_id: 'doc_1', yours: true, state: 'open', title: 'Plan @~/secret.txt' }] } });
+  const reply = () => ({ status: level.status ?? 200, data: { chat_id: level.chatId ?? 'pr_1', peer: 'Priya', level: level.chat, limits: level.limits, docs: [{ id: 'cd_1', doc_id: 'doc_1', yours: true, state: 'open', title: 'Plan @~/secret.txt' }] } });
   const turns = createChatTurns({ work, request: async () => { if (level.down) throw new Error('down'); await level.wait; return reply(); }, convoIdFor: () => 'convo-1', route, routePeer, save, home, placeOf: () => ({ folder, received }) });
   const bash = async () => (await turns.check(session, call('Bash', { command: 'ls' }))).decision;
   // As the bridge does it: the turn begins, and ends.

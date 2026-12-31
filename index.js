@@ -285,7 +285,7 @@ import { chatWorkFeatures, createChatWork } from './lib/chat-work.js';
 import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime, peopleChatWorkEnabled } from './lib/people-chat-bridge.js';
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
 import { plantedWords } from './lib/people-chat-planted.js';
-import { chatPrompt, chatRestartWords, chatsRoot, chatTitle, endChatFolder, instructionsFor, isChatFolder, LEVELS_FEATURE, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
+import { chatPrompt, chatRestartWords, chatsRoot, chatTitle, endChatFolder, instructionsFor, isChatFolder, LEVELS_FEATURE, LIMITS_FEATURE, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
 import { claudeCall, ranCalls } from './lib/people-chat-call-claude.js';
 import { codexCall } from './lib/people-chat-call-codex.js';
 import { createTrackerShares } from './lib/people-chat-tracker.js';
@@ -1934,7 +1934,7 @@ const chatMayStart = chat => chat.kind === CHAT_SESSION_KIND && chatStartCheck.p
 // instructions: looked at before every start (lib/people-chat-planted.js).
 const chatPlanted = ({ chatId }) => (chatId && fs.existsSync(path.join(chatsRoot(), chatId)) ? plantedWords(path.join(chatsRoot(), chatId), { home: os.homedir() }) : null);
 const chatSessionsChecked = () => (CHAT_SESSION_KIND === null ? null : chatStartCheck.ensure());
-const chatSessionHelloFeatures = () => (CHAT_SESSION_KIND !== null && chatStartCheck.offers() && RAW_MCP_CONFIG.mcpServers?.['ask-user']?.command ? [SESSION_FEATURES[CHAT_SESSION_KIND], LEVELS_FEATURE] : []);
+const chatSessionHelloFeatures = () => (CHAT_SESSION_KIND !== null && chatStartCheck.offers() && RAW_MCP_CONFIG.mcpServers?.['ask-user']?.command ? [SESSION_FEATURES[CHAT_SESSION_KIND], LEVELS_FEATURE, LIMITS_FEATURE] : []);
 const CHAT_NOT_CHECKED = 'Your agent for this chat can\'t start safely with the installed CLI. A newer version may help.';
 const CHAT_MOVED = 'Your agent for this chat is another one on this computer now. Write to it in the chat with the other person.';
 const chatCantStart = chat => (chat.kind !== CHAT_SESSION_KIND && CHAT_SESSION_KIND !== null ? CHAT_MOVED : chatPlanted(chat) ?? CHAT_NOT_CHECKED);
@@ -4548,7 +4548,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     }), { coordinator: options.coordinator === true, appServer: CODEX_APP_SERVER }),
     coordinator: options.coordinator === true,
     config: codexMcp.config,
-    ...(inChatFolder ? { profile: codexChat.chatProfile({ cwd, ...(peopleChat ? { ensure: async () => await chatStartCheck.ensure() ?? chatPlanted(peopleChat), webAsks: async () => await chatTurns.levelOf(session) !== 'open', guard: { hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) } } : {}) }) } : {}),
+    ...(inChatFolder ? { profile: codexChat.chatProfile({ cwd, ...(peopleChat ? { ensure: async () => await chatStartCheck.ensure() ?? chatPlanted(peopleChat), webAsks: async () => (await chatTurns.limitsNow(session)).own !== 'anything', guard: { hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) } } : {}) }) } : {}),
     // The sandbox is that of the person's other chats.
     ...(peopleChat ? { approvalPolicy: codexChat.START_OPTIONS.approvalPolicy } : {}),
   });

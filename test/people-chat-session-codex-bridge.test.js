@@ -21,7 +21,7 @@ afterEach(async () => {
 const lines = name => { try { return fs.readFileSync(path.join(bridge.home, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };
 const launches = () => lines('launches');
 const hellos = () => bridge.frames.filter(frame => frame.op === 'hello');
-const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toEqual(expect.arrayContaining([FEATURE, 'people_chat_levels'])), 15_000);
+const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toEqual(expect.arrayContaining([FEATURE, 'people_chat_levels', 'people_chat_limits'])), 15_000);
 const folder = () => path.join(bridge.home, '.matron-people-chats', 'pr_sample');
 const records = () => Object.values(JSON.parse(fs.readFileSync(path.join(bridge.home, '.claude-matrix-sessions.json'), 'utf8')));
 const said = () => bridge.frames.filter(frame => frame.op === 'publish').map(frame => JSON.stringify(frame.payload)).join('\n');
@@ -40,7 +40,7 @@ function standIn() {
     const { pathname } = new URL(req.url, 'http://journal');
     if (pathname === '/chat-work') return reply({ work: [] });
     if (pathname.startsWith('/items')) { state.items.push(`${req.method} ${pathname}`); return reply({ item: { id: 'it_new', state: 'open' } }); }
-    if (req.method === 'GET' && pathname.endsWith('/chat')) return reply({ chat_id: 'pr_sample', level: state.level, me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: state.docs });
+    if (req.method === 'GET' && pathname.endsWith('/chat')) return reply({ chat_id: 'pr_sample', level: state.level, limits: state.limits, me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: state.docs });
     if (!/^\/chat-work\/[^/]+\/answer$|\/chat-posts$/.test(pathname)) return false;
     let raw = '';
     req.on('data', chunk => { raw += chunk; }).on('end', () => {
@@ -71,7 +71,7 @@ async function chat(options) {
     convo,
     ask(body, more = {}) {
       const work_id = `cw_${++asked}`;
-      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', level: journal.level, ...more } } });
+      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', level: journal.level, limits: journal.limits, ...more } } });
       return work_id;
     },
     session: async () => (await bridge.post('/sessions')).find(session => session.alive && session.workdir === folder()),
@@ -519,6 +519,16 @@ describe('a turn on the other person\'s request, with Codex in the running bridg
     await f.tap(cards + 1, 0);
     expect(await waits).toBe('goes on');
     await over();
+    // The limits count, not the level beside them.
+    journal.limits = { own: 'anything', theirs: 'never', posts: 'ok' };
+    expect((await turn('strict')).config).not.toHaveProperty('web_search');
+    await f.post('Hello.');
+    expect(journal.posts.at(-1).to).toBe('only_you');
+    await over();
+    journal.limits = { own: 'files', theirs: 'files', posts: 'itself' };
+    expect(await turn('open')).toMatchObject({ sandbox: 'read-only', config: { web_search: 'disabled' } });
+    await over();
+    delete journal.limits;
     expect((await turn('open')).config).not.toHaveProperty('web_search');
     f.release();
   }, 90_000);
@@ -582,7 +592,7 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     const convo = (await start()).result.convo_id;
     const idle = () => vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 20_000);
     let asked = 0;
-    const ask = (body, more = {}) => bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id: `cw_${++asked}`, chat_id: 'pr_sample', by: 'me', level: journal.level, ...more } } });
+    const ask = (body, more = {}) => bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id: `cw_${++asked}`, chat_id: 'pr_sample', by: 'me', level: journal.level, limits: journal.limits, ...more } } });
     return { requests, called, put, settings, before: fs.readFileSync(settings, 'utf8'), convo, idle, ask };
   }
   const tool = call => `try{text(JSON.stringify(await ${call}))}catch(e){text("ERR "+e)}`;

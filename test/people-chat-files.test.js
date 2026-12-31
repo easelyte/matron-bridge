@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { limitsOf } from '../lib/people-chat-limit.js';
 import { createChatFiles, safeFileName } from '../lib/people-chat-files.js';
 import { createChatGuard } from '../lib/people-chat-guard.js';
 import { createChatPosts } from '../lib/people-chat-posts.js';
@@ -36,7 +37,7 @@ function setup({ words = {}, lost = [], upload = vi.fn(async ({ name }) => ({ me
   const route = vi.fn(async () => true);
   const turns = createChatTurns({ ...shared, route });
   const guard = createChatGuard({ docsOf: async () => [], held: () => posts.heldMarks(session), home: '/Users/sam' });
-  const posts = createChatPosts({ ...shared, guard, levelOf: async () => 'open', names: () => ({ me: 'Sam', peer: 'Priya' }) });
+  const posts = createChatPosts({ ...shared, guard, limitsNow: async () => limitsOf({ level: 'open' }), names: () => ({ me: 'Sam', peer: 'Priya' }) });
   return {
     session, files, saveAttachments, upload, turns, route, replies, guard,
     ask: list => turns.deliver(session, 'Look at these', { v: 2, work_id: 'cw_1', chat_id: 'pr_1', by: 'me', level: 'open', files: list }, { seq: 5, causes: ['cause'] }),

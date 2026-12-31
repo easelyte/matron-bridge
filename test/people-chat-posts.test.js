@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { limitsOf } from '../lib/people-chat-limit.js';
 import { createChatGuard } from '../lib/people-chat-guard.js';
 import { createChatPosts } from '../lib/people-chat-posts.js';
 import { plainCause, userMessageCause } from '../lib/turn-cause.js';
@@ -18,13 +19,13 @@ function setup({ reply = () => ok(), background = [], redact, by, elsewhere = fa
   const guard = createChatGuard({ docsOf: async () => [], held: () => posts.heldMarks(session), home: '/Users/sam' });
   const refresh = vi.fn(async () => {});
   const posts = createChatPosts({
-    guard, refresh, levelOf: async () => level, work, request, convoIdFor: () => 'convo', names: () => ({ me: 'Sam', peer: 'Priya', elsewhere }), log: { warn: vi.fn() },
+    guard, refresh, limitsNow: async () => limitsOf({ level }), work, request, convoIdFor: () => 'convo', names: () => ({ me: 'Sam', peer: 'Priya', elsewhere }), log: { warn: vi.fn() },
     hasBackground: vi.fn(async () => background.shift() ?? false), wait: ms => new Promise(resolve => { waits.push({ ms, resolve }); }), ...(redact ? { redact } : {}),
   });
   return {
     posts, session, waits, request,
     refresh, docSaved: (...args) => guard.docSaved(session, ...args),
-    use: tool => guard.check(session, { tool }, level),
+    use: tool => guard.check(session, { tool }, limitsOf({ level })),
     say: text => posts.said(session, text),
     post: input => posts.post(session, input),
     end(options) { const over = posts.turnEnded(session, options); session.busy = false; return over; },

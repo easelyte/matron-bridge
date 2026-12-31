@@ -20,7 +20,7 @@ afterEach(async () => {
 const lines = name => { try { return fs.readFileSync(path.join(bridge.home, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };
 const launches = () => lines('launches');
 const hellos = () => bridge.frames.filter(frame => frame.op === 'hello');
-const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toEqual(expect.arrayContaining(['people_chat_session', 'people_chat_levels'])), 8000);
+const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toEqual(expect.arrayContaining(['people_chat_session', 'people_chat_levels', 'people_chat_limits'])), 8000);
 const folder = () => path.join(bridge.home, '.matron-people-chats', 'pr_sample');
 const records = () => Object.values(JSON.parse(fs.readFileSync(path.join(bridge.home, '.claude-matrix-sessions.json'), 'utf8')));
 // What the apps show for a conversation: the last state its row was given.
@@ -111,7 +111,7 @@ async function chat(options) {
     convo, room,
     ask(body, more = {}) {
       const work_id = `cw_${++asked}`;
-      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', level: journal.view.level, ...more } } });
+      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', level: journal.view.level, limits: journal.view.limits, ...more } } });
       return work_id;
     },
     tool: async (name, input = {}) => {
@@ -337,7 +337,7 @@ describe('the session behind a people chat, in the running bridge', () => {
   it('offers nothing without the switch, or with Codex as the agent there', async () => {
     await setup({ env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' } });
     expect(await start()).toMatchObject({ ok: false });
-    expect(hellos().flatMap(hello => hello.features).filter(name => /^people_chat_(session|levels)/.test(name))).toEqual([]);
+    expect(hellos().flatMap(hello => hello.features).filter(name => /^people_chat_(session|levels|limits)/.test(name))).toEqual([]);
     expect(fs.existsSync(path.join(bridge.home, 'checks'))).toBe(false);
   }, 60_000);
 
@@ -531,6 +531,24 @@ describe('the level of a chat, in the running bridge', () => {
     await turn('three', 'careful');
     expect(await may()).toEqual(['ask', 'ask', 'goes on']);
     await over();
+    // The three limits count part by part, whatever the level beside them.
+    journal.view.limits = { own: 'anything', theirs: 'never', posts: 'ok' };
+    await turn('mixed @~/x', 'strict');
+    expect(lines('heard').at(-1)).toMatch(/^mixed @~\/x/);
+    expect([await may(), await change('doc_1'), await change('doc_2')]).toEqual([['goes on', 'goes on', 'goes on'], 'ask', 'goes on']);
+    await f.tool('/chat-post', { text: 'Done.' });
+    expect(journal.posts.at(-1)).toMatchObject({ to: 'only_you', why: 'strict' });
+    const asked = lines('heard').length;
+    const never = f.ask('theirs', { by: 'peer' });
+    await vi.waitFor(() => expect(journal.reports).toContainEqual([never, 'failed']), 8000);
+    expect(lines('heard')).toHaveLength(asked);
+    // Half of them is none.
+    journal.view.limits = { own: 'anything' };
+    await over();
+    await turn('half', 'careful');
+    expect(await may()).toEqual(['ask', 'ask', 'goes on']);
+    await over();
+    delete journal.view.limits;
     // A journal from before the levels.
     await turn('four', undefined);
     expect(await may()).toEqual(['deny', 'deny', 'goes on']);

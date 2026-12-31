@@ -51,7 +51,7 @@ The marks belong to the turn. A turn that runs while an earlier one still has so
 
 **What asks every time**, on the ordinary permission card and without "Always allow": a connector call that sends or changes something, saving or deleting a memory, writing to another chat, sharing a mission, session, page or secret. Whether a connector call only reads is told by its name: it begins with search, list, get, read, fetch or find, and holds no word such as create or send. Any other name asks. Reading follows the rules of any chat.
 
-**What asks after something private:** a change to a document somebody else can open, and a write to an item, mission or project that is shared. When the bridge can't tell whether it is shared, it asks; with a linked GitHub account it never can. What files a card of its own in every chat still does. At the level `strict` a change to a document somebody else can open asks every time.
+**What asks after something private:** a change to a document somebody else can open, and a write to an item, mission or project that is shared. When the bridge can't tell whether it is shared, it asks; with a linked GitHub account it never can. What files a card of its own in every chat still does. Where `posts` is `ok` a change to a document somebody else can open asks every time.
 
 **Documents.** `chat_post` takes the ids of the person's own Matron documents; the other person can then open and change them. A change goes to the document itself: no new card, no line in the chat. Its own person sees each save as a step (`docs_create`, `docs_edit`, `docs_shared_edit`, with the title), which ordinary chats leave out. If the other person saved first, the agent gets the newest text, makes its change on that and saves again, up to five times, and says nothing about it unless it still fails.
 
@@ -63,13 +63,21 @@ The marks belong to the turn. A turn that runs while an earlier one still has so
 
 Such a turn can do less than the person's own, to its very end: it has the document tools (`docs_create`, `docs_read`, `docs_edit`, `docs_shared_read`, `docs_shared_edit`), `chat_post`, `chat_read`, `chat_file_get`, and with Claude the file tools inside the chat's folder, which may also read the files that came with its messages. Links are followed first, and hidden files aren't written. Every other call is refused with a reason the agent can pass on: commands, the web, connectors, sub-agents, skills, memories, items, other chats, other files, and any tool the bridge doesn't know. Its own person's words never join such a turn, nor the other way round: they wait, also after "Send now". The limit is saved with the session. A turn that a restart or a usage limit cut off keeps it when it goes on by itself, also when the person wrote something in between, until nothing is left that would take it up. If their own turn was cut off as well, what the bridge carries on with by itself still has the limit. What they write never has it. A sub-agent the person's own turn left running keeps what that turn had.
 
-**How much a turn may do** also depends on the chat's level, which the journal says in `GET /conversations/<convo>/chat` and with each request (`people_chat_work.level`). The bridge asks for it at the first step of every turn and keeps the answer to the end of that turn, so a change counts from the next one. The strictest of the two counts, and a level that is missing or unknown, or a journal that doesn't answer, is `strict`. The agent can't set it, and nothing in the bridge's configuration does. The bridge says that it keeps to the levels with the feature `people_chat_levels`, next to the one for the session; the journal gives a chat to no bridge without it.
+**How much a turn may do** also depends on three limits, which the journal says in `GET /conversations/<convo>/chat` and with each request (`people_chat_work`), as `limits: {own, theirs, posts}`:
 
-| | the person's own request | the other person's, after a yes | `chat_post` |
-|---|---|---|---|
-| `open` | everything | documents and the chat's files, as above | crosses by itself |
-| `careful` | everything; a card comes first for a command, the web, a connector or a tool the bridge doesn't know | the same | crosses by itself |
-| `strict` | documents and the chat's files, as above; a card comes first for a change to a document the other person can open | refused | for its own person, who shows it with a tap |
+| | | |
+|---|---|---|
+| `own`: the person's own request | `anything` | everything |
+| | `asks` | everything; a card comes first for a command, the web, a connector that may change something, starting a session or another chat, handing one over, making, changing or running a routine, and any tool the bridge doesn't know |
+| | `files` | documents and the chat's files, as above |
+| `theirs`: the other person's, after a yes | `files` | documents and the chat's files, as above |
+| | `never` | refused |
+| `posts`: what is meant for both | `itself` | crosses by itself |
+| | `ok` | `chat_post` is for its own person, who shows it with a tap; a card comes first for a change to a document the other person can open |
+
+Beside them is `level`: `open` is `anything`, `files`, `itself`; `careful` has `asks` instead of `anything`; `strict` is `files`, `never`, `ok`. The bridge goes by `limits` when all three are there and known, else by `level`, else it is `strict`. A comment on an item can reach another session of the person's; that doesn't ask.
+
+The bridge asks the journal at the first step of every turn and keeps the answer to the end of that turn, so a change counts from the next one. If the request brought other limits than the chat has then, the strictest of each counts; a journal that doesn't answer is `strict`. The agent can't set them, and nothing in the bridge's configuration does. The bridge says that it keeps to them with the features `people_chat_levels` and `people_chat_limits`, next to the one for the session; the journal gives a chat to no bridge without the first, and only `open` or `strict` to one without the second.
 
 
 An `@` in the other person's words, in a title or in a file name is written as `＠`: Claude would put the file behind it into the turn without asking the guard.

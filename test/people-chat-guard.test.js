@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { limitsOf } from '../lib/people-chat-limit.js';
 import { claudeCall, ranCalls } from '../lib/people-chat-call-claude.js';
 import { codexCall, ranStep } from '../lib/people-chat-call-codex.js';
 import { createChatGuard, decide, usedWords } from '../lib/people-chat-guard.js';
@@ -16,7 +17,7 @@ const notes = { id: 'cd_3', doc_id: 'doc_3', yours: true, state: 'mine_only', ti
 const docs = [plan, budget, notes];
 const call = (name, input = {}, more = {}) => claudeCall({ tool_name: name, tool_input: input, cwd: CHAT, ...more });
 const tool = (name, input) => call(`mcp__ask-user__${name}`, input);
-const judge = (what, state = {}) => decide(what, { level: 'open', docs, peer: 'Priya', kind: 'claude', home: HOME, own, ...state });
+const judge = (what, state = {}) => decide(what, { limits: limitsOf({ level: 'open', ...state }), docs, peer: 'Priya', kind: 'claude', home: HOME, own, ...state });
 const kinds = (what, state) => judge(what, state).used.map(use => use.name ?? use.kind);
 
 describe('what makes a turn private', () => {
@@ -209,7 +210,7 @@ describe('the marks of a session', () => {
   it('look again too, and ask whether it is shared, in a chat at its strictest', async () => {
     const f = setup();
     f.session._chatView = { docs: [notes] };
-    const edit = level => f.guard.check(f.session, tool('docs_edit', { doc_id: 'doc_3' }), level);
+    const edit = level => f.guard.check(f.session, tool('docs_edit', { doc_id: 'doc_3' }), limitsOf({ level }));
     expect((await edit('open')).decision).toBe('allow');
     expect(f.docsOf).not.toHaveBeenCalled();
     expect((await edit('strict')).decision).toBe('allow');
