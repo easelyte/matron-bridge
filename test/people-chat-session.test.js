@@ -15,7 +15,7 @@ describe('the switch', () => {
     [{}, null],
     [{ MATRON_PEOPLE_CHAT_SESSION: '1' }, null],
     [{ MATRON_PEOPLE_CHAT_AGENT: '1' }, null],
-    [{ MATRON_PEOPLE_CHAT_SESSION: '1', MATRON_PEOPLE_CHAT_AGENT: 'codex' }, null],
+    [{ MATRON_PEOPLE_CHAT_SESSION: '1', MATRON_PEOPLE_CHAT_AGENT: 'codex' }, process.platform === 'win32' ? null : 'codex'],
     [{ MATRON_PEOPLE_CHAT_SESSION: 'on', MATRON_PEOPLE_CHAT_AGENT: '1' }, null],
     [{ MATRON_PEOPLE_CHAT_SESSION: '1', MATRON_PEOPLE_CHAT_AGENT: '1' }, 'claude'],
   ])('%o runs %s', (env, kind) => { expect(peopleChatSessionKind(env)).toBe(kind); });
