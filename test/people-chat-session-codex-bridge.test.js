@@ -321,6 +321,17 @@ describe('a turn of the Codex session, in the running bridge', () => {
     await vi.waitFor(() => expect(stateOf(convo)).toBe('waiting'), 8000);
   }, 60_000);
 
+  it('stays at work while the bridge restarts under it', async () => {
+    const f = await chat({ env: { MATRON_RESTART_AUTO_CARRY_ON: '0' } });
+    f.ask('one [[hold]]');
+    await heard(1);
+    await vi.waitFor(() => expect(stateOf(f.convo)).toBe('running'), 8000);
+    await bridge.terminate();
+    expect(stateOf(f.convo)).toBe('running');
+    await restart();
+    await vi.waitFor(() => expect(stateOf(f.convo)).toBe('waiting'), 8000);
+  }, 60_000);
+
   it('waits with the last words for what it left running, and stops at !esc', async () => {
     const f = await chat();
     f.ask('one [[background]]');

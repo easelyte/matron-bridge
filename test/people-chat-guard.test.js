@@ -145,6 +145,7 @@ describe('what asks every time', () => {
 
 it('names what was used', () => {
   expect(usedWords([{ kind: 'files' }])).toBe('private files');
+  expect(usedWords([{ kind: 'documents' }, { kind: 'files' }, { kind: 'documents' }])).toBe('your other documents and private files');
   expect(usedWords([{ kind: 'chats' }, { kind: 'tracker' }, { kind: 'documents' }], 'Sam\'s')).toBe('Sam\'s other chats, Sam\'s tasks and Sam\'s other documents');
 });
 

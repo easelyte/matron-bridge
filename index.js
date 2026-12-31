@@ -5029,7 +5029,9 @@ function finishCodexTurn(session, {
   // killSession runs, so that case does not rely on this branch.
   if (!discardOutput) inflightMarker.noteTurnEnd(journalConvoIdFor(session), { hasWork: true });
   if (!discardOutput) dropBackgroundMarkerWhenNoWork(session);
-  journalSessionState(session, 'waiting');
+  // A turn the bridge's own shutdown cut off: the next start carries it on or
+  // puts up a card, and says then how the chat is.
+  if (!(shuttingDown && discardOutput)) journalSessionState(session, 'waiting');
   journalActivity(session, 'idle');
   maybeSummarizeAtTurnEnd(session);
   journalStatus(session);
