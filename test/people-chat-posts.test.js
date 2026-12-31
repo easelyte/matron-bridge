@@ -1,0 +1,201 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createChatPosts } from '../lib/people-chat-posts.js';
+import { userMessageCause } from '../lib/turn-cause.js';
+
+const ok = (more = {}) => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [], ...more } });
+const LAST = { to: 'only_you', auto: true, why: 'not_posted' };
+
+function setup({ reply = () => ok(), background = [], redact } = {}) {
+  let open = [{ id: 'cw_1' }];
+  const work = {
+    requests: () => open,
+    finish: vi.fn(async (ids) => { open = open.filter(({ id }) => !ids.includes(id)); }),
+  };
+  const request = vi.fn(async (_method, _path, { body }) => reply(body, request.mock.calls.length));
+  const waits = [];
+  const session = { busy: true };
+  const posts = createChatPosts({
+    work, request, convoIdFor: () => 'convo', names: () => ({ me: 'Sam', peer: 'Priya' }), log: { warn: vi.fn() },
+    hasBackground: vi.fn(async () => background.shift() ?? false), wait: ms => new Promise(resolve => { waits.push({ ms, resolve }); }), ...(redact ? { redact } : {}),
+  });
+  return {
+    posts, session, waits, request,
+    say: text => posts.said(session, text),
+    post: input => posts.post(session, input),
+    end(options) { const over = posts.turnEnded(session, options); session.busy = false; return over; },
+    begin: (...ids) => { session.busy = true; open = [...open, ...ids.map(id => ({ id }))]; },
+    commands: () => { open = [{ id: 'cw_1', command: true }]; },
+    sent: () => request.mock.calls.map(([, , { body }]) => body),
+    keys: () => request.mock.calls.map(([, , { idemKey }]) => idemKey),
+    ended: () => work.finish.mock.calls.filter(([ids]) => ids.length),
+  };
+}
+
+describe('chat_post', () => {
+  it('posts for both, or for the person alone, and says who sees it', async () => {
+    const f = setup({ reply: body => ok({ shown_to: body.to === 'only_you' ? 'only_you' : 'both' }) });
+    expect((await f.post({ text: 'Here it is.' })).body.message).toBe('Posted. Both can see it.');
+    expect((await f.post({ text: 'Between us.', to: 'only_you' })).body.message).toBe('Posted. Only Sam sees it.');
+    expect(f.request.mock.calls[0].slice(0, 2)).toEqual(['POST', '/conversations/convo/chat-posts']);
+    expect(f.sent()[0]).toEqual({ work_id: 'cw_1', text: 'Here it is.', to: 'chat', private: false, auto: false, why: null, used: [], docs: [], files: [] });
+    expect(new Set(f.keys()).size).toBe(2);
+    f.say('Some closing words');
+    await f.end();
+    expect(f.sent()).toHaveLength(2);
+    expect(f.ended()).toEqual([[['cw_1'], 'done']]);
+  });
+
+  it('sends nothing when the text can\'t be checked for secrets, or is none', async () => {
+    const f = setup({ redact: () => { throw new Error('broken'); } });
+    expect((await f.post({ text: 'x' })).status).toBe(503);
+    expect((await f.post({ text: ' ' })).status).toBe(400);
+    f.say('last words');
+    await f.end();
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.ended()).toEqual([[['cw_1'], 'no_answer']]);
+  });
+
+  it('masks a secret and says so', async () => {
+    const f = setup({ redact: text => text.replace('hunter2', '[REDACTED]') });
+    expect((await f.post({ text: 'use hunter2' })).body.message).toContain('masked');
+    expect(f.sent()[0].text).toBe('use [REDACTED]');
+  });
+
+  it('sends a lost answer again with the same key, also when the agent repeats the call', async () => {
+    const f = setup({ reply: (_body, count) => (count <= 3 ? { status: 0, data: {} } : ok({ duplicate: true })) });
+    const first = f.post({ text: 'Here it is.' });
+    for (const count of [1, 2]) { await vi.waitFor(() => expect(f.waits).toHaveLength(count)); f.waits[count - 1].resolve(); }
+    expect((await first).body.error).toContain('exactly the same');
+    f.begin('cw_2');
+    expect((await f.post({ text: 'Here it is.' })).status).toBe(200);
+    expect(new Set(f.keys()).size).toBe(1);
+    expect(new Set(f.sent().map(body => JSON.stringify(body))).size).toBe(1);
+    // The next post with these words is a new one.
+    await f.post({ text: 'Here it is.' });
+    expect(new Set(f.keys()).size).toBe(2);
+  });
+
+  it('says in words why nothing was posted', async () => {
+    for (const [reply, words] of [[{ status: 409, data: { error: 'not_open' } }, 'isn\'t open'], [{ status: 400, data: { detail: 'too long' } }, 'too long'], [{ status: 404, data: {} }, 'did not take it']]) {
+      const f = setup({ reply: () => reply });
+      expect((await f.post({ text: 'x' })).body.error).toContain(words);
+      // It counts as no post.
+      f.say('last words');
+      await f.end();
+      expect(f.sent().at(-1)).toMatchObject(LAST);
+    }
+  });
+});
+
+describe('the end of a turn', () => {
+  it('leaves its last words for its own person when it posted nothing', async () => {
+    const f = setup();
+    f.say('first');
+    f.say('The answer.');
+    await f.end();
+    expect(f.sent()).toEqual([expect.objectContaining({ ...LAST, work_id: 'cw_1', text: 'The answer.' })]);
+    expect(f.ended()).toEqual([[['cw_1'], 'done']]);
+  });
+
+  it('has no answer without any words', async () => {
+    const f = setup();
+    await f.end();
+    expect(f.ended()).toEqual([[['cw_1'], 'no_answer']]);
+    // A command that says nothing did its work.
+    const command = setup();
+    command.commands();
+    await command.end();
+    expect(command.ended()).toEqual([[['cw_1'], 'done']]);
+  });
+
+  it('cuts last words the journal would not take', async () => {
+    const f = setup();
+    f.say('line\n'.repeat(400));
+    await f.end();
+    expect(f.sent()[0].text.split('\n').length).toBeLessThan(300);
+    expect(f.sent()[0].text.endsWith('…')).toBe(true);
+  });
+
+  it('waits for what still runs, and a later post is the answer', async () => {
+    const f = setup({ background: [true, true, true] });
+    f.say('I started it.');
+    const over = f.end();
+    await vi.waitFor(() => expect(f.waits).toHaveLength(1));
+    f.waits[0].resolve();
+    await vi.waitFor(() => expect(f.waits).toHaveLength(2));
+    expect(f.ended()).toEqual([]);
+    await f.post({ text: 'It is finished.' });
+    f.waits[1].resolve();
+    await over;
+    expect(f.sent()).toHaveLength(1);
+    expect(f.ended()).toEqual([[['cw_1'], 'done']]);
+  });
+
+  it('posts the last words once what still ran is over', async () => {
+    const f = setup({ background: [true] });
+    f.say('I started it.');
+    const over = f.end();
+    await vi.waitFor(() => expect(f.waits).toHaveLength(1));
+    f.waits[0].resolve();
+    await over;
+    expect(f.sent()[0]).toMatchObject({ ...LAST, text: 'I started it.' });
+  });
+
+  it('hands a waiting request over to the next turn', async () => {
+    const f = setup({ background: [true] });
+    f.say('I started it.');
+    const over = f.end();
+    await vi.waitFor(() => expect(f.waits).toHaveLength(1));
+    f.begin('cw_2');
+    await f.post({ text: 'Both answers.' });
+    await f.end();
+    f.waits[0].resolve();
+    await over;
+    expect(f.sent()).toHaveLength(1);
+    expect(f.ended()).toEqual([[['cw_1', 'cw_2'], 'done']]);
+  });
+
+  it('tells a failure from a stop, and from a turn that goes on later', async () => {
+    const failed = setup();
+    failed.say('API Error');
+    await failed.end({ failed: true });
+    expect([failed.sent(), failed.ended()]).toEqual([[], [[['cw_1'], 'failed']]]);
+    const stopped = setup();
+    stopped.say('Working on');
+    stopped.posts.stopped(stopped.session);
+    await stopped.end({ failed: true });
+    expect([stopped.sent(), stopped.ended()]).toEqual([[], [[['cw_1'], 'done']]]);
+    const later = setup();
+    later.say('Usage limit reached');
+    await later.end({ failed: true, goesOn: true });
+    expect(later.ended()).toEqual([]);
+    later.begin();
+    later.say('The answer.');
+    await later.end();
+    expect(later.sent()[0].text).toBe('The answer.');
+    expect(later.ended()).toEqual([[['cw_1'], 'done']]);
+  });
+
+  it('stays open while the agent asks something, and ends with the process', async () => {
+    const f = setup();
+    f.session.waitingForAnswer = 'text-reply';
+    await f.end();
+    expect(f.ended()).toEqual([]);
+    await f.posts.over(f.session);
+    expect(f.ended()).toEqual([[['cw_1'], 'failed']]);
+  });
+
+  it('passes on what a turn says that nobody typed, and only that', async () => {
+    const f = setup();
+    await f.post({ text: 'I will tell you when it is finished.' });
+    await f.end();
+    f.begin();
+    f.say('It is finished.');
+    await f.end({ causes: null });
+    expect(f.sent().at(-1)).toMatchObject({ ...LAST, work_id: null, text: 'It is finished.' });
+    f.begin();
+    f.say('An answer in the session itself.');
+    await f.end({ causes: [userMessageCause('convo', 9)] });
+    expect(f.sent()).toHaveLength(2);
+  });
+});

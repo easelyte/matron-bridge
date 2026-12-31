@@ -31,7 +31,7 @@ async function tools(env, handle = () => ({})) {
 it('gives the session behind a chat its own tools, and leaves out what belongs elsewhere', async () => {
   const plain = await tools({ BRIDGE_CHAT_WORK: '1' });
   const chat = await tools({ BRIDGE_PEOPLE_CHAT_SESSION: '1' }, () => ({ message: 'Read.' }));
-  const own = ['chat_read'];
+  const own = ['chat_read', 'chat_post'];
   expect(plain.names.filter(name => own.includes(name))).toEqual([]);
   expect(chat.names).toEqual(expect.arrayContaining(own));
   const left = plain.names.filter(name => !chat.names.includes(name));

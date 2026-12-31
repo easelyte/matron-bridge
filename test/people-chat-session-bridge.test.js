@@ -321,6 +321,42 @@ describe('a request from the chat, in the running bridge', () => {
     expect(launches()).toHaveLength(2);
   }, 90_000);
 
+  it('ends with what the agent posted, or else its last words for its person', async () => {
+    const f = await chat();
+    f.ask('first [[hold]]');
+    await heard(1);
+    expect((await f.tool('/chat-post', { text: 'Here it is.' })).message).toBe('Posted. Both can see it.');
+    f.release();
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_1', 'done']), 8000);
+    f.ask('second');
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_2', 'done']), 8000);
+    f.ask('[[silent]]');
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_3', 'no_answer']), 8000);
+    f.ask('[[error]]');
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_4', 'failed']), 8000);
+    expect(journal.posts.map(({ convo, key, ...post }) => [convo === f.convo && key.length > 8, post])).toEqual([
+      [true, { work_id: 'cw_1', text: 'Here it is.', to: 'chat', private: false, auto: false, why: null, used: [], docs: [], files: [] }],
+      [true, { work_id: 'cw_2', text: 'echo: second', to: 'only_you', private: false, auto: true, why: 'not_posted', used: [], docs: [], files: [] }],
+    ]);
+  }, 60_000);
+
+  it('waits with the last words for work in the background, and stops at !esc', async () => {
+    const f = await chat();
+    f.ask('one [[background]]');
+    await reported([['cw_1', 'started']]);
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    expect([journal.posts, journal.reports]).toEqual([[], [['cw_1', 'started']]]);
+    f.release('background-done');
+    await reported([['cw_1', 'started'], ['cw_1', 'done']]);
+    expect(journal.posts).toMatchObject([{ work_id: 'cw_1', text: 'echo: one [[background]]', why: 'not_posted' }]);
+    f.ask('two [[hold]]');
+    await heard(2);
+    f.ask('!esc');
+    f.release();
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_2', 'done']), 8000);
+    expect(journal.posts).toHaveLength(1);
+  }, 60_000);
+
   it('ends a session whose chat ended while the box was off', async () => {
     const f = await chat();
     f.ask('one');

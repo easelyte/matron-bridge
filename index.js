@@ -1849,7 +1849,15 @@ const chatTurns = createChatTurns({
   work: chatWork, convoIdFor: journalConvoIdFor,
   request: createJournalRequester({ baseUrl: journalHttpBase, token: _journalToken }),
   route: routeChatRequest,
+  hasBackground: async session => sessionHasBackgroundWork(session, await readProcessTableAsync()),
 });
+// The last words of the turn and the state of its requests, once it is over.
+// Called before a queued message can start the next one.
+function endChatTurn(session, event, causes) {
+  if (!session.peopleChat) return;
+  Promise.resolve(chatTurns.turnEnded(session, { causes, failed: !!event.is_error, goesOn: !!session._autoResume }))
+    .catch(() => console.warn('Could not finish a people chat turn.'));
+}
 // The person's own words from a people chat, the way of any message they type.
 function routeChatRequest(session, text, options) {
   return journalRouteTextToSession(session, text, options);
@@ -4271,6 +4279,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
         // running is over, and no turn-end seam will run for it. (Not reached
         // during a shutdown, whose markers the next boot needs.)
         inflightMarker.noteTurnEnd(journalConvoIdFor(session));
+        if (session.peopleChat) void chatTurns.over(session);
         sessions.delete(roomId);
         journalSessionState(session, 'done');
         journalActivity(session, 'idle');
@@ -7140,6 +7149,7 @@ function handleClaudeEvent(session, event) {
         // A turn another person started ends here: disarm the gate before
         // anything else (queued input, room flush) can start the next turn.
         foreignSessions.end(session);
+        endChatTurn(session, event, causesForAsk(session));
         endTurn(session);
         // Authoritative print-mode turn-end seam.
         inflightMarker.noteTurnEnd(journalConvoIdFor(session), { hasWork: true });
@@ -7657,6 +7667,8 @@ function flushResponse(session) {
   if (wantFull) session._contextFullOnce = false;
   const briefReport = briefContextReport(text);
   if (briefReport && !wantFull) text = briefReport;
+
+  if (session.peopleChat) chatTurns.said(session, text);
 
   // Track assistant response for topic summarization (strip code blocks)
   const cleanText = text.replace(/```[\s\S]*?```/g, '').trim();
@@ -18180,6 +18192,7 @@ async function printModeInterrupt(session, sendReply) {
     },
   });
   session.pendingInterrupt = interruptHandle;
+  if (session.peopleChat) chatTurns.stopped(session);
   if (session.pendingInterrupt) {
     // The step is being stopped, not moved aside.
     cancelReplyBackground(session);
