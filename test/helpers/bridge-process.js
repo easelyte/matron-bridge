@@ -321,6 +321,7 @@ import(${JSON.stringify(path.join(helpers, 'stub-chat-claude.mjs'))}).then(stub 
         for (const socket of journal.clients) socket.send(JSON.stringify({ kind: 'rpc', request: { request_id, from_device_id: from, method, params } }));
         return waitFor(() => frames.find(frame => frame.op === 'agent_response' && frame.request_id === request_id), diagnostics, 12_000);
       },
+      dropConnections() { for (const socket of journal.clients) socket.terminate(); },
       sendControl(frame) { for (const socket of journal.clients) socket.send(JSON.stringify(frame)); },
       ready: true, confined, home, checkout, port, frames, supervisor, post, postResponse, sendText, sendFrame,
       transcript(id) {

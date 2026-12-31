@@ -352,6 +352,12 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
     await c.flush();
     await j.own(priya, 'and now? [[hold]]');
     expect(await heard(2)).toMatch(/Documents here: "Launch plan" v1 \(docs_edit, .*Sam wrote 1 message since/);
+    // The connection breaks in the middle: the request stands.
+    const connected = () => priya.s.hub.connsOf(priya.id).filter(({ deviceId, ws }) => deviceId === priya.box.deviceId && ws.readyState === 1);
+    const [broken] = connected();
+    broken.ws.terminate();
+    await expect.poll(() => connected().some(({ ws }) => ws !== broken.ws), { timeout: 15_000 }).toBe(true);
+    expect(states().at(-1)).toBe('started');
     const { message } = await tool('/chat-read');
     expect(message).toContain('Sam:\n> Longer, please\n');
     if (where === 'one journal') {
@@ -418,7 +424,14 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
     await j.own(priya, 'the last one [[hold]]');
     await heard(6);
     await bridge.terminate();
+    // With another CLI: its check runs while the journal hears the hello.
+    fs.writeFileSync(path.join(bridge.home, 'check-mode'), JSON.stringify({ version: '2.0.1', check: 'pass', slow: true }));
+    fs.appendFileSync(path.join(bridge.home, 'bin', 'claude'), '\n');
     bridge.supervisor.restart();
+    await expect.poll(() => connected().length, { timeout: 15_000 }).toBe(1);
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    expect(states().at(-1)).toBe('started');
+    fs.writeFileSync(path.join(bridge.home, 'check-go'), '');
     // The bridge carries on by itself, and it is still the same request.
     expect(await heard(7, 30_000)).toContain('auto-continue');
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');

@@ -80,6 +80,34 @@ describe('the check before a people chat session starts', () => {
     expect(checks()).toEqual(['2.0.0', '2.0.1', '2.0.2']);
   });
 
+  it('is offered from the first moment when it passed before, until another one fails', async () => {
+    fs.mkdirSync(path.join(dir, 'state'));
+    install('2.0.0');
+    const first = startCheck();
+    expect(first.offers()).toBe(false);
+    await first.ensure();
+    expect(first.offers()).toBe(true);
+    // Another version, and a new process of the bridge.
+    install('2.0.1');
+    const onChange = vi.fn();
+    const second = startCheck({ onChange });
+    expect([second.passed(), second.offers()]).toEqual([false, true]);
+    await vi.waitFor(() => expect(second.passed()).toBe(true), 5000);
+    await second.ensure();
+    expect(onChange).not.toHaveBeenCalled();
+    install('2.0.2', 'planted');
+    expect(second.offers()).toBe(true);
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(1), 5000);
+    expect([second.offers(), startCheck().offers()]).toEqual([false, false]);
+    // One that can't be made is a no as well.
+    install('2.0.3');
+    await second.ensure();
+    install('2.0.4');
+    const broken = startCheck({ run: async () => { throw new Error('no room'); } });
+    expect(await broken.ensure()).toBe('Claude could not be checked');
+    expect(broken.offers()).toBe(false);
+  }, 20_000);
+
   it('never passes for a home folder inside a Git repository, or without a CLI', async () => {
     fs.mkdirSync(path.join(dir, 'state'));
     expect(await startCheck().ensure()).toBe('Claude was not found');

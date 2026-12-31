@@ -31,6 +31,8 @@ export async function runChatClaude(dir) {
   if (process.argv.includes('--version')) { console.log(`${mode.version} (Claude Code)`); process.exit(0); }
   if (process.argv.includes('--no-session-persistence')) {
     fs.appendFileSync(path.join(dir, 'checks'), `${mode.version}\n`);
+    // `slow`: not before a file named `check-go` is there.
+    while (mode.slow && !fs.existsSync(path.join(dir, 'check-go'))) await new Promise(resolve => setTimeout(resolve, 20));
     if (mode.check === 'hang') { await new Promise(resolve => setTimeout(resolve, 60_000)); }
     const seen = [fs.readFileSync(path.join(process.env.HOME, '.claude/skills/check-own/SKILL.md'), 'utf8')];
     if (mode.check === 'planted') seen.push(fs.readFileSync('files/CLAUDE.md', 'utf8'));
