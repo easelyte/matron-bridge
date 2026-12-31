@@ -439,7 +439,7 @@ describe('inline settings', () => {
 
   it('builds the hook entry in exec form on Windows', () => {
     const e = connectorGateEntry({ hooksDir: 'C:\\h', gatePolicy: POLICY, platform: 'win32', execPath: 'node.exe' });
-    expect(e.hooks[0]).toMatchObject({ command: 'node.exe', args: ['C:\\h\\connector-gate.mjs', '--policy', encodeGatePolicy(POLICY)] });
+    expect(e.hooks[0]).toMatchObject({ command: 'node.exe', args: ['C:\\h\\connector-gate.mjs', '--policy', encodeGatePolicy(POLICY), '--settings', ''] });
   });
 
   it('hands the hook the settings file, and whether the chat chose connectors', () => {

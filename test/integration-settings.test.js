@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeGatePolicy } from '../lib/claudeai-connectors.js';
 import { integrationCatalogue } from '../lib/integration-catalogue.js';
+import { connectorGateEntry } from '../lib/permission-prompt.js';
 import { chatServers, createIntegrationSettings, effectivePolicy, parseRecord, parseSettingsFile } from '../lib/integration-settings.js';
 
 const HOOK = fileURLToPath(new URL('../hooks/connector-gate.mjs', import.meta.url));
@@ -273,10 +274,23 @@ describe('the gate hook with the settings file', () => {
     expect(run('mcp__other__x')).toMatchObject(denied);
   });
 
-  it('refuses connector calls when it was given no file', () => {
+  it.each([['an empty path', ['--settings', '']], ['no path', ['--settings']]])('refuses connector calls when it was given %s', (_label, args) => {
     write(gmail);
-    expect(run(GET, { args: [] })).toMatchObject(denied);
-    expect(run('mcp__ask-user__item_create', { args: [] })).toBeNull();
+    expect(run(GET, { args })).toMatchObject(denied);
+    expect(run('mcp__ask-user__item_create', { args })).toBeNull();
+  });
+
+  // New code on disk, the old bridge and its chats still running.
+  it('holds a chat from before the settings file to its own policy', () => {
+    expect(run(GET, { args: [] })).toBeNull();
+    expect(run('mcp__claude_ai_Gmail__send_message', { args: [] })).toMatchObject(denied);
+    expect(run('mcp__claude_ai_Google_Drive__search_files', { args: [] })).toMatchObject(denied);
+  });
+
+  it('always gets the settings flag from this bridge', () => {
+    const command = (more) => connectorGateEntry({ hooksDir: '/h', gatePolicy: { own: [], servers: {} }, platform: 'linux', ...more }).hooks[0].command;
+    expect(command({ settingsFile: '/s.json' })).toContain(" --settings '/s.json'");
+    expect(command({})).toMatch(/ --settings ''$/);
   });
 
   it('says that the owner turned a service off, and not that it was never listed', () => {
