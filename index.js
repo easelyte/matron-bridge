@@ -2179,7 +2179,7 @@ const codexIntegrations = createCodexIntegrationsRefresher({
   read: () => readCodexApps({ cwd: DEFAULT_WORKDIR }),
   enabled: () => JOURNAL_ENABLED && journalPublisher.integrationsSupported() === true,
   available: codexSpawnable,
-  onFresh: () => publishIntegrationsReport(),
+  onRead: () => publishIntegrationsReport(),
   warn: (message) => console.warn(message),
 });
 const publishIntegrationsReport = createIntegrationsReporter({

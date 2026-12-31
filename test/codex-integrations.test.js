@@ -111,7 +111,7 @@ describe('Codex rows in the report', () => {
   const connectors = { Gmail: { allow: ['get_message'] }, Records: { allow: [] } };
   const store = () => createIntegrationsReportStore({ config: { connectors }, policy: parseConnectorPolicy(connectors) });
   const codexOnly = (report) => report.services.filter((row) => row.agent === 'codex');
-  const codex = (tools) => ({ checked_at: 7, rows: rows(tools) });
+  const codex = (tools, unlisted = false) => ({ checked_at: 7, rows: rows(tools), unlisted });
 
   it('has no Codex rows before a successful read', () => {
     expect(codexOnly(store().build())).toEqual([]);
@@ -125,6 +125,11 @@ describe('Codex rows in the report', () => {
       { id: 'records', agent: 'codex', name: 'Records', connected: false, checked_at: 7, when: 'off', access: null, blocked: null },
     ]);
     expect(report.services.map((row) => row.agent)).toEqual(['claude', 'claude', 'codex', 'codex']);
+  });
+
+  it('does not call a service disconnected while Codex has apps turned off', () => {
+    expect(codexOnly(store().build({ codex: codex([], null) })).map((row) => [row.id, row.connected, row.when]))
+      .toEqual([['gmail', null, 'off'], ['records', null, 'off']]);
   });
 
   it('keeps configured Claude services, then connected Codex ones, when the list is full', () => {
@@ -190,21 +195,21 @@ describe('Codex apps refresher', () => {
   function refresher(options = {}) {
     const state = { now: 100, enabled: true, available: true };
     const read = vi.fn(async () => apps);
-    const onFresh = vi.fn();
+    const onRead = vi.fn();
     const warn = vi.fn();
     const made = createCodexIntegrationsRefresher({
-      read, onFresh, warn, now: () => state.now,
+      read, onRead, warn, now: () => state.now,
       enabled: () => state.enabled, available: () => state.available, ...options,
     });
-    return { ...made, state, read, onFresh, warn };
+    return { ...made, state, read, onRead, warn };
   }
 
   it('reads at most every 30 minutes and hands over the rows', async () => {
     const codex = refresher();
     expect(codex.snapshot()).toBeNull();
     await codex.refresh();
-    expect(codex.snapshot()).toMatchObject({ checked_at: 100, rows: [{ id: 'gmail', checked_at: 100 }] });
-    expect(codex.onFresh).toHaveBeenCalledTimes(1);
+    expect(codex.snapshot()).toMatchObject({ checked_at: 100, rows: [{ id: 'gmail', checked_at: 100 }], unlisted: false });
+    expect(codex.onRead).toHaveBeenCalledTimes(1);
     codex.state.now += CODEX_INTEGRATIONS_REFRESH_MS - 1;
     expect(codex.refresh()).toBeNull();
     codex.state.now++;
@@ -226,18 +231,26 @@ describe('Codex apps refresher', () => {
     await first;
   });
 
-  it('keeps the last rows through failed reads and warns once without details', async () => {
+  it('drops the rows when a read fails, tries again on the next call and warns once without details', async () => {
     const codex = refresher();
     await codex.refresh();
-    const held = codex.snapshot();
     codex.read.mockRejectedValue(new Error('sample-private-detail'));
-    for (let i = 0; i < 2; i++) {
-      codex.state.now += CODEX_INTEGRATIONS_REFRESH_MS;
-      await codex.refresh();
-    }
-    expect(codex.snapshot()).toBe(held);
-    expect(codex.onFresh).toHaveBeenCalledTimes(1);
+    codex.state.now += CODEX_INTEGRATIONS_REFRESH_MS;
+    await codex.refresh();
+    expect(codex.snapshot()).toBeNull();
+    expect(codex.onRead).toHaveBeenCalledTimes(2);
+    await codex.refresh();
+    expect(codex.read).toHaveBeenCalledTimes(3);
     expect(codex.warn.mock.calls).toEqual([['[integrations-report] codex read failed']]);
+    codex.read.mockResolvedValue(apps);
+    await codex.refresh();
+    expect(codex.snapshot()).toMatchObject({ rows: [{ id: 'gmail' }] });
+  });
+
+  it('knows nothing about services Codex does not list while its apps are off', async () => {
+    const codex = refresher({ read: async () => ({ config: { features: { apps: false } }, tools: [] }) });
+    await codex.refresh();
+    expect(codex.snapshot()).toMatchObject({ rows: [], unlisted: null });
   });
 
   it('reads nothing while the report is not wanted, and drops rows where Codex cannot run', async () => {
