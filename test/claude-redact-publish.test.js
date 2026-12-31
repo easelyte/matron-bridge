@@ -66,7 +66,7 @@ it('redacts complete multiline values before an assistant message is split', () 
   const session = { responseBuffer: 'token="first-line\n' + 'fixture-data\n'.repeat(1000) + 'last-line"', sendCallback: body => received.push(body) };
   const context = vm.createContext({ claudePublish: guard(), briefContextReport: () => null,
     recordConversationMessage() {}, applyFallbackTitle() {}, SERVER_LABEL: 'fixture', updateRoomName() {},
-    armReplyRef, settleReplyRef, sessionMessageModel, withMessageModel, replyTurnCauses: () => null, splitMessage: text => text.match(/.{1,80}/gs),
+    armReplyRef, settleReplyRef, sessionMessageModel, withMessageModel, replyTurnCauses: () => null, relayedForReply: () => null, splitMessage: text => text.match(/.{1,80}/gs),
   });
   vm.runInContext(sourceOf('flushResponse'), context);
   context.flushResponse(session);
@@ -80,7 +80,7 @@ it.each([...publicationRedactionCases, ...chatStrictLabelCases])('redacts struct
   const session = { responseBuffer: text, sendCallback: body => received.push(body) };
   const context = vm.createContext({ claudePublish: createClaudePublishGuard({ redact: createPublishRedactor({ env: {} }) }),
     briefContextReport: () => null, recordConversationMessage() {}, applyFallbackTitle() {}, SERVER_LABEL: 'fixture', updateRoomName() {},
-    armReplyRef, settleReplyRef, sessionMessageModel, withMessageModel, replyTurnCauses: () => null, splitMessage: value => [value],
+    armReplyRef, settleReplyRef, sessionMessageModel, withMessageModel, replyTurnCauses: () => null, relayedForReply: () => null, splitMessage: value => [value],
   });
   vm.runInContext(sourceOf('flushResponse'), context);
   context.flushResponse(session);
@@ -96,7 +96,7 @@ it.each(ordinaryEscapedJsonCases)('publishes $label and keeps edit-diff sources 
   const session = { responseBuffer: text, sendCallback: body => received.push(body) };
   const context = vm.createContext({ claudePublish: safe, briefContextReport: () => null,
     recordConversationMessage() {}, applyFallbackTitle() {}, SERVER_LABEL: 'fixture', updateRoomName() {},
-    armReplyRef, settleReplyRef, sessionMessageModel, withMessageModel, replyTurnCauses: () => null, splitMessage: value => [value],
+    armReplyRef, settleReplyRef, sessionMessageModel, withMessageModel, replyTurnCauses: () => null, relayedForReply: () => null, splitMessage: value => [value],
   });
   vm.runInContext(sourceOf('flushResponse'), context);
   context.flushResponse(session);

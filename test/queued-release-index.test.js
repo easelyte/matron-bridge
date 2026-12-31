@@ -68,7 +68,7 @@ describe('index.js queued-release retry driver', () => {
     expect(publishPromptReply).toHaveBeenCalledTimes(1);
     expect(publishPromptReply).toHaveBeenCalledWith('c', expect.objectContaining({
       kind: 'queued_release', prompt_id: 'pr_1', action: 'send',
-    }), { idemKey: SEND_IDEM });
+    }), expect.objectContaining({ idemKey: SEND_IDEM }));
   });
 
   it('early-returns via pendingCount() without allocating list() when nothing is pending', () => {
@@ -120,7 +120,7 @@ describe('index.js reconcileReleaseOutbox', () => {
     // emitRelease's write-ahead both target it — >=1 put with expired status).
     expect(put).toHaveBeenCalledWith('pr_1\0pr_1::0\0expired', expect.objectContaining({ action: 'expired', status: 'pending' }));
     // terminal expired release published with the deterministic idem_key…
-    expect(publishPromptReply).toHaveBeenCalledWith('c', expect.objectContaining({ action: 'expired', prompt_id: 'pr_1' }), { idemKey: EXPIRED_IDEM });
+    expect(publishPromptReply).toHaveBeenCalledWith('c', expect.objectContaining({ action: 'expired', prompt_id: 'pr_1' }), expect.objectContaining({ idemKey: EXPIRED_IDEM }));
     // …and NEVER the original send action.
     for (const call of publishPromptReply.mock.calls) {
       expect(call[1].action).not.toBe('send');
@@ -144,7 +144,7 @@ describe('index.js reconcileReleaseOutbox', () => {
     seam.reconcileReleaseOutbox();
 
     expect(put).toHaveBeenCalledWith('pr_1\0pr_1::0\0expired', expect.objectContaining({ action: 'expired', status: 'pending' }));
-    expect(publishPromptReply).toHaveBeenCalledWith('c', expect.objectContaining({ action: 'expired' }), { idemKey: EXPIRED_IDEM });
+    expect(publishPromptReply).toHaveBeenCalledWith('c', expect.objectContaining({ action: 'expired' }), expect.objectContaining({ idemKey: EXPIRED_IDEM }));
     expect(remove).not.toHaveBeenCalled(); // key === expiredKey -> skip removal
   });
 });
@@ -206,7 +206,7 @@ describe('index.js boot-reconcile deferral (F1 timing fix)', () => {
       seam.scheduleReleaseReconcile();
       seam.__timers.fire(); // no ack ever arrived -> reconcile expires the orphan
 
-      expect(publishPromptReply).toHaveBeenCalledWith('c', expect.objectContaining({ action: 'expired', prompt_id: 'pr_1' }), { idemKey: EXPIRED_IDEM });
+      expect(publishPromptReply).toHaveBeenCalledWith('c', expect.objectContaining({ action: 'expired', prompt_id: 'pr_1' }), expect.objectContaining({ idemKey: EXPIRED_IDEM }));
     } finally {
       cleanup();
     }
