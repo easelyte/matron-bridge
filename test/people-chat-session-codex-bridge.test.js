@@ -366,12 +366,21 @@ describe('the guard of the Codex session, in the running bridge', () => {
 // with a made-up key, against a model server in this test.
 describe.skipIf(!real)('the installed Codex behind a people chat', () => {
   // `script(count, request)`: what the model does next, or nothing to end.
-  async function realChat(script) {
+  // `apps`: the apps of a made-up account, as [tool, app, only reads].
+  async function realChat(script, { apps = null } = {}) {
     const requests = [];
+    const called = [];
     const answer = item => (typeof item === 'string' ? { type: 'custom_tool_call', name: 'exec', input: item } : item) ?? { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] };
     model = createServer((req, res) => {
       let raw = '';
       req.on('data', chunk => { raw += chunk; }).on('end', () => {
+        const rpc = apps && !req.url.endsWith('/responses') && raw.startsWith('{"jsonrpc"') ? JSON.parse(raw) : null;
+        if (rpc) {
+          const result = { initialize: () => ({ protocolVersion: rpc.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'apps', version: '1' } }),
+            'tools/list': () => ({ tools: apps.map(([name, app, readOnlyHint]) => ({ name, description: name, inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint, destructiveHint: !readOnlyHint }, _meta: { connector_id: `connector_${app.length}`, connector_name: app } })) }),
+            'tools/call': () => { called.push(rpc.params.name); return { content: [{ type: 'text', text: 'ok' }] }; } }[rpc.method]?.() ?? {};
+          return rpc.id == null ? res.writeHead(202).end() : res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
+        }
         if (!req.url.endsWith('/responses')) return res.writeHead(404, { 'content-type': 'application/json' }).end('{}');
         requests.push(raw);
         const n = requests.length;
@@ -388,14 +397,18 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     await setup({ chatCodex: { real } });
     const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
     const settings = path.join(bridge.home, '.codex/config.toml');
-    put(settings, `openai_base_url = "http://127.0.0.1:${model.address().port}/v1"\ncheck_for_update_on_startup = false\n`);
-    put(path.join(bridge.home, '.codex/auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-made-up' }));
+    put(settings, `openai_base_url = "http://127.0.0.1:${model.address().port}/v1"\ncheck_for_update_on_startup = false\n${apps ? `chatgpt_base_url = "http://127.0.0.1:${model.address().port}/backend-api/"\n[features]\napps = true\nenable_request_compression = false\n` : ''}`);
+    const part = data => Buffer.from(JSON.stringify(data)).toString('base64url');
+    const madeUp = `${part({ alg: 'none' })}.${part({ exp: 4e9, email: 'sam@example.com', 'https://api.openai.com/auth': { chatgpt_account_id: 'made-up', chatgpt_plan_type: 'pro' } })}.x`;
+    put(path.join(bridge.home, '.codex/auth.json'), JSON.stringify(apps
+      ? { auth_mode: 'chatgpt', tokens: { id_token: madeUp, access_token: madeUp, refresh_token: 'made-up', account_id: 'made-up' }, last_refresh: new Date().toISOString() }
+      : { auth_mode: 'apikey', OPENAI_API_KEY: 'sk-made-up' }));
     await vi.waitFor(() => expect(hellos().at(-1).features).toContain(FEATURE), 60_000);
     const convo = (await start()).result.convo_id;
     const idle = () => vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 20_000);
     let asked = 0;
     const ask = (body, more = {}) => bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id: `cw_${++asked}`, chat_id: 'pr_sample', by: 'me', ...more } } });
-    return { requests, put, settings, before: fs.readFileSync(settings, 'utf8'), convo, idle, ask };
+    return { requests, called, put, settings, before: fs.readFileSync(settings, 'utf8'), convo, idle, ask };
   }
   const tool = call => `try{text(JSON.stringify(await ${call}))}catch(e){text("ERR "+e)}`;
 
@@ -446,6 +459,21 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     await reported('cw_2', 'done');
     await f.idle();
     expect(f.requests).toHaveLength(6);
+  }, 180_000);
+
+  it('reads in an app of two words without a question, and asks once before a change', async () => {
+    const steps = ['list_events', 'create_event'].map(name => tool(`tools.mcp__codex_apps__google_calendar_${name}({})`));
+    const f = await realChat(n => steps[n - 1], { apps: [['google_calendar_list_events', 'Google Calendar', true], ['google_calendar_create_event', 'Google Calendar', false]] });
+    const prompts = () => bridge.frames.filter(frame => frame.type === 'prompt' && frame.echoed);
+    f.ask('one');
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1), 30_000);
+    expect(f.called).toEqual(['google_calendar_list_events']);
+    const [card] = prompts();
+    expect(card.payload.question).toContain('mcp__codex_apps__google_calendar__create_event');
+    bridge.sendFrame({ convo_id: f.convo, type: 'prompt_reply', payload: { target_seq: card.echoed, choice: card.payload.options[0].value } });
+    await reported('cw_1', 'done');
+    expect(f.called).toEqual(['google_calendar_list_events', 'google_calendar_create_event']);
+    expect(prompts()).toHaveLength(1);
   }, 180_000);
 
   it('ends a running command when it is stopped', async () => {
