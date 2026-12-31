@@ -206,6 +206,12 @@ describe('missions wiring', () => {
     expect(lines[1]).toContain('at most three open suggestions per project');
   });
 
+  it('gives both agents the same future-step guidance', () => {
+    const line = 'Use `mission_update` with `plan` for two to six steps after the current one, a few words each. When a milestone records a step, resend the list without it. Leave open-ended work unplanned.';
+    expect(claudeMd.split('\n')).toContain(line);
+    expect(codexMd.split('\n')).toContain(line);
+  });
+
   it('spec 2026-09-30: new and changed mission schemas', () => {
     // R10: anchor on the registration — missionToolName names the tools too.
     const slice = (from, to) => askUser.slice(askUser.indexOf(`server.tool(\n  '${from}',`), askUser.indexOf(`server.tool(\n  '${to}',`));
@@ -215,6 +221,7 @@ describe('missions wiring', () => {
     const update = slice('mission_update', 'mission_status');
     expect(update).toContain("health: z.enum(['on', 'risk', 'off', 'none']).optional()");
     expect(update).toContain("due: z.union([z.iso.date(), z.literal('none')]).optional()");
+    expect(update).toMatch(/plan: z\.array\(z\.object\(\{[\s\S]*?due: z\.iso\.date\(\)\.nullish\(\),\s*\}\)\)\.max\(8\)\.optional\(\)/);
     for (const [from, to] of [['mission_start', 'mission_create'], ['mission_create', 'milestone_post'], ['mission_status', 'mission_list']]) {
       expect(slice(from, to)).not.toMatch(/\b(?:health|due): z\./);
     }
