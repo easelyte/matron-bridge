@@ -1075,6 +1075,29 @@ describe('the guard of a people chat, in the running bridge', () => {
     expect(journal.posts.at(-1)).toMatchObject({ private: true, used: [{ kind: 'connector', name: 'gmail' }] });
   }, 60_000);
 
+  it('keeps to its limits with a service switched on for every chat of the computer', async () => {
+    const f = await chat({ chatClaude: { version: '2.1.400', check: 'pass' }, journalFeatures: { docs: true, integrations_settings_v1: true },
+      journalHello: { device_id: 7, integrations_settings: { rev: 1, services: [{ id: 'gmail', agent: 'claude', when: 'every_chat' }] } } });
+    // The chat has it, and its own guard still comes before the list of the service's tools.
+    const at = async (level, more) => {
+      journal.view.level = level;
+      const before = lines('heard').length;
+      f.ask(`${level} [[hold]]`, more);
+      await heard(before + 1);
+      const hooks = settingsOf(launches().at(-1)).hooks.PreToolUse.map(({ hooks: [hook] }) => JSON.stringify(hook));
+      expect([hooks[0].includes('people-chat-check'), hooks.some(hook => hook.includes('connector-gate'))]).toEqual([true, true]);
+      const may = [await f.guard('mcp__claude_ai_Gmail__search_threads'), await f.guard('mcp__claude_ai_Gmail__send_message'), await f.guard('Bash', { command: 'ls' })];
+      const reports = journal.reports.length;
+      f.release();
+      await vi.waitFor(() => expect(journal.reports.length).toBeGreaterThan(reports), 8000);
+      return may;
+    };
+    expect(await at('open')).toEqual(['goes on', 'ask', 'goes on']);
+    expect(await at('careful')).toEqual(['goes on', 'ask', 'ask']);
+    expect(await at('strict')).toEqual(['deny', 'deny', 'deny']);
+    expect(await at('open', { by: 'peer' })).toEqual(['deny', 'deny', 'deny']);
+  }, 60_000);
+
   it('asks its person every time, on the normal card', async () => {
     const f = await chat();
     journal.view.docs = [{ id: 'cd_1', doc_id: 'doc_1', share_id: 'sh_1', yours: true, can_edit: true, state: 'open', title: 'Launch plan', version: 3 }];
