@@ -37,9 +37,9 @@ function addRun(sessionId, suffix = 'abcd', started = now - 60_000) {
   }));
 }
 
-function load(sessions, { unreadable = false, openSync = fs.openSync } = {}) {
+function load(sessions, { unreadable = false, openSync = fs.openSync, readdirSync = fs.readdirSync } = {}) {
   const readProcessTable = vi.fn(() => (unreadable ? Object.assign([], { unreadable: true }) : [{ pid: 10, ppid: 1, args: 'claude' }]));
-  const codexOpenRuns = createCodexOpenRuns({ root, fsImpl: { ...fs, openSync }, isWrapperAlive: () => running, now: () => now });
+  const codexOpenRuns = createCodexOpenRuns({ root, fsImpl: { ...fs, openSync, readdirSync }, isWrapperAlive: () => running, now: () => now });
   const names = ['sessionsHoldingRestart', 'sessionWorkHold', 'sessionHasBackgroundWork', 'teardownSubagentTracking'];
   const fns = vm.runInNewContext(`${names.map(source).join('\n')}\n({ ${names.join(', ')} });`, {
     sessions: new Map(sessions.map((s) => [s.roomId, s])),
@@ -106,6 +106,12 @@ describe('a Codex run and its chat', () => {
     }
     running = false;
     expect((await dryRun(load([]).sessionsHoldingRestart)).body.holders).toEqual([]);
+  });
+
+  it('reports unreadable, and holds nothing, when the records cannot be listed', async () => {
+    addRun('chat');
+    const readdirSync = () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); };
+    expect((await dryRun(load([], { readdirSync }).sessionsHoldingRestart)).body).toMatchObject({ holders: [], unreadable: true, codexRuns: 0 });
   });
 
   it('gives GET /restart the count from the same records, whether the chat is live, busy or gone', async () => {

@@ -145,6 +145,27 @@ describe('open Codex runs', () => {
     expect(runs.all()).toEqual([]);
   });
 
+  it.each([['the root', () => root], ['one session folder', () => dirOf('chat-b')]])('says so when %s cannot be listed', (_name, blocked) => {
+    addRun('chat-a');
+    addRun('chat-b');
+    const { runs, fsImpl } = tracker();
+    const failWith = (code) => {
+      fsImpl.readdirSync = (dir, ...rest) => {
+        if (dir === blocked()) throw Object.assign(new Error(code), { code });
+        return fs.readdirSync(dir, ...rest);
+      };
+    };
+    failWith('EMFILE');
+    expect(runs.all().unreadable).toBe(true);
+    expect(runs.all()).toHaveLength(blocked() === root ? 0 : 1);
+    // Nothing there is a plain answer.
+    failWith('ENOENT');
+    expect(runs.all().unreadable).toBeUndefined();
+    fsImpl.readdirSync = fs.readdirSync;
+    expect(runs.all().unreadable).toBeUndefined();
+    expect(runs.all()).toHaveLength(2);
+  });
+
   it('counts a record it cannot read as open, within the caps, and reads it again later', () => {
     addRun('chat', { exitCode: 0 });
     const { runs, state, fsImpl } = tracker();

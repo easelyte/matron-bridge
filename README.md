@@ -405,9 +405,11 @@ the same holds, runs the same preflight, asks the same gate, warns every 30
 minutes and exits 75. The dry run's `gate` field is the gate's latest reason
 for holding a pending restart (null before it has been asked). A holder whose
 chat is gone has `roomId: null`. `codexRuns` is the number of open Codex runs,
-whether their chat is live or gone; a GET that answers 409 has it too. With a restart
-gate configured, `{"force": true}` in the POST body skips the gate for that
-request; sessions with work in flight still hold it.
+whether their chat is live or gone. `unreadable: true` means the bridge could
+not read the process list or a folder of Codex records, so work may be missing
+from `holders` and `codexRuns`. A GET that answers 409 has `codexRuns` and
+`unreadable` too. With a restart gate configured, `{"force": true}` in the POST
+body skips the gate for that request; sessions with work in flight still hold it.
 The routes take the operator token only, even with `MATRON_BRIDGE_API_AUTH=off`
 (a session token or the viewer key is refused), and answer 409 when the
 watcher is not running:

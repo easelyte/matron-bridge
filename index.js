@@ -13609,8 +13609,9 @@ async function restartGateHoldReason() {
 // pending answer, or input queued for delivery (including a message or media
 // frame still being delivered, before busy is set). All but a running turn use
 // the idle reaper's age cap; Codex runs have caps of their own. One
-// process-table read per call, shared by every live session. `unreadable` reports a failed `ps`: the verdict then rests on
-// the other signals alone.
+// process-table read per call, shared by every live session. `unreadable`
+// reports a failed `ps`, or a Codex record folder that could not be listed: the
+// verdict then rests on the other signals alone, and work may be missing.
 // An open Codex run holds even when its chat is gone (stopped, reaped, reset):
 // it still dies with the bridge's service. Such a holder has no session.
 function sessionsHoldingRestart() {
@@ -13644,7 +13645,7 @@ function sessionsHoldingRestart() {
   const orphans = openRuns.filter(r => !liveIds.has(r.sessionId)).length;
   const orphanHold = workHold({ codexRuns: orphans, idleSince: now, now });
   if (orphanHold) holders.push({ session: null, reason: orphanHold.reason });
-  return { holders, unreadable: !!table.unreadable, codexRuns: openRuns.length };
+  return { holders, unreadable: !!(table.unreadable || openRuns.unreadable), codexRuns: openRuns.length };
 }
 
 // Restart onto new code by itself — lib/code-update-restart.js has the

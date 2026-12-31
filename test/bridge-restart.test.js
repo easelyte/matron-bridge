@@ -265,7 +265,9 @@ describe('bridgeRestartResponse', () => {
     const args = { watcher: null, holds: () => ({ holders: [], unreadable: false, codexRuns: 2 }) };
     const get = await bridgeRestartResponse({ ...args, method: 'GET' });
     expect(get.status).toBe(409);
-    expect(get.body).toEqual({ error: expect.stringMatching(/watcher is not running/), codexRuns: 2 });
+    expect(get.body).toEqual({ error: expect.stringMatching(/watcher is not running/), codexRuns: 2, unreadable: false });
+    const blind = await bridgeRestartResponse({ method: 'GET', watcher: null, holds: () => ({ holders: [], unreadable: true, codexRuns: 0 }) });
+    expect(blind.body).toMatchObject({ codexRuns: 0, unreadable: true });
     expect((await bridgeRestartResponse({ ...args, method: 'POST' })).body).not.toHaveProperty('codexRuns');
   });
 
