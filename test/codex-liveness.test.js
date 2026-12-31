@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { isWrapperAlive, pastDeadline } from '../lib/codex-liveness.js';
 
 function currentStartTicks() {
@@ -24,6 +24,17 @@ describe('isWrapperAlive', () => {
       wrapperPid: process.pid,
       wrapperStartTicks: staleStartTicks,
     })).toBe(false);
+  });
+
+  it.skipIf(process.platform !== 'linux')('returns false for a zombie, whose pid and start ticks still match', () => {
+    const wrapperStartTicks = currentStartTicks();
+    const stat = fs.readFileSync(`/proc/${process.pid}/stat`, 'utf8');
+    const read = vi.spyOn(fs, 'readFileSync').mockReturnValue(stat.replace(/\) \S /, ') Z '));
+    try {
+      expect(isWrapperAlive({ wrapperPid: process.pid, wrapperStartTicks })).toBe(false);
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('returns false when the pid is dead', () => {

@@ -312,6 +312,25 @@ describe('workHold', () => {
     }
   });
 
+  it('holds on open Codex runs however long the chat has been idle, after subagents and before children', () => {
+    expect(workHold({ codexRuns: 1, idleSince: T0, now: T0 })).toEqual({ reason: '1 Codex run still open' });
+    expect(workHold({ codexRuns: 2, children: [{ pid: 1, args: 'sleep 60' }], idleSince: T0, now: T0 }))
+      .toEqual({ reason: '2 Codex runs still open' });
+    expect(workHold({ codexRuns: 1, subagentCount: 1, idleSince: T0, now: T0 }))
+      .toEqual({ reason: '1 subagent still running' });
+    expect(workHold({ codexRuns: 1, subagentCount: 1, idleSince: T0 - 2 * WORK_HOLD_MAX_MS, now: T0 }))
+      .toEqual({ reason: '1 Codex run still open' });
+    for (const codexRuns of [0, null, undefined]) expect(workHold({ codexRuns, idleSince: T0, now: T0 })).toBeNull();
+  });
+
+  it('names a pending answer only when nothing else is running', () => {
+    const waiting = { awaitingAnswer: true, idleSince: T0, now: T0 };
+    expect(workHold(waiting)).toEqual({ reason: 'waiting for an answer' });
+    for (const work of [{ busy: true }, { queuedInput: true }, { subagentCount: 1 }, { codexRuns: 1 }, { children: [{ pid: 1, args: 'sleep 60' }] }]) {
+      expect(workHold({ ...waiting, ...work }).reason).not.toBe('waiting for an answer');
+    }
+  });
+
   it('caps at eight hours and leases the host marker fifteen minutes at a time', () => {
     expect(WORK_HOLD_MAX_MS).toBe(8 * 3600 * 1000);
     expect(WORK_HOLD_LEASE_MS).toBe(15 * 60 * 1000);

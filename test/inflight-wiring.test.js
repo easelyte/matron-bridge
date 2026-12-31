@@ -206,6 +206,7 @@ describe('background work markers in the bridge', () => {
     workHold, liveWorkChildren, MCP_SERVER_SIGNATURES: MCP, Date,
     sessionChildPid: (s) => s.pid ?? null,
     readProcessTable: () => [],
+    codexOpenRuns: { forSession: () => [] },
     ...extra,
   });
   const live = (table) => Object.assign([], table);
