@@ -257,8 +257,8 @@ describe('integrations report', () => {
     expect(/publishIntegrationsReport\(\);\s+codexIntegrations\.refresh\(\);/.test(index)).toBe(true);
     expect(index.includes('read: () => readCodexApps({ cwd: DEFAULT_WORKDIR })')).toBe(true);
     expect(index.includes('codex: codexIntegrations.snapshot(),')).toBe(true);
-    expect(/onLoginComplete: s => \{\s+void refreshCodexMetadata\(s, \{ force: true \}\);\s+codexIntegrations\.refresh\(\{ force: true \}\);/.test(index)).toBe(true);
-    expect(index.includes("logout\\b/i.test(text.trim())) codexIntegrations.refresh({ force: true });")).toBe(true);
+    expect(index.includes('onLogout: () => codexIntegrations.loginChanged(),')).toBe(true);
+    expect(/onLoginComplete: s => \{\s+void refreshCodexMetadata\(s, \{ force: true \}\);\s+codexIntegrations\.loginChanged\(\);/.test(index)).toBe(true);
     expect(index.includes("readIntegrationsState(() => fs.readFileSync(INTEGRATIONS_STATE_FILE, 'utf8'))")).toBe(true);
     expect(index.includes('atomicWriteFileSync(INTEGRATIONS_STATE_FILE, JSON.stringify(integrationsReport.snapshot()), { mode: 0o600 })')).toBe(true);
     expect(index.includes('integrationsReport.requiredSecrets.filter((name) => MCP_SECRET_STORE.has(name))')).toBe(true);

@@ -87,6 +87,12 @@ describe('Codex service rows', () => {
     expect(rows([draft], undefined, [])).toEqual([]);
   });
 
+  it('uses Codex\'s name for an app whose tools do not carry one', () => {
+    const { connector_name: _name, ...meta } = draft._meta;
+    const list = [{ id: 'connector_Gmail', runtimeName: 'Gmail', enabled: true, callable: true }];
+    expect(rows([read, { ...draft, _meta: meta }], undefined, list)).toMatchObject([{ id: 'gmail', name: 'Gmail', access: 'write' }]);
+  });
+
   it('ignores tools the model is never offered', () => {
     const only = (visibility) => ({ ...draft, _meta: { ...draft._meta, ui: { visibility } } });
     expect(rows([read, only(['app'])])[0]).toMatchObject({ access: 'read' });
@@ -261,12 +267,31 @@ describe('Codex apps refresher', () => {
     expect(codex.snapshot()).toMatchObject({ rows: [{ id: 'gmail' }] });
   });
 
-  it('reads again at once after a login change', async () => {
+  it('drops the rows at once on a login change and reads again, even offline', async () => {
     const codex = refresher();
     await codex.refresh();
     codex.read.mockResolvedValue({ apps: [], config: {}, tools: [] });
-    await codex.refresh({ force: true });
+    const reading = codex.loginChanged();
+    expect(codex.snapshot()).toBeNull();
+    expect(codex.onRead).toHaveBeenCalledTimes(2);
+    await reading;
     expect(codex.snapshot()).toEqual({ checked_at: 100, rows: [] });
+    codex.state.enabled = false;
+    expect(codex.loginChanged()).toBeNull();
+    expect(codex.snapshot()).toBeNull();
+  });
+
+  it('discards a read the login changed under and starts another', async () => {
+    const finish = [];
+    const codex = refresher({ read: () => new Promise((resolve) => { finish.push(resolve); }) });
+    codex.refresh();
+    await Promise.resolve();
+    codex.loginChanged();
+    finish[0](apps);
+    await vi.waitFor(() => expect(finish).toHaveLength(2));
+    expect(codex.snapshot()).toBeNull();
+    finish[1]({ apps: [], config: {}, tools: [] });
+    await vi.waitFor(() => expect(codex.snapshot()).toEqual({ checked_at: 100, rows: [] }));
   });
 
   it('reads nothing while the report is not wanted, and drops rows where Codex cannot run', async () => {
@@ -276,8 +301,9 @@ describe('Codex apps refresher', () => {
     codex.state.enabled = true;
     await codex.refresh();
     codex.state.available = false;
-    expect(codex.refresh()).toBeNull();
+    for (let i = 0; i < 2; i++) expect(codex.refresh()).toBeNull();
     expect(codex.snapshot()).toBeNull();
+    expect(codex.onRead).toHaveBeenCalledTimes(2);
     expect(codex.read).toHaveBeenCalledTimes(1);
   });
 });

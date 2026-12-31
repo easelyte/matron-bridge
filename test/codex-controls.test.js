@@ -72,6 +72,14 @@ describe('Codex native controls', () => {
     await h.run('/login cancel'); expect(h.session.codex.rpc).toHaveBeenCalledWith('account/login/cancel', { loginId: 'login' });
     await h.run('/logout'); expect(h.session.codex.rpc).toHaveBeenCalledWith('account/logout'); expect(h.opts.send).not.toHaveBeenCalled();
   });
+  it('says a login ended only when Codex logged out', async () => {
+    const h = setup(); h.opts.onLogout = vi.fn();
+    h.session.busy = true; await h.run('/logout');
+    h.session.busy = false; h.session.codex.rpc.mockRejectedValueOnce(new Error('no')); await h.run('/logout');
+    expect(h.opts.onLogout).not.toHaveBeenCalled();
+    h.session.codex.rpc.mockResolvedValue({}); await h.run('/logout');
+    expect(h.opts.onLogout).toHaveBeenCalledTimes(1);
+  });
   it('explains where to enter the code and replaces an old attempt before publishing a new one', async () => {
     const h = setup(); h.session._codexLoginId = 'old';
     h.session.codex.rpc.mockResolvedValue({ loginId: 'new', verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'ABCD-1234' });

@@ -63,7 +63,8 @@ describe('integrations report from a running bridge', () => {
     }
   }, 30000);
 
-  it('adds what Codex can reach once it has read it', async () => {
+  // The bridge does not run Codex on Windows.
+  it.skipIf(process.platform === 'win32')('adds what Codex can reach once it has read it', async () => {
     const bridge = await boot({ connectors: true });
     try {
       await expect.poll(() => codexRows(reports(bridge).at(-1))?.map((row) => [row.id, row.connected, row.access]),
