@@ -24,7 +24,8 @@ afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
 
 const call = (tool_name, tool_input = {}, more = {}) => claudeCall({ tool_name, tool_input, cwd: folder, ...more });
 const judge = (what, state = {}) => decide(what, { level: 'open', by: 'peer', docs: [], peer: 'Priya', kind: 'claude', home, own: [folder], folder, received, ...state });
-const REASON = 'This was Priya\'s request, so I can only work with documents and files. Ask me yourself if you want more.';
+const ONLY = 'only documents and files: no commands, no web, no other tools. When something needs more, say so in plain words. Never suggest a restart, a flag or a browser: none of them changes it.';
+const REASON = `This was Priya's request, so this chat allows ${ONLY} Your user can ask for more themselves.`;
 const tool = (name, input) => call(`mcp__ask-user__${name}`, input);
 
 const REFUSED = [
@@ -98,18 +99,32 @@ describe('a turn on the other person\'s request', () => {
 
 it('without a level it knows, a chat allows the least', () => {
   for (const level of [undefined, null, '', 'Open', 'full', 'strict', 1, ['open']]) {
-    expect(judge(call('Bash', { command: 'ls' }), { level, by: undefined }), String(level)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('only work with documents and files') });
+    expect(judge(call('Bash', { command: 'ls' }), { level, by: undefined }), String(level)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('only documents and files') });
     expect(judge(call('Read', { file_path: 'plan.txt' }), { level, by: undefined }).decision).toBe('allow');
     expect(judge(tool('docs_edit'), { level }), String(level)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('requests from Priya') });
   }
 });
 
-const OWN = 'In this chat I can only work with documents and files. Ask me in another chat if you want more.';
+const OWN = `This chat allows ${ONLY} For more, your user can ask in another chat.`;
+// What Codex 0.177.1 and 0.180 can list, with the names their hook gets.
+const CODEX_TOOLS = [
+  ['Bash', { command: 'ls' }], ['write_stdin', { session_id: 1, chars: 'ls\n' }], ['view_image', { path: 'plan.png' }], ['update_plan', {}], ['web_search', {}], ['web__run', {}], ['image_generation', {}],
+  ['apply_patch', { command: '*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch' }], ['apply_patch', { command: '*** Begin Patch\n*** Update File: ../../secret.txt\n@@\n-secret\n+x\n*** End Patch' }],
+  ['list_mcp_resources', {}], ['list_mcp_resource_templates', {}], ['list_mcp_resources', { server: 'ask-user' }], ...['ask-user', 'show-file', 'linear', 'codex_apps', 'docs_read', ''].map(server => ['read_mcp_resource', { server, uri: 'docs_read' }]),
+  ...['spawn_agent', 'send_message', 'followup_task', 'wait_agent', 'interrupt_agent', 'list_agents'].flatMap(name => [[name, {}], [`collaboration${name}`, {}]]),
+  ['list_agent_models', {}], ['clockcurr_time', {}], ['clocksleep', {}], ['request_user_input', {}], ['request_user_input_async', {}], ['send_message_to_user_async', {}],
+  ['exec', { command: 'text(1)' }], ['tool_search', {}], ['request_permissions', {}], ['mcp__codex_apps__gmail_search', {}], ['mcp__linear__list', {}], ['mcp__ask_user__item_list', {}], ['docs_read', {}], ['a_new_tool', { path: 'plan.txt' }],
+];
 describe('a chat at its strictest', () => {
   const strict = (what, state = {}) => judge(what, { level: 'strict', by: undefined, ...state });
   it.each(REFUSED.filter(([name]) => name))('refuses %s %j to its own person', (name, input) => {
     expect(strict(call(name, input))).toEqual({ decision: 'deny', reason: OWN, used: [] });
     expect(strict(call(name, input, { agent_id: 'a1' })).decision).toBe('deny');
+  });
+  it.each(CODEX_TOOLS)('refuses %s %j of Codex, whoever asked', (tool_name, tool_input) => {
+    const what = codexCall({ tool_name, tool_input, cwd: folder });
+    expect(strict(what, { kind: 'codex' })).toEqual({ decision: 'deny', reason: OWN, used: [] });
+    expect(judge(what, { level: 'careful', kind: 'codex' })).toEqual({ decision: 'deny', reason: REASON, used: [] });
   });
   it('has the documents and the folder, also with Codex, and nothing on the other person\'s request', () => {
     const allowed = [...['docs_create', 'chat_post', 'chat_read'].map(name => tool(name)), tool('docs_edit', { doc_id: 'doc_1' }), call('Write', { file_path: 'a.txt' }), call('Read', { file_path: 'plan.txt' })];

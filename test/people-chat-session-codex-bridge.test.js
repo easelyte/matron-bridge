@@ -679,6 +679,7 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     expect(theirs).toContain('mcp__ask_userchat_post');
     // A sub-agent is refused by the guard's hook.
     expect(f.requests[4]).toMatch(/blocked by PreToolUse hook: This was Priya's request/);
+    expect(f.requests[1]).toContain('this chat allows only documents and files');
     expect(names(f.requests[5])).toEqual(own);
     expect(fs.existsSync(path.join(folder(), 'made'))).toBe(false);
   }, 180_000);
