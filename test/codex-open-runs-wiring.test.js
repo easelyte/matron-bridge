@@ -37,9 +37,9 @@ function addRun(sessionId, suffix = 'abcd') {
   }));
 }
 
-function load(sessions, { unreadable = false } = {}) {
+function load(sessions, { unreadable = false, openSync = fs.openSync } = {}) {
   const readProcessTable = vi.fn(() => (unreadable ? Object.assign([], { unreadable: true }) : [{ pid: 10, ppid: 1, args: 'claude' }]));
-  const codexOpenRuns = createCodexOpenRuns({ root, isWrapperAlive: () => running, now: () => now });
+  const codexOpenRuns = createCodexOpenRuns({ root, fsImpl: { ...fs, openSync }, isWrapperAlive: () => running, now: () => now });
   const names = ['sessionsHoldingRestart', 'sessionWorkHold', 'sessionHasBackgroundWork', 'teardownSubagentTracking'];
   const fns = vm.runInNewContext(`${names.map(source).join('\n')}\n({ ${names.join(', ')} });`, {
     sessions: new Map(sessions.map((s) => [s.roomId, s])),
@@ -62,9 +62,9 @@ describe.each([false, true])('a detached Codex run holds a restart (unreadable p
     addRun('chat');
     const session = chat();
     const { sessionsHoldingRestart } = load([session], { unreadable });
-    expect(sessionsHoldingRestart()).toEqual({ holders: [{ session, reason: '1 Codex run still open' }], unreadable });
+    expect(sessionsHoldingRestart()).toEqual({ holders: [{ session, reason: '1 Codex run still open' }], unreadable, codexRuns: 1 });
     running = false;
-    expect(sessionsHoldingRestart()).toEqual({ holders: [], unreadable });
+    expect(sessionsHoldingRestart()).toEqual({ holders: [], unreadable, codexRuns: 0 });
   });
 
   it('counts as background work after a turn, for the marker and the lease', () => {
@@ -113,18 +113,18 @@ describe('a Codex run and its chat', () => {
     addRun('busy');
     addRun('gone');
     const { sessionsHoldingRestart, codexOpenRuns } = load([chat(), chat({ roomId: 'room-2', claudeSessionId: 'busy', busy: true })]);
-    const get = () => bridgeRestartResponse({
-      method: 'GET', watcher: { requested: null }, holds: sessionsHoldingRestart, codexRuns: () => codexOpenRuns.all().length,
-    });
+    const get = () => dryRun(sessionsHoldingRestart);
+    const scan = vi.spyOn(codexOpenRuns, 'all');
+    const perChat = vi.spyOn(codexOpenRuns, 'forSession');
     const { body } = await get();
     expect(body.codexRuns).toBe(3);
     expect(body.holders).toHaveLength(3);
+    // One scan decides both, so they cannot disagree.
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(perChat).not.toHaveBeenCalled();
     running = false;
     expect((await get()).body.codexRuns).toBe(0);
 
-    const at = index.indexOf("if (url.pathname === '/restart') {");
-    const route = index.slice(at, index.indexOf("if (req.method !== 'POST') {", at));
-    expect(route).toContain('codexRuns: () => codexOpenRuns.all().length,');
     expect(index).toContain('const codexOpenRuns = createCodexOpenRuns({ root: codexSinksRoot() });');
   });
 });
@@ -141,6 +141,15 @@ describe('the run records at teardown', () => {
     running = false;
     teardownSubagentTracking(session);
     expect(sink()).toBe(false);
+  });
+
+  it('stay when the record cannot be read', () => {
+    addRun('chat');
+    const session = chat({ alive: false });
+    const { teardownSubagentTracking, codexOpenRuns } = load([session], { openSync: () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); } });
+    expect(codexOpenRuns.all()).toHaveLength(1);
+    teardownSubagentTracking(session);
+    expect(sink()).toBe(true);
   });
 
   it('go at once when no run is open', () => {

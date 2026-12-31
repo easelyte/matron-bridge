@@ -13587,6 +13587,9 @@ async function restartGateHoldReason() {
 function sessionsHoldingRestart() {
   const live = [...sessions.values()].filter(s => s.alive);
   const table = live.length ? readProcessTable() : [];
+  // One scan for the whole decision, so a run that appears meanwhile is not
+  // missed by one half of it and discarded by the other.
+  const openRuns = codexOpenRuns.all();
   const now = Date.now();
   const holders = [];
   for (const s of live) {
@@ -13594,13 +13597,14 @@ function sessionsHoldingRestart() {
     const awaitingAnswer = !!(s.pendingInteractivePrompt || s.pendingUnclassifiedPrompt || s.waitingForAnswer);
     const queuedInput = (s.queuedMessages?.length > 0) || (s._resumeOutbox?.length > 0) || !!s._awaitingInputReady
       || hasInflightInput(s);
+    const codexRuns = openRuns.filter(r => r.sessionId === s.claudeSessionId).length;
     // A quiet tool call can outlast the age cap without ending its turn.
     // Subagent tracking, Codex runs and queued input survive a failed ps read.
     const hold = s.busy
       ? { reason: 'turn in progress' }
       : table.unreadable
-        ? workHold({ subagentCount: s.subagentConvos?.runningCount() ?? 0, codexRuns: codexOpenRuns.forSession(s.claudeSessionId).length, idleSince: last, now, awaitingAnswer, queuedInput })
-        : sessionWorkHold(s, last, now, table, { awaitingAnswer, queuedInput });
+        ? workHold({ subagentCount: s.subagentConvos?.runningCount() ?? 0, codexRuns, idleSince: last, now, awaitingAnswer, queuedInput })
+        : sessionWorkHold(s, last, now, table, { awaitingAnswer, queuedInput, codexRuns });
     if (hold) {
       holders.push({ session: s, reason: hold.reason });
       debug(`[code-update] ${s.roomId} holds the update: ${hold.reason}`);
@@ -13608,10 +13612,10 @@ function sessionsHoldingRestart() {
   }
   // The runs of a live chat were counted above.
   const liveIds = new Set(live.map(s => s.claudeSessionId));
-  const orphans = codexOpenRuns.all().filter(r => !liveIds.has(r.sessionId)).length;
+  const orphans = openRuns.filter(r => !liveIds.has(r.sessionId)).length;
   const orphanHold = workHold({ codexRuns: orphans, idleSince: now, now });
   if (orphanHold) holders.push({ session: null, reason: orphanHold.reason });
-  return { holders, unreadable: !!table.unreadable };
+  return { holders, unreadable: !!table.unreadable, codexRuns: openRuns.length };
 }
 
 // Restart onto new code by itself — lib/code-update-restart.js has the
@@ -16665,7 +16669,6 @@ const apiServer = createServer(async (req, res) => {
         watcher: codeUpdateWatcher,
         holds: sessionsHoldingRestart,
         gateHold: restartGateHoldReason,
-        codexRuns: () => codexOpenRuns.all().length,
       });
       res.writeHead(r.status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(r.body));
@@ -18601,14 +18604,14 @@ function readProcessTable() {
 // descendant of its claude process that is not one of its configured MCP
 // servers — a tool call, a background task — or a running subagent, or an
 // open Codex run), null when the idle clock should rule. See lib/work-hold.js.
-function sessionWorkHold(session, last, now, table, { awaitingAnswer = false, queuedInput = false } = {}) {
+function sessionWorkHold(session, last, now, table, { awaitingAnswer = false, queuedInput = false, codexRuns = codexOpenRuns.forSession(session.claudeSessionId).length } = {}) {
   return workHold({
     busy: !!session.busy,
     children: liveWorkChildren(sessionChildPid(session), table, MCP_SERVER_SIGNATURES),
     idleSince: last,
     now,
     subagentCount: session.subagentConvos?.runningCount() ?? 0,
-    codexRuns: codexOpenRuns.forSession(session.claudeSessionId).length,
+    codexRuns,
     awaitingAnswer,
     queuedInput,
   });

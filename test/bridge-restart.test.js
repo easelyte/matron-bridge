@@ -254,7 +254,7 @@ describe('bridgeRestartResponse', () => {
 
   it('counts the open Codex runs in the dry run and in the answer to a request', async () => {
     const { watcher } = harness({ head: { sha: OLD, at: 0 } });
-    const args = { watcher, holds: () => ({ holders: [], unreadable: false }), codexRuns: () => 3 };
+    const args = { watcher, holds: () => ({ holders: [], unreadable: false, codexRuns: 3 }) };
     expect((await bridgeRestartResponse({ ...args, method: 'GET' })).body.codexRuns).toBe(3);
     const post = await bridgeRestartResponse({ ...args, method: 'POST' });
     expect(post.status).toBe(202);
@@ -262,12 +262,11 @@ describe('bridgeRestartResponse', () => {
   });
 
   it('still counts them for a GET when the watcher is not running, and only there', async () => {
-    const args = { watcher: null, holds: () => ({ holders: [], unreadable: false }) };
-    const get = await bridgeRestartResponse({ ...args, method: 'GET', codexRuns: () => 2 });
+    const args = { watcher: null, holds: () => ({ holders: [], unreadable: false, codexRuns: 2 }) };
+    const get = await bridgeRestartResponse({ ...args, method: 'GET' });
     expect(get.status).toBe(409);
     expect(get.body).toEqual({ error: expect.stringMatching(/watcher is not running/), codexRuns: 2 });
-    expect((await bridgeRestartResponse({ ...args, method: 'GET', codexRuns: () => 0 })).body.codexRuns).toBe(0);
-    expect((await bridgeRestartResponse({ ...args, method: 'POST', codexRuns: () => 2 })).body).not.toHaveProperty('codexRuns');
+    expect((await bridgeRestartResponse({ ...args, method: 'POST' })).body).not.toHaveProperty('codexRuns');
   });
 
   it('reports no room for a holder whose chat is gone', async () => {

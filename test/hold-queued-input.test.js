@@ -38,7 +38,7 @@ describe.each([false, true])('queued input holds a restart (unreadable process t
   it.each(pending)('holds an idle live session with %s', (field, value) => {
     const session = { roomId: 'room', alive: true, busy: false, lastActivity: T0, [field]: value };
     expect(restartHolds(session, unreadable)).toEqual({
-      holders: [{ session, reason: 'input queued for delivery' }], unreadable,
+      holders: [{ session, reason: 'input queued for delivery' }], unreadable, codexRuns: 0,
     });
   });
 
@@ -49,12 +49,12 @@ describe.each([false, true])('queued input holds a restart (unreadable process t
     ['queuedMessages', undefined],
   ])('does not hold an idle session with empty or absent %s', (field, value) => {
     const session = { roomId: 'room', alive: true, busy: false, lastActivity: T0, [field]: value };
-    expect(restartHolds(session, unreadable)).toEqual({ holders: [], unreadable });
+    expect(restartHolds(session, unreadable)).toEqual({ holders: [], unreadable, codexRuns: 0 });
   });
 
   it.each(pending)('releases %s at the age cap', (field, value) => {
     const session = { roomId: 'room', alive: true, busy: false, lastActivity: T0 - WORK_HOLD_MAX_MS, [field]: value };
-    expect(restartHolds(session, unreadable)).toEqual({ holders: [], unreadable });
+    expect(restartHolds(session, unreadable)).toEqual({ holders: [], unreadable, codexRuns: 0 });
   });
 });
 

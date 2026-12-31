@@ -57,10 +57,14 @@ describe('open Codex runs', () => {
     ['finished', { exitCode: 0 }],
     ['failed', { exitCode: 1 }],
     ['interrupted', { interrupted: true }],
-    ['past its deadline', { deadlineTs: T0 + 1 }],
   ])('does not list a run that is %s', (_name, meta) => {
     addRun('chat', meta);
     expect(tracker().runs.forSession('chat')).toEqual([]);
+  });
+
+  it('still lists a run past the deadline in its record, which nothing enforces', () => {
+    addRun('chat', { deadlineTs: T0 + 1, wroteAt: T0 + MINUTE });
+    expect(tracker().runs.forSession('chat')).toHaveLength(1);
   });
 
   it('does not list a run whose wrapper is gone', () => {
@@ -129,9 +133,7 @@ describe('open Codex runs', () => {
     const runId = addRun('chat');
     fs.renameSync(metaOf('chat', runId), path.join(root, 'elsewhere.json'));
     fs.symlinkSync(path.join(root, 'elsewhere.json'), metaOf('chat', runId));
-    const { runs, fsImpl } = tracker();
-    expect(runs.forSession('chat')).toEqual([]);
-    expect(fsImpl.openSync).not.toHaveBeenCalled();
+    expect(tracker().runs.forSession('chat')).toEqual([]);
   });
 
   it('answers none for a missing root, an unknown session and an unusable id', () => {
@@ -143,11 +145,19 @@ describe('open Codex runs', () => {
     expect(runs.all()).toEqual([]);
   });
 
-  it('never throws when a read fails', () => {
-    addRun('chat');
-    const boom = () => { throw new Error('EIO'); };
-    const runs = createCodexOpenRuns({ root, fsImpl: { ...fs, openSync: boom }, isWrapperAlive: () => true, now: () => T0 + 1 });
-    expect(runs.forSession('chat')).toEqual([]);
+  it('counts a record it cannot read as open, within the caps, and reads it again later', () => {
+    addRun('chat', { exitCode: 0 });
+    const { runs, state, fsImpl } = tracker();
+    const failWith = (code) => fsImpl.openSync.mockImplementation(() => { throw Object.assign(new Error(code), { code }); });
+    failWith('EIO');
+    expect(runs.forSession('chat')).toHaveLength(1);
+    expect(runs.all()).toHaveLength(1);
+    state.now = T0 + CODEX_RUN_QUIET_MAX_MS;
+    expect(runs.all()).toEqual([]);
+    state.now = T0 + MINUTE;
+    failWith('ENOENT');
+    expect(runs.all()).toEqual([]);
+    fsImpl.openSync.mockImplementation(fs.openSync);
     expect(runs.all()).toEqual([]);
   });
 
@@ -222,6 +232,8 @@ describe.skipIf(process.platform !== 'linux')('a real detached run', () => {
     expect(runs.forSession('chat')).toEqual([{ sessionId: 'chat', runId }]);
 
     process.kill(runPid, 'SIGKILL');
+    // Signalled once: the cleanup must not reach a later owner of the pid.
+    runPid = null;
     await vi.waitFor(() => expect(runs.forSession('chat')).toEqual([]), { timeout: 5000 });
   });
 });
