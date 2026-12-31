@@ -58,6 +58,15 @@ describe('agent handoff persistence', () => {
     });
   });
 
+  it('gives an empty state for a session the bridge has no record of', () => {
+    for (const missing of [null, undefined]) {
+      expect(getPersistedAgentState(missing, 'claude', 0)).toMatchObject({
+        sessionId: null, historyCursor: 0, model: null, mcpExtras: [], turnCount: 0,
+      });
+      expect(getPersistedAgentState(missing, 'codex', 0).sessionId).toBeNull();
+    }
+  });
+
   it('treats pre-agent persistence entries as Claude sessions', () => {
     expect(getPersistedAgentState({ sessionId: 'legacy-claude' }, 'claude', 0).sessionId)
       .toBe('legacy-claude');
