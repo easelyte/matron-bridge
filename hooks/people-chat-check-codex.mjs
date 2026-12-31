@@ -25,7 +25,7 @@ async function ask(path, body) {
     ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(REQUEST_MS),
   });
   if (res.status === 401) warnIfNoApiHeaderFile(value('--auth'));
-  return res.ok ? res.json() : null;
+  return res.ok ? res.json() : res.status === 404 && !body ? { answered: true, message: 'Your user stopped this.' } : null;
 }
 
 async function main() {

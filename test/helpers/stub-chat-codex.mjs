@@ -148,6 +148,7 @@ export async function runChatCodex(dir) {
       return { turn: { id: current } };
     },
     'turn/steer': ({ input, additionalContext = {} }) => { hear(input.map(block => block.text).join('\n'), additionalContext); return { turnId: turn }; },
+    'thread/backgroundTerminals/clean': ({ threadId }) => { note('cleaned', threadId === thread.id); return {}; },
     'turn/interrupt': ({ turnId }) => { setImmediate(() => end(turnId, 'interrupted')); return {}; },
   };
   createInterface({ input: process.stdin }).on('line', line => {

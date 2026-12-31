@@ -4576,6 +4576,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   if (peopleChat) {
     // What is typed into a running command counts as a command.
     session.leftRunning = codexChat.watchBackground(codex, command => { void chatTurns.check(session, { tool: 'other', cwd, command }).catch(() => {}); });
+    codexChat.watchStop(codex, () => permissionRegistry.withdraw(roomId));
     codex.on('turn-refused', reason => { session._codexTurnRefusal = codexChat.refusedWords(reason); });
   }
 
@@ -12695,7 +12696,7 @@ function journalOnPromptReply(session, answer, { seq, convoId: replyConvoId, sen
   }
   if (label == null) {
     console.warn(`[journal-input] prompt_reply with no resolvable pending prompt for convo=${journalConvoIdFor(session)}`);
-    journalPublishNotice(journalConvoIdFor(session), "Nothing to answer right now — there's no open prompt in this session.");
+    journalPublishNotice(journalConvoIdFor(session), NO_OPEN_PROMPT);
   }
 }
 
@@ -13242,6 +13243,8 @@ function permissionNote(session) {
   return session.bypassMode ? ' · ⚠️ permissions bypassed' : ' · 🛡 auto permissions';
 }
 
+const NO_OPEN_PROMPT = "Nothing to answer right now — there's no open prompt in this session.";
+
 // A perm:<id>:<verdict> tap (permission card). The registry is the source of
 // truth — a tap on an expired or already-answered card is an informative
 // no-op, never a crash. "Always" allowlists the tool for the SESSION (in
@@ -13254,7 +13257,7 @@ function answerPermissionFromButton(session, requestId, verdict, sendReply) {
   // originating room can still answer it.
   const result = permissionRegistry.answer(requestId, verdict, session.roomId);
   if (!result) {
-    sendReply('That permission request has expired or was already answered.');
+    sendReply(session.peopleChat && session.agent === AGENT_CODEX ? NO_OPEN_PROMPT : 'That permission request has expired or was already answered.');
     return;
   }
   if (verdict === 'always') {

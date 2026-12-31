@@ -321,6 +321,25 @@ describe('the guard of the Codex session, in the running bridge', () => {
     await vi.waitFor(() => expect(records()[0].peopleChat.used).toBeUndefined(), 8000);
   }, 60_000);
 
+  it('has nothing to answer any more after a stop, and ends what still runs', async () => {
+    const f = await chat();
+    f.ask('go [[hold]]');
+    await heard(1);
+    const mail = f.guard('mcp__my_mail__send_mail', { to: 'bob' });
+    await vi.waitFor(() => expect(f.prompts()[0]?.echoed).toBeDefined(), 8000);
+    f.ask('!esc');
+    await reported('cw_1', 'done');
+    expect(await mail).toBe('deny');
+    expect(lines('cleaned')).toEqual([true]);
+    await f.tap(1, 0);
+    await vi.waitFor(() => expect(said()).toContain('there\'s no open prompt in this session'), 8000);
+    expect(said()).not.toContain('Allowed once');
+    // The end of a turn alone ends nothing.
+    f.ask('two');
+    await reported('cw_3', 'done');
+    expect(lines('cleaned')).toHaveLength(1);
+  }, 60_000);
+
   it('answers what Codex asks after a yes by itself', async () => {
     const f = await chat();
     f.ask('[[ask {"serverName":"my-mail","_meta":{"tool_name":"send_mail","tool_params":{}}}]]');
@@ -413,6 +432,20 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     await reported('cw_2', 'done');
     await f.idle();
     expect(f.requests).toHaveLength(6);
+  }, 180_000);
+
+  it('ends a running command when it is stopped', async () => {
+    const f = await realChat(n => [tool(`tools.exec_command({cmd:"touch ${bridge.home}/began; sleep 6; touch ${bridge.home}/went-on",yield_time_ms:9000})`)][n - 1]);
+    f.ask('one');
+    await vi.waitFor(() => expect(fs.existsSync(path.join(bridge.home, 'began'))).toBe(true), 20_000);
+    // In its first moments Codex ends it by itself.
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    f.ask('!esc');
+    await reported('cw_1', 'done');
+    f.ask('two');
+    await reported('cw_3', 'done');
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    expect(fs.existsSync(path.join(bridge.home, 'went-on'))).toBe(false);
   }, 180_000);
 
   it('loads none of the person\'s skills for what the other person wrote', async () => {
