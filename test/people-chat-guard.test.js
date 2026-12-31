@@ -1,8 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claudeCall } from '../lib/people-chat-call-claude.js';
 import { createChatGuard, decide, usedWords } from '../lib/people-chat-guard.js';
 
-const HOME = '/home/sam';
+const HOME = '/Users/sam';
 const CHAT = `${HOME}/.matron-people-chats/pr_1`;
 const own = [CHAT, `${HOME}/matron-files/pr_1/room`, `${HOME}/.claude/projects/-home-sam/session-1`];
 const plan = { id: 'cd_1', doc_id: 'doc_1', share_id: 'sh_1', yours: true, state: 'open', title: 'Launch plan' };
@@ -25,8 +28,12 @@ describe('what makes a turn private', () => {
   });
 
   it('a connector is, by its name', () => {
-    expect(judge(call('mcp__claude_ai_Gmail__search_threads'))).toEqual({ decision: 'ask', used: [{ kind: 'connector', name: 'Gmail' }] });
+    expect(judge(call('mcp__claude_ai_Gmail__search_threads'))).toEqual({ decision: 'allow', used: [{ kind: 'connector', name: 'Gmail' }] });
     expect(kinds(call('mcp__plugin_team_calendar__list'))).toEqual(['team calendar']);
+    // Its resources are read by tools of Claude, which name it in their input.
+    expect(judge(call('ReadMcpResourceTool', { server: 'claude.ai Google Drive', uri: 'x' }))).toEqual({ decision: 'allow', used: [{ kind: 'connector', name: 'Google Drive' }] });
+    expect(kinds(call('ListMcpResourcesTool'))).toEqual(['a connector']);
+    expect(kinds(call('ReadMcpResourceDirTool', { server: 'ask-user' }))).toEqual([]);
     expect(kinds(call('mcp__show-file__show_file', { path: '/tmp/x' }))).toEqual([]);
   });
 
@@ -59,7 +66,7 @@ describe('what makes a turn private', () => {
   });
 
   it('finds such a file behind a pattern, a search or a changed folder', () => {
-    for (const command of ['cat ~/.cl*/x', 'ls ~/.*', 'cat "$HOME"/.codex/a', 'cd ~ && cat .claude/CLAUDE.md', 'cat ~/.{claude,codex}/a', 'python3 -c "print(open(\'/home/sam/.claude/x\').read())"', 'tar cf - -C ~ .matron-bridge-x']) {
+    for (const command of ['cat ~/.cl*/x', 'ls ~/.*', 'cat "$HOME"/.codex/a', 'cd ~ && cat .claude/CLAUDE.md', 'cat ~/.{claude,codex}/a', 'python3 -c "print(open(\'/Users/sam/.claude/x\').read())"', 'tar cf - -C ~ .matron-bridge-x']) {
       expect([command, kinds(call('Bash', { command }))]).toEqual([command, ['files']]);
     }
     for (const command of ['ls *.txt', 'ls ~/*', 'grep -r price ~/work', 'cat ~/.config/app.json', 'curl https://example.com/.claude/x']) expect([command, kinds(call('Bash', { command }))]).toEqual([command, []]);
@@ -67,7 +74,7 @@ describe('what makes a turn private', () => {
     expect(kinds(call('Grep', { pattern: 'price', path: HOME }))).toEqual(['files']);
     expect(kinds(call('Grep', { pattern: '/.claude/', path: `${HOME}/work` }))).toEqual([]);
     expect(kinds(call('Glob', { pattern: '~/.claude/**/*.md' }))).toEqual(['files']);
-    expect(kinds(call('Glob', { pattern: '**/*.md', path: '/home' }))).toEqual(['files']);
+    expect(kinds(call('Glob', { pattern: '**/*.md', path: '/Users' }))).toEqual(['files']);
     expect(kinds(call('Glob', { pattern: '**/*.md' }))).toEqual([]);
   });
 
@@ -83,8 +90,13 @@ describe('what asks every time', () => {
     expect(judge(tool(name)).decision).toBe('ask');
   });
 
-  it('a connector, and a file sent to another chat', () => {
-    expect(judge(call('mcp__gmail__send', { to: 'the client list' })).decision).toBe('ask');
+  it('a connector that sends or changes something, or doesn\'t say', () => {
+    const asks = name => judge(call(name)).decision === 'ask';
+    for (const name of ['mcp__gmail__search_threads', 'mcp__claude_ai_Notion__notion-search', 'mcp__claude_ai_Notion__notion-fetch', 'mcp__x__listEvents', 'mcp__claude_ai_Google_Drive__read_file_content', 'mcp__fetch__fetch', 'mcp__claude_ai_Slack__slack_read_channel']) expect([name, asks(name)]).toEqual([name, false]);
+    for (const name of ['mcp__gmail__send', 'mcp__gmail__create_draft', 'mcp__claude_ai_Notion__notion-update-page', 'mcp__x__get_or_create_label', 'mcp__x__find_and_replace', 'mcp__x__mark_as_read', 'mcp__x__conversations_list', 'mcp__x__getaway', 'mcp__x__do', 'mcp__x__', 'mcp__search__do']) expect([name, asks(name)]).toEqual([name, true]);
+  });
+
+  it('a file sent to another chat', () => {
     expect(judge(tool('send_attachment', { path: 'a', chat_room_id: 'room_1' })).decision).toBe('ask');
     expect(judge(tool('send_attachment', { path: 'a' })).decision).toBe('allow');
   });
@@ -98,12 +110,25 @@ describe('what asks every time', () => {
     expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), { used })).toEqual({ decision: 'ask', used: [], question: 'Claude used Gmail and your memories for this. Change “Launch plan”? Priya can see it.' });
     expect(judge(tool('docs_shared_edit', { doc_id: 'sh_2' }), { used, kind: 'codex' }).question).toBe('Codex used Gmail and your memories for this. Change “Budget”? Priya can see it.');
     expect(judge(tool('docs_edit', { doc_id: 'doc_1' })).decision).toBe('allow');
-    // One only its person can open; and one that isn't in the chat.
-    expect(judge(tool('docs_edit', { doc_id: 'doc_3' }), { used }).decision).toBe('allow');
-    expect(judge(tool('docs_edit', { doc_id: 'doc_9' }), { used }).decision).toBe('allow');
+    // One only its person can open; and one that isn't in the chat. Each may
+    // have been shared from its own window.
+    for (const doc_id of ['doc_3', 'doc_9']) {
+      expect(judge(tool('docs_edit', { doc_id }), { used, shared: { shared: false } }).decision).toBe('allow');
+      expect(judge(tool('docs_edit', { doc_id }), { used, shared: { shared: true } }).question).toContain('Change the document? Somebody else may see it.');
+      expect(judge(tool('docs_edit', { doc_id }), { shared: { shared: true } }).decision).toBe('allow');
+    }
     // Unknown is taken as open.
     expect(judge(tool('docs_edit', { doc_id: 'doc_1' }), { used, docs: null }).question).toContain('Change the document? Priya can see it.');
     expect(judge(tool('docs_shared_edit', { doc_id: 'sh_9' }), { used }).question).toContain('Its owner can see it.');
+  });
+
+  it.each(['item_create', 'item_comment', 'item_close', 'item_reopen', 'item_handover', 'item_decline', 'item_move', 'milestone_post', 'mission_start', 'mission_create', 'mission_update', 'mission_status', 'mission_close', 'project_create', 'project_update', 'project_status', 'project_close'])('%s, after something private, when somebody else can read it', name => {
+    const used = [{ kind: 'memories' }];
+    const kind = name.startsWith('item') ? 'task' : name.startsWith('project') ? 'project' : 'mission';
+    expect(judge(tool(name), { used, shared: { shared: true, people: ['Priya'] } }).question).toBe(`Claude used your memories for this. Save this in a ${kind}? Priya can see it.`);
+    expect(judge(tool(name), { used, shared: { shared: null } }).question).toContain('Somebody else may see it.');
+    expect(judge(tool(name), { used, shared: { shared: false } }).decision).toBe('allow');
+    expect(judge(tool(name), { shared: { shared: true } }).decision).toBe('allow');
   });
 
   it('shows a title the other person chose as a title', () => {
@@ -139,6 +164,7 @@ describe('the marks of a session', () => {
     expect(f.save).toHaveBeenCalledTimes(1);
     f.guard.clear(f.session);
     expect(f.guard.marks(f.session)).toEqual([]);
+    expect(f.session.peopleChat).not.toHaveProperty('since');
     f.session.currentTurn = { causes: [{ kind: 'room_message' }] };
     expect(f.guard.marks(f.session)).toEqual([{ kind: 'chats' }]);
   });
@@ -179,5 +205,75 @@ describe('the marks of a session', () => {
     await f.check('docs_read', { doc_id: 'doc_new' });
     expect(f.guard.marks(f.session)).toEqual([]);
     expect(f.guard.docMarks(f.session, ['doc_new'])).toEqual([]);
+  });
+});
+
+describe('what a file was made with', () => {
+  let dir;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'matron-chat-marks-')); });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+  const pause = () => new Promise(resolve => setTimeout(resolve, 30));
+  const memories = [{ kind: 'memories' }];
+  function setup() {
+    const session = { peopleChat: { chatId: 'pr_1', peer: 'Priya', kind: 'claude' }, _chatView: { docs } };
+    let held = [];
+    const guard = createChatGuard({ docsOf: async () => docs, ownFolders: () => [dir], held: () => held, home: HOME });
+    const put = name => { const file = path.join(dir, name); fs.writeFileSync(file, name); return file; };
+    return { session, guard, put, hold: used => { held = used; }, check: (name, input) => guard.check(session, call(name, input, { cwd: dir })) };
+  }
+
+  it('is known by the time of its change, also after a restart, and no other file is', async () => {
+    const f = setup();
+    const before = f.put('before.txt');
+    await pause();
+    await f.check('mcp__ask-user__memory_get');
+    const during = f.put('during.txt');
+    const hers = f.put('hers.txt');
+    f.guard.fileSaved(f.session, hers);
+    f.guard.clear(f.session);
+    await pause();
+    const after = f.put('after.txt');
+    f.session.peopleChat = JSON.parse(JSON.stringify(f.session.peopleChat));
+    expect([before, during, hers, after].map(file => f.guard.fileMarks(f.session, [file]))).toEqual([[], memories, [], []]);
+    // The bridge saved it, and then the turn changed it.
+    fs.utimesSync(hers, new Date(), new Date(fs.statSync(during).mtimeMs));
+    expect(f.guard.fileMarks(f.session, [hers])).toEqual(memories);
+  });
+
+  it('marks a later turn that reads, changes or copies it', async () => {
+    for (const [name, input] of [['Read', { file_path: 'a.txt' }], ['Edit', { file_path: 'a.txt' }], ['Bash', { command: 'cp a.txt b.txt' }], ['Bash', { command: 'sed -i s/x/y/ "./a.txt"' }]]) {
+      const f = setup();
+      await f.check('mcp__ask-user__memory_get');
+      f.put('a.txt');
+      f.guard.clear(f.session);
+      await f.check('Bash', { command: 'ls . && echo done' });
+      expect(f.guard.marks(f.session)).toEqual([]);
+      await f.check(name, input);
+      expect(f.guard.marks(f.session)).toEqual(memories);
+    }
+  });
+
+  it('counts for what the turn left running, until that is over', async () => {
+    const f = setup();
+    f.guard.clear(f.session);
+    f.hold(memories);
+    f.guard.leftRunning(f.session, memories);
+    const late = f.put('late.txt');
+    expect(f.guard.fileMarks(f.session, [late])).toEqual(memories);
+    f.guard.ranOut(f.session);
+    f.hold([]);
+    await pause();
+    expect(f.guard.fileMarks(f.session, [late])).toEqual(memories);
+    expect(f.guard.fileMarks(f.session, [f.put('later.txt')])).toEqual([]);
+  });
+
+  it('keeps the oldest turns together when there are many', async () => {
+    const f = setup();
+    await f.check('mcp__ask-user__memory_get');
+    const first = f.put('first.txt');
+    f.guard.clear(f.session);
+    for (let turn = 0; turn < 60; turn++) { await f.check('mcp__ask-user__search'); f.guard.clear(f.session); }
+    expect(f.session.peopleChat.spans).toHaveLength(50);
+    expect(f.guard.fileMarks(f.session, [first])).toContainEqual({ kind: 'memories' });
   });
 });

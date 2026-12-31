@@ -35,7 +35,7 @@ function setup({ words = {}, lost = [], upload = vi.fn(async ({ name }) => ({ me
   const shared = { work, request, convoIdFor: () => 'convo', files, wait: async () => {}, ...(redact ? { redact } : {}) };
   const route = vi.fn(async () => true);
   const turns = createChatTurns({ ...shared, route });
-  const guard = createChatGuard({ docsOf: async () => [], held: () => posts.heldMarks(session), home: '/home/sam' });
+  const guard = createChatGuard({ docsOf: async () => [], held: () => posts.heldMarks(session), home: '/Users/sam' });
   const posts = createChatPosts({ ...shared, guard, names: () => ({ me: 'Sam', peer: 'Priya' }) });
   return {
     session, files, saveAttachments, upload, turns, route, replies, guard,
@@ -107,6 +107,18 @@ describe('files in a post', () => {
     await f.guard.check(f.session, { tool: 'memory_recall' });
     await f.post({ files: [put('plan.txt', 'words')] });
     expect(f.sent()).toMatchObject([{ private: true, why: 'private' }]);
+  });
+
+  it('stay private when an earlier turn made one with something private', async () => {
+    const f = setup();
+    await f.guard.check(f.session, { tool: 'memory_recall' });
+    const file = put('report.txt', 'words');
+    f.guard.clear(f.session);
+    await f.post({ files: [file] });
+    expect(f.sent()).toMatchObject([{ private: true, used: [{ kind: 'memories' }] }]);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    await f.post({ files: [put('other.txt', 'words')] });
+    expect(f.sent()[1]).toMatchObject({ private: false });
   });
 
   it('post nothing for a file from elsewhere, a link, none, or a failed check or upload', async () => {

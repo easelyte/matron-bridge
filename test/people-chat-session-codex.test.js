@@ -45,18 +45,23 @@ describe('a call of Codex, as the guard reads it', () => {
     expect(judge(call('mcp__ask_user__memory_get'))).toEqual({ decision: 'allow', used: [{ kind: 'memories' }] });
     expect(judge(call('mcp__ask_user__memory_save')).decision).toBe('ask');
     expect(call('mcp__ask_user__docs_read', { cursor: 'doc_9:3:1' })).toMatchObject({ tool: 'docs_read', doc: 'doc_9' });
+    expect(call('mcp__ask_user__item_comment', { id: 7, body: 'x' })).toEqual({ tool: 'item_comment', item: 7 });
     expect(judge(call('mcp__show_file__show_file', { path: '/tmp/x' }))).toEqual({ decision: 'allow', used: [] });
     expect(judge(call('mcp__my_mail__send_mail'))).toEqual({ decision: 'ask', used: [{ kind: 'connector', name: 'my mail' }] });
     // The apps of the person's account.
     expect(judge(call('mcp__codex_apps__gmail_send_email'))).toEqual({ decision: 'ask', used: [{ kind: 'connector', name: 'gmail' }] });
-    expect(kinds(call('read_mcp_resource', { server: 'my-mail', uri: 'x' }))).toEqual(['my mail']);
-    expect(kinds(call('list_mcp_resources'))).toEqual(['a connector']);
+    // Reading follows the rules of any chat, but is a private use.
+    expect(judge(call('mcp__codex_apps__gmail_search_emails'))).toEqual({ decision: 'allow', used: [{ kind: 'connector', name: 'gmail' }] });
+    expect(judge(call('read_mcp_resource', { server: 'my-mail', uri: 'x' }))).toEqual({ decision: 'allow', used: [{ kind: 'connector', name: 'my mail' }] });
+    expect(judge(call('list_mcp_resources'))).toEqual({ decision: 'allow', used: [{ kind: 'connector', name: 'a connector' }] });
     expect(kinds(call('list_mcp_resources', { server: 'ask-user' }))).toEqual([]);
   });
 
   it('takes the yes to the guard\'s card for the question Codex asks after it', () => {
     const ask = (serverName, _meta) => hasPersonsYes({ method: 'mcpServer/elicitation/request', params: { serverName, _meta } });
     expect(ask('my-mail', { codex_approval_kind: 'mcp_tool_call', tool_name: 'send_mail', tool_params: {} })).toBe(true);
+    // The guard let this one go without a card.
+    expect(ask('my-mail', { codex_approval_kind: 'mcp_tool_call', tool_name: 'list_mail', tool_params: {} })).toBe(false);
     // A form of the connector itself, or a server of the bridge, had no card.
     expect(ask('my-mail', { tool_name: 'send_mail' })).toBe(false);
     expect(ask('ask-user', { codex_approval_kind: 'mcp_tool_call', tool_name: 'memory_list', tool_params: {} })).toBe(false);

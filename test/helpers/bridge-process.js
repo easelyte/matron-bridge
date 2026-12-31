@@ -221,7 +221,7 @@ import(${JSON.stringify(path.join(repo, 'test/helpers/stub-chat-codex.mjs'))}).t
     journal._server.on('request', (req, res) => {
       if (req.method === 'GET' && req.url === '/me') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ user: { name: 'harness' } }));
+        res.end(JSON.stringify({ user: { name: 'harness' }, github: null }));
         return;
       }
       if (journalRequest?.(req, res)) return;
