@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { createJournalPublisher } from '../lib/journal-publisher.js';
+import { createIntegrationsReporter, createIntegrationsReportStore } from '../lib/integrations-report.js';
 
 class ControlledWebSocket extends EventEmitter {
   static instances = [];
@@ -20,6 +21,10 @@ class ControlledWebSocket extends EventEmitter {
     if (frame.op === 'publish' && frame.idem_key === 'rejected-key') return;
     if (frame.op === 'publish' && frame.idem_key === 'next-key') {
       this.finishNextPublish = callback;
+      return;
+    }
+    if (frame.op === 'integrations_report' && this.deferIntegrations) {
+      this.finishIntegrations = callback;
       return;
     }
     callback?.();
@@ -140,6 +145,63 @@ describe('journal publisher hello extras', () => {
       ControlledWebSocket.instances[1].emit('message', JSON.stringify({ op: 'hello_ok' }));
       expect(publisher.docsSupported()).toBe(false);
       expect(publisher.googleDocsSupported()).toBe(false);
+    } finally {
+      publisher.close();
+    }
+  });
+
+  it('sends a full integrations report only after a hello_ok with the current feature flag', async () => {
+    ControlledWebSocket.instances.length = 0;
+    const report = { op: 'integrations_report', v: 1, services: [], tools: [] };
+    const publisher = make({ onReconnect: () => publish({ reconnect: true }) });
+    const store = createIntegrationsReportStore();
+    const publish = createIntegrationsReporter({ publisher, build: () => store.build() });
+    const reports = (socket) => socket.sent.filter((frame) => frame.op === report.op);
+    try {
+      await hello();
+      const ws = ControlledWebSocket.instances[0];
+      publish();
+      expect(reports(ws)).toEqual([]);
+      ws.emit('message', JSON.stringify({ op: 'hello_ok' }));
+      expect(reports(ws)).toEqual([]);
+      ws.emit('message', JSON.stringify({ op: 'hello_ok', features: { integrations_v1: 'true' } }));
+      expect(reports(ws)).toEqual([]);
+      ws.emit('message', JSON.stringify({ op: 'hello_ok', features: { integrations_v1: true } }));
+      expect(reports(ws)).toEqual([report]);
+      ws.emit('message', JSON.stringify({ op: 'hello_ok', features: { integrations_v1: true } }));
+      expect(reports(ws)).toEqual([report, report]);
+      ws.close();
+      await hello(1);
+      const next = ControlledWebSocket.instances[1];
+      publish();
+      expect(reports(next)).toEqual([]);
+      next.emit('message', JSON.stringify({ op: 'hello_ok' }));
+      expect(reports(next)).toEqual([]);
+    } finally {
+      publisher.close();
+    }
+  });
+
+  it('warns once for socket write failures and retries on the next integrations publish', async () => {
+    ControlledWebSocket.instances.length = 0;
+    const warnings = [];
+    const publisher = make({ onReconnect: () => publish({ reconnect: true }) });
+    const store = createIntegrationsReportStore();
+    const publish = createIntegrationsReporter({ publisher, build: () => store.build(), warn: (line) => warnings.push(line) });
+    try {
+      await hello();
+      const ws = ControlledWebSocket.instances[0];
+      ws.deferIntegrations = true;
+      ws.emit('message', JSON.stringify({ op: 'hello_ok', features: { integrations_v1: true } }));
+      expect(publish()).toBe(false);
+      ws.finishIntegrations(new Error('sample-private-detail'));
+      expect(warnings).toEqual(['[integrations-report] send failed']);
+      expect(publish()).toBe(true);
+      ws.finishIntegrations(new Error('sample-private-detail'));
+      expect(warnings).toHaveLength(1);
+      ws.deferIntegrations = false;
+      expect(publish()).toBe(true);
+      expect(publish()).toBe(false);
     } finally {
       publisher.close();
     }
