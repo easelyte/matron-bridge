@@ -33,6 +33,7 @@ import { readApiHeaderFile, explainUnauthorized } from './lib/api-header-file.js
 import { withOutboundNotice } from './lib/outbound-redaction.js';
 import { shouldRegister } from './lib/tool-roles.js';
 import { peopleChatTools } from './lib/people-chat-tools.js';
+import { CHAT_SESSION_HIDDEN, CHAT_SESSION_TOOLS } from './lib/people-chat-session-tools.js';
 
 // The session's environment carries the port the bridge really listens on
 // (MATRON_BRIDGE_API_PORT); an explicit BRIDGE_API_URL still wins.
@@ -76,11 +77,13 @@ const server = new McpServer({
 // Only a confirmed worker role hides tools; other roles keep the full list.
 const TOOL_ROLE = process.env.BRIDGE_TOOL_ROLE;
 const peopleChat = process.argv.includes('--people-chat');
+// The session behind a people chat (lib/people-chat-turns.js).
+const chatSession = process.env.BRIDGE_PEOPLE_CHAT_SESSION === '1';
 const registerPeopleChatTool = peopleChat ? server.tool.bind(server) : null;
 for (const method of ['tool', 'registerTool']) {
   const register = server[method].bind(server);
   server[method] = (name, ...args) => {
-    if (!peopleChat && shouldRegister(name, TOOL_ROLE)) return register(name, ...args);
+    if (!peopleChat && !(chatSession && CHAT_SESSION_HIDDEN.has(name)) && shouldRegister(name, TOOL_ROLE)) return register(name, ...args);
   };
 }
 
@@ -2192,6 +2195,12 @@ async function callPeopleChatTool(name, input, signal) {
 if (registerPeopleChatTool) {
   for (const { name, description, schema } of peopleChatTools({ work: process.argv.includes('--people-chat-work') })) {
     registerPeopleChatTool(name, description, schema, (input, { signal }) => callPeopleChatTool(name, input, signal));
+  }
+}
+
+if (chatSession) {
+  for (const { name, description, schema } of CHAT_SESSION_TOOLS) {
+    server.registerTool(name, { description, inputSchema: schema }, (input, { signal }) => callPeopleChatTool(name, input, signal));
   }
 }
 

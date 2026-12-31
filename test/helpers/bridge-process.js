@@ -76,6 +76,7 @@ export async function startBridge({ confine = true, interactive = true, env: ext
   const probeTarget = '/tmp/harness-readonly/probe';
   const repoProbeTarget = path.join(repo, `.harness-write-${path.basename(home)}`);
   const frames = [];
+  let seq = 0;
   let journal;
   let supervisor;
   let output = '';
@@ -219,6 +220,11 @@ import(${JSON.stringify(path.join(helpers, 'stub-chat-claude.mjs'))}).then(stub 
       socket.on('message', data => {
         const frame = JSON.parse(data.toString());
         frames.push(frame);
+        // A journal sends each saved event back; a released queue card is sent
+        // again and again until it does.
+        if (chatClaude && frame.op === 'publish' && frame.payload?.kind === 'queued_release') {
+          socket.send(JSON.stringify({ kind: 'journal', seq: ++seq, sender: 'agent:box', ts: Date.now(), convo_id: frame.convo_id, type: frame.type, payload: frame.payload }));
+        }
         if (frame.op === 'hello') {
           socket.send(JSON.stringify({ kind: 'control', op: 'hello_ok', seq: 0, features: journalFeatures }));
         }
@@ -287,7 +293,6 @@ import(${JSON.stringify(path.join(helpers, 'stub-chat-claude.mjs'))}).then(stub 
     }
     await waitFor(() => frames.some(frame => frame.op === 'hello')
       && output.includes(`Local API listening on 127.0.0.1:${port}`), diagnostics);
-    let seq = 0;
     function sendFrame(frame) {
       seq++;
       for (const socket of journal.clients) socket.send(JSON.stringify({

@@ -385,3 +385,57 @@ describe('a request that was lost', () => {
     expect(older.request).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('a request for the session behind the chat itself', () => {
+  const ask = (work_id = 'cw_1', more = {}) => ({ v: 2, work_id, chat_id: 'pr_sample', by: 'me', ...more });
+  const both = { versions: [1, 2] };
+
+  it('is taken only where such sessions run, and is no business of chat_work_answer', async () => {
+    expect(setup().work.note('c-1', 5, ask())).toBe(false);
+    expect(setup({ versions: [2] }).work.note('c-1', 5, payload())).toBe(false);
+    const f = setup(both);
+    expect(f.work.note('c-1', 5, ask())).toBe(true);
+    begin(f);
+    expect(f.work.requests('c-1')).toMatchObject([{ id: 'cw_1', by: 'me', begun: true }]);
+    expect((await f.work.answer(f.session, { state: 'done', text: 'x' })).status).toBe(404);
+    expect((await f.work.answer(f.session, { state: 'done', text: 'x', work_id: 'cw_1' })).status).toBe(404);
+    expect(f.sent().map(sent => sent.state)).toEqual(['started']);
+  });
+
+  it('is closed once the journal knows how it ended', async () => {
+    const f = setup(both);
+    f.work.note('c-1', 5, ask());
+    begin(f);
+    await f.work.finish(['cw_1', 'cw_other'], 'no_answer');
+    await f.work.finish(['cw_1'], 'done');
+    expect(f.sent().slice(1)).toEqual([{ method: 'POST', url: '/chat-work/cw_1/answer', idemKey: expect.any(String), convo_id: 'c-1', state: 'no_answer' }]);
+    expect(f.work.requests('c-1')).toEqual([]);
+  });
+
+  it('is told again after a lost answer, by the next process too, and never as lost', async () => {
+    const f = setup({ ...both, answers: Array(4).fill({ status: 0, data: {} }) });
+    f.work.note('c-1', 5, ask());
+    begin(f);
+    await settled();
+    f.request.mockImplementation(async () => ({ status: 0, data: {} }));
+    await f.work.finish(['cw_1'], 'done');
+    await f.work.restarting([[userMessageCause('c-1', 5)]]);
+    const next = setup({ ...both, dir: f.dir });
+    next.request.mockImplementation(async method => (method === 'GET' ? { status: 200, data: { work: [{ work_id: 'cw_1', convo_id: 'c-1', request_seq: 5, begun: true }] } } : { status: 200, data: {} }));
+    await next.work.reconcile(9);
+    const last = f.sent().at(-1);
+    expect(last.state).toBe('done');
+    expect(next.sent().slice(1)).toEqual([last]);
+  });
+
+  it('hands on the sessions the journal still has', async () => {
+    const onSessions = vi.fn();
+    const f = setup({ ...both, onSessions });
+    f.request.mockImplementation(async () => ({ status: 200, data: { work: [] } }));
+    await f.work.reconcile(9);
+    expect(onSessions).not.toHaveBeenCalled();
+    f.request.mockImplementation(async () => ({ status: 200, data: { work: [], sessions: [{ chat_id: 'pr_1', convo_id: 'c-1' }] } }));
+    await f.work.reconcile(9);
+    expect(onSessions).toHaveBeenCalledWith([{ chat_id: 'pr_1', convo_id: 'c-1' }]);
+  });
+});

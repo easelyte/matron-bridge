@@ -24,9 +24,68 @@ const folder = () => path.join(bridge.home, '.matron-people-chats', 'pr_sample')
 const records = () => Object.values(JSON.parse(fs.readFileSync(path.join(bridge.home, '.claude-matrix-sessions.json'), 'utf8')));
 const settingsOf = launch => JSON.parse(launch.args[launch.args.indexOf('--settings') + 1]);
 
-async function setup({ env = {}, chatClaude = { version: '2.0.0', check: 'pass' }, ...more } = {}) {
-  bridge = await startBridge({ interactive: false, chatClaude, env: { ...SWITCH, MATRON_CODEX_TRANSPORT: 'exec', ...env }, ...more });
+// The journal's side, as docs/people-chats.md and its protocol have it.
+function standIn() {
+  const journal = {
+    reports: [], posts: [], work: [], sessions: null, messages: [], down: false,
+    view: { chat_id: 'pr_sample', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] },
+    post: () => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [] } }),
+  };
+  journal.request = (req, res) => {
+    const reply = (status, data) => { res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data)); return true; };
+    const url = new URL(req.url, 'http://journal');
+    if (!/^\/chat-work(\/[^/]+\/answer)?$|^\/conversations\/[^/]+\/chat(\/messages|-posts)?$/.test(url.pathname)) return false;
+    if (journal.down) return reply(503, {});
+    if (url.pathname === '/chat-work') return reply(200, { work: journal.work, ...(journal.sessions ? { sessions: journal.sessions } : {}) });
+    if (req.method === 'GET' && url.pathname.endsWith('/chat')) return reply(200, journal.view);
+    if (req.method === 'GET' && url.pathname.endsWith('/chat/messages')) return reply(200, { messages: journal.messages, more: false });
+    let raw = '';
+    req.on('data', chunk => { raw += chunk; }).on('end', () => {
+      const body = JSON.parse(raw);
+      const key = req.headers['idempotency-key'];
+      if (url.pathname.endsWith('/chat-posts')) {
+        journal.posts.push({ convo: url.pathname.split('/')[2], key, ...body });
+        const { status, data } = journal.post(body);
+        reply(status, data);
+      } else {
+        const id = url.pathname.split('/')[2];
+        journal.reports.push([id, body.state, ...(body.reason ? [body.reason] : [])]);
+        reply(200, { work_id: id, state: body.state, seq: 1 });
+      }
+    });
+    return true;
+  };
+  return journal;
 }
+
+let journal;
+async function setup({ env = {}, chatClaude = { version: '2.0.0', check: 'pass' }, ...more } = {}) {
+  journal = standIn();
+  bridge = await startBridge({ interactive: false, chatClaude, journalRequest: journal.request, env: { ...SWITCH, MATRON_CODEX_TRANSPORT: 'exec', ...env }, ...more });
+}
+// A chat with its session started: what the tests about turns begin with.
+async function chat(options) {
+  await setup(options);
+  await offered();
+  const convo = (await start()).result.convo_id;
+  let asked = 0;
+  const room = async () => (await bridge.post('/sessions')).find(session => session.claudeSessionId === convo)?.roomId;
+  return {
+    convo, room,
+    ask(body, more = {}) {
+      const work_id = `cw_${++asked}`;
+      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', ...more } } });
+      return work_id;
+    },
+    tool: async (name, input = {}) => {
+      const response = await bridge.postResponse(name, { roomId: await room(), ...input });
+      return { status: response.status, ...(await response.json()) };
+    },
+    release: (name = 'release') => fs.writeFileSync(path.join(bridge.home, name), ''),
+  };
+}
+const heard = count => vi.waitFor(() => { expect(lines('heard').length).toBeGreaterThanOrEqual(count); return lines('heard'); }, 8000);
+const reported = expected => vi.waitFor(() => expect(journal.reports).toEqual(expected), 8000);
 async function restart() {
   if (bridge.supervisor.child.exitCode == null) await bridge.terminate();
   const before = hellos().length;
@@ -201,4 +260,84 @@ describe('the session behind a people chat, in the running bridge', () => {
     expect(requests.at(-1).includes('Your people chat with Priya')).toBe(true);
     expect(fs.existsSync(path.join(bridge.home, 'planted-hook'))).toBe(false);
   }, 120_000);
+});
+
+describe('a request from the chat, in the running bridge', () => {
+  it('is an ordinary message with one line about the chat after it', async () => {
+    const f = await chat();
+    journal.view.docs = [{ id: 'cd_1', doc_id: 'doc_1', share_id: 'sh_1', yours: true, can_edit: true, state: 'open', title: 'Launch plan', version: 3, updated_at: 1, last_by: 'peer_agent' }];
+    journal.view.new = { count: 2, after: 40 };
+    f.ask('make the intro shorter');
+    expect((await heard(1))[0]).toMatch(/^make the intro shorter\n\n\[Matron: people chat with Priya\. Documents here: "Launch plan" v3, last changed by Priya's agent \(docs_edit, doc_1\)\..* Priya wrote 2 messages since; .*\]$/);
+    await vi.waitFor(() => expect(journal.reports[0]).toEqual(['cw_1', 'started']), 8000);
+    journal.messages = [{ seq: 41, ts: 1, from: 'peer', to: 'chat', text: 'Longer, please' }];
+    expect((await f.tool('/chat-read')).message).toContain('#41 Priya:\n> Longer, please');
+    // The answer tool of ordinary sessions knows nothing of it.
+    expect((await f.tool('/chat-work-answer', { state: 'done', text: 'x' })).status).toBe(404);
+  }, 60_000);
+
+  it('handles a command, a queued message and !esc as any chat does', async () => {
+    const f = await chat();
+    f.ask('first [[hold]]');
+    await heard(1);
+    await reported([['cw_1', 'started']]);
+    f.ask('second');
+    await vi.waitFor(() => expect(bridge.frames.some(frame => JSON.stringify(frame).includes('queued_release'))).toBe(true), 8000);
+    expect(lines('heard')).toHaveLength(1);
+    f.ask('/status');
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_3', 'done']), 8000);
+    f.release();
+    expect((await heard(2))[1]).toMatch(/^second/);
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_2', 'started']), 8000);
+    f.ask('third [[hold]]');
+    await heard(3);
+    f.ask('!esc');
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_5', 'done']), 8000);
+    f.release();
+    // Neither command reached the agent.
+    expect(lines('heard')).toHaveLength(3);
+  }, 60_000);
+
+  it('waits for the check when the session sleeps and the CLI is a new one', async () => {
+    const f = await chat();
+    f.ask('one');
+    await heard(1);
+    await bridge.terminate();
+    fs.writeFileSync(path.join(bridge.home, 'check-mode'), JSON.stringify({ version: '2.0.1', check: 'pass' }));
+    fs.appendFileSync(path.join(bridge.home, 'bin', 'claude'), '\n');
+    fs.rmSync(path.join(bridge.home, '.local/state/matron-bridge/people-chat-session-check.json'));
+    await restart();
+    f.ask('two');
+    expect((await heard(2))[1]).toMatch(/^two/);
+    expect(launches().at(-1).args).toContain('--resume');
+    expect(fs.readFileSync(path.join(bridge.home, 'checks'), 'utf8')).toBe('2.0.0\n2.0.1\n');
+    // The next version does not pass: the person hears of it at once.
+    await bridge.terminate();
+    fs.writeFileSync(path.join(bridge.home, 'check-mode'), JSON.stringify({ version: '2.0.2', check: 'planted' }));
+    fs.appendFileSync(path.join(bridge.home, 'bin', 'claude'), '\n');
+    await restart();
+    const last = f.ask('three');
+    await vi.waitFor(() => expect(journal.reports).toContainEqual([last, 'failed']), 8000);
+    expect(launches()).toHaveLength(2);
+  }, 90_000);
+
+  it('ends a session whose chat ended while the box was off', async () => {
+    const f = await chat();
+    f.ask('one');
+    await heard(1);
+    await bridge.terminate();
+    journal.sessions = [{ chat_id: 'pr_sample', convo_id: f.convo }];
+    await restart();
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(records().some(record => record.peopleChat)).toBe(true);
+    await bridge.terminate();
+    const file = path.join(bridge.home, '.claude-matrix-sessions.json');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const record of Object.values(saved)) if (record.peopleChat) record.peopleChat.startedAt -= 120_000;
+    fs.writeFileSync(file, JSON.stringify(saved));
+    journal.sessions = [];
+    await restart();
+    await vi.waitFor(() => expect(records().some(record => record.peopleChat)).toBe(false), 8000);
+    expect(fs.existsSync(path.join(folder(), '.ended'))).toBe(true);
+  }, 90_000);
 });
