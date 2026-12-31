@@ -31,3 +31,10 @@ it('counts one turn from its own API messages, not the session-wide modelUsage',
   // The next turn starts from zero.
   expect(takeTurnUsage(session)).toEqual([]);
 });
+
+it('takes Codex cache writes out of the input they are part of', () => {
+  expect(codexModelUsage('gpt', { input_tokens: 100, cached_input_tokens: 60, cache_write_input_tokens: 30, output_tokens: 5 }))
+    .toEqual([{ model: 'gpt', inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 60, cacheCreationInputTokens: 30 }]);
+  expect(codexModelUsage('gpt', { input_tokens: 100, cache_read: 80, cache_write: 30, output_tokens: 5 })[0])
+    .toMatchObject({ inputTokens: 0, cacheReadInputTokens: 80, cacheCreationInputTokens: 20 });
+});
