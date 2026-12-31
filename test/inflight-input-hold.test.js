@@ -10,6 +10,7 @@ import { createJournalMediaRouter } from '../lib/journal-media.js';
 // the input.
 const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 const now = 1_700_000_000_000;
+const noCodexRuns = { forSession: () => [], all: () => [] };
 
 function functionSource(name) {
   const start = index.indexOf(`function ${name}(`);
@@ -17,10 +18,10 @@ function functionSource(name) {
   return index.slice(start, index.indexOf('\n}\n', start) + 3);
 }
 
-const sessionWorkHold = new Function('workHold', 'liveWorkChildren', 'sessionChildPid', 'MCP_SERVER_SIGNATURES', `
+const sessionWorkHold = new Function('workHold', 'liveWorkChildren', 'sessionChildPid', 'MCP_SERVER_SIGNATURES', 'codexOpenRuns', `
   ${functionSource('sessionWorkHold')}
   return sessionWorkHold;
-`)(workHold, liveWorkChildren, () => null, []);
+`)(workHold, liveWorkChildren, () => null, [], noCodexRuns);
 
 function holders(session, unreadable = false) {
   return holdersIn(new Map([['room', session]]), unreadable);
@@ -28,11 +29,11 @@ function holders(session, unreadable = false) {
 
 function holdersIn(sessions, unreadable = false) {
   const table = unreadable ? Object.assign([], { unreadable: true }) : [];
-  const make = new Function('sessions', 'readProcessTable', 'handoffIdleSince', 'sessionWorkHold', 'workHold', 'debug', 'Date', 'hasInflightInput', `
+  const make = new Function('sessions', 'readProcessTable', 'handoffIdleSince', 'sessionWorkHold', 'workHold', 'debug', 'Date', 'hasInflightInput', 'codexOpenRuns', `
     ${functionSource('sessionsHoldingRestart')}
     return sessionsHoldingRestart();
   `);
-  return make(sessions, () => table, handoffIdleSince, sessionWorkHold, workHold, () => {}, { now: () => now }, hasInflightInput).holders;
+  return make(sessions, () => table, handoffIdleSince, sessionWorkHold, workHold, () => {}, { now: () => now }, hasInflightInput, noCodexRuns).holders;
 }
 
 describe('in-flight input counter', () => {

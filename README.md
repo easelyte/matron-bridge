@@ -301,13 +301,17 @@ preflight the deploy scripts run, and then exits for the supervisor to
 relaunch it at the first poll where no session has work in flight: a turn
 running, a background job (shell, monitor) still alive under the session's
 agent process, a subagent running, or a session waiting for a person's answer.
+An open Codex run also holds, even one started detached or whose chat has
+since ended, until it is eight hours old or has written nothing for two hours.
+The bridge only sees such runs when the [Codex live view](docs/codex.md#optional-live-view-for-codex-launched-by-a-claude-session)
+is on (`MATRON_CODEX_VIZ=1`).
 A running turn always holds the update. Input queued for delivery (queued
 messages, the resume outbox, or waiting for input readiness) also holds the
 restart. Background jobs, subagents, pending answers and queued input share the
 idle reaper's eight-hour cap from the session's last activity, so a stuck
 background job cannot defer updates forever. If the process table cannot be
-read, running turns, subagents, pending answers and queued input still hold the
-update, with the cap applying to subagents, pending answers and queued input.
+read, running turns, subagents, open Codex runs, pending answers and queued
+input still hold the update, with the same caps.
 While waiting,
 the bridge logs a warning every 30 minutes. A box that would rather force
 the restart after a while sets
@@ -399,7 +403,9 @@ A bridge restart can also be requested without any code change, for example
 to pick up a new `.env`. It goes through the same watcher, so it waits for
 the same holds, runs the same preflight, asks the same gate, warns every 30
 minutes and exits 75. The dry run's `gate` field is the gate's latest reason
-for holding a pending restart (null before it has been asked). With a restart
+for holding a pending restart (null before it has been asked). A holder whose
+chat is gone has `roomId: null`. `codexRuns` is the number of open Codex runs,
+whether their chat is live or gone; a GET that answers 409 has it too. With a restart
 gate configured, `{"force": true}` in the POST body skips the gate for that
 request; sessions with work in flight still hold it.
 The routes take the operator token only, even with `MATRON_BRIDGE_API_AUTH=off`

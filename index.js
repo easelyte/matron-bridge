@@ -222,7 +222,8 @@ import {
   setupCodexWatcherForSession,
 } from './lib/codex-watcher-setup.js';
 import { createClaudeAvailability } from './lib/claude-paths.js';
-import { detectCodexBinary, launchWithCodexSinkEnv, pruneStaleCodexSinks, removeCodexSinkForSession } from './lib/codex-paths.js';
+import { codexSinksRoot, detectCodexBinary, launchWithCodexSinkEnv, pruneStaleCodexSinks, removeCodexSinkForSession } from './lib/codex-paths.js';
+import { createCodexOpenRuns } from './lib/codex-open-runs.js';
 import { hookEntry } from './lib/hook-command.js';
 import { liveLogDir, liveLogPath as liveLogPathFor, openOwnLiveLog } from './lib/live-log-dir.js';
 import { killProcessTree } from './lib/process-kill.js';
@@ -904,6 +905,8 @@ const MCP_SERVER_SIGNATURES = mcpServerSignatures(
       // Whether or not a secret is stored yet, so a later one is still recognised.
       secrets: { has: () => true, fileFor: (n) => MCP_SECRET_STORE.fileFor(n) } }).config.mcpServers)),
 );
+// Codex runs still going, detached ones included (lib/codex-open-runs.js).
+const codexOpenRuns = createCodexOpenRuns({ root: codexSinksRoot() });
 // Drop (and warn about) any machine default that names an extra no config block
 // defines. buildMcpServers would silently ignore it at spawn time, so filtering
 // here keeps /start and /restart from advertising an extra that never loads.
@@ -6490,13 +6493,18 @@ function teardownSubagentTracking(session) {
   // Use the same visualization gate as watcher setup, even if setup failed.
   // Remove once per session object, and never while another live session
   // owns the same id: teardown runs again from the old process's close event,
-  // which can land after a resume has recreated the sink.
+  // which can land after a resume has recreated the sink. A run that is still
+  // open keeps its record, the only thing that makes it hold a restart; it is
+  // not marked removed, so the close event's teardown takes the sink if the
+  // run ended with the process (else pruneStaleCodexSinks does, at a later boot).
   const vizEnv = session.codexSpawnEnv || process.env;
   if (vizEnv.MATRON_CODEX_VIZ === '1' && session.claudeSessionId && !session._codexSinkRemoved) {
-    session._codexSinkRemoved = true;
     const resumed = [...sessions.values()].some(
       (other) => other !== session && other.alive !== false && other.claudeSessionId === session.claudeSessionId);
-    if (!resumed) removeCodexSinkForSession(session.claudeSessionId);
+    if (resumed || !codexOpenRuns.forSession(session.claudeSessionId).length) {
+      session._codexSinkRemoved = true;
+      if (!resumed) removeCodexSinkForSession(session.claudeSessionId);
+    }
   }
   if (session.subagentConvos) {
     session.subagentConvos.finishAll();
@@ -13567,17 +13575,18 @@ async function restartGateHoldReason() {
   return codeUpdateWatcher?.gateHoldReason ?? null;
 }
 
-// The live sessions that hold a restart back right now: mid-turn, a live
-// background work child, a running subagent, a pending answer, or input queued
-// for delivery (including a message or media frame still being delivered, before
-// busy is set). Background work, subagents, pending answers and queued input
-// use the idle reaper's age cap; a running turn never does. One process-table
-// read per call, shared by every live session. `unreadable` reports a failed
-// `ps`: the verdict then rests on in-memory signals alone.
+// What holds a restart back right now: live sessions that are mid-turn, or
+// have a live background work child, a running subagent, an open Codex run, a
+// pending answer, or input queued for delivery (including a message or media
+// frame still being delivered, before busy is set). All but a running turn use
+// the idle reaper's age cap; Codex runs have caps of their own. One
+// process-table read per call, shared by every live session. `unreadable` reports a failed `ps`: the verdict then rests on
+// the other signals alone.
+// An open Codex run holds even when its chat is gone (stopped, reaped, reset):
+// it still dies with the bridge's service. Such a holder has no session.
 function sessionsHoldingRestart() {
   const live = [...sessions.values()].filter(s => s.alive);
-  if (!live.length) return { holders: [], unreadable: false };
-  const table = readProcessTable();
+  const table = live.length ? readProcessTable() : [];
   const now = Date.now();
   const holders = [];
   for (const s of live) {
@@ -13586,17 +13595,22 @@ function sessionsHoldingRestart() {
     const queuedInput = (s.queuedMessages?.length > 0) || (s._resumeOutbox?.length > 0) || !!s._awaitingInputReady
       || hasInflightInput(s);
     // A quiet tool call can outlast the age cap without ending its turn.
-    // Subagent tracking and queued input survive a failed ps read.
+    // Subagent tracking, Codex runs and queued input survive a failed ps read.
     const hold = s.busy
       ? { reason: 'turn in progress' }
       : table.unreadable
-        ? workHold({ subagentCount: s.subagentConvos?.runningCount() ?? 0, idleSince: last, now, awaitingAnswer, queuedInput })
+        ? workHold({ subagentCount: s.subagentConvos?.runningCount() ?? 0, codexRuns: codexOpenRuns.forSession(s.claudeSessionId).length, idleSince: last, now, awaitingAnswer, queuedInput })
         : sessionWorkHold(s, last, now, table, { awaitingAnswer, queuedInput });
     if (hold) {
       holders.push({ session: s, reason: hold.reason });
       debug(`[code-update] ${s.roomId} holds the update: ${hold.reason}`);
     }
   }
+  // The runs of a live chat were counted above.
+  const liveIds = new Set(live.map(s => s.claudeSessionId));
+  const orphans = codexOpenRuns.all().filter(r => !liveIds.has(r.sessionId)).length;
+  const orphanHold = workHold({ codexRuns: orphans, idleSince: now, now });
+  if (orphanHold) holders.push({ session: null, reason: orphanHold.reason });
   return { holders, unreadable: !!table.unreadable };
 }
 
@@ -16651,6 +16665,7 @@ const apiServer = createServer(async (req, res) => {
         watcher: codeUpdateWatcher,
         holds: sessionsHoldingRestart,
         gateHold: restartGateHoldReason,
+        codexRuns: () => codexOpenRuns.all().length,
       });
       res.writeHead(r.status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(r.body));
@@ -18584,9 +18599,8 @@ function readProcessTable() {
 
 // {reason} when this session has work in flight (a turn running, or a live
 // descendant of its claude process that is not one of its configured MCP
-// servers — a tool call, a background task — or a running subagent),
-// null when the idle clock
-// should rule. See lib/work-hold.js.
+// servers — a tool call, a background task — or a running subagent, or an
+// open Codex run), null when the idle clock should rule. See lib/work-hold.js.
 function sessionWorkHold(session, last, now, table, { awaitingAnswer = false, queuedInput = false } = {}) {
   return workHold({
     busy: !!session.busy,
@@ -18594,6 +18608,7 @@ function sessionWorkHold(session, last, now, table, { awaitingAnswer = false, qu
     idleSince: last,
     now,
     subagentCount: session.subagentConvos?.runningCount() ?? 0,
+    codexRuns: codexOpenRuns.forSession(session.claudeSessionId).length,
     awaitingAnswer,
     queuedInput,
   });
@@ -18623,11 +18638,11 @@ function readProcessTableAsync() {
   });
 }
 
-// Whether work outlives the turn that just ended: a live background child or a
-// running subagent, by the same rule that holds a restart or the idle reaper
-// (sessionWorkHold, with the turn itself left out: it is the thing that just
-// ended). An unreadable process table falls back to the in-memory subagent
-// count, as sessionsHoldingRestart does.
+// Whether work outlives the turn that just ended: a live background child, a
+// running subagent or an open Codex run, by the same rule that holds a restart
+// or the idle reaper (sessionWorkHold, with the turn itself left out: it is the
+// thing that just ended). An unreadable process table falls back to the
+// subagent and Codex run counts, as sessionsHoldingRestart does.
 // `idleSince` is the session's last activity (default: now, at a turn end), so
 // the sweep applies the same eight-hour cap as the reaper and the update restart.
 function sessionHasBackgroundWork(session, table, idleSince = Date.now()) {
@@ -18635,7 +18650,7 @@ function sessionHasBackgroundWork(session, table, idleSince = Date.now()) {
   try {
     const now = Date.now();
     const hold = table.unreadable
-      ? workHold({ subagentCount: session.subagentConvos?.runningCount() ?? 0, idleSince, now })
+      ? workHold({ subagentCount: session.subagentConvos?.runningCount() ?? 0, codexRuns: codexOpenRuns.forSession(session.claudeSessionId).length, idleSince, now })
       : sessionWorkHold(Object.create(session, { busy: { value: false } }), idleSince, now, table);
     return !!hold;
   } catch {
