@@ -516,7 +516,7 @@ describe('a turn on the other person\'s request, with Codex in the running bridg
     expect(careful).toMatchObject({ approvalPolicy: 'on-request', config: { web_search: 'disabled' } });
     expect(careful.config).not.toHaveProperty(['features.shell_tool']);
     const waits = f.guard('Bash', { command: 'ls' });
-    await f.tap(++cards, 0);
+    await f.tap(cards + 1, 0);
     expect(await waits).toBe('goes on');
     await over();
     expect((await turn('open')).config).not.toHaveProperty('web_search');
