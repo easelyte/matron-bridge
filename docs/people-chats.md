@@ -22,3 +22,5 @@ The session answers with `chat_work_answer`: `progress`, `question`, `done` or `
 The bridge announces `chat_work_answer` when it can start Claude sessions, and `chat_work_answer_codex` when it can start Codex sessions on the app server. Codex with `MATRON_CODEX_TRANSPORT=exec` has no bridge tools and is not announced.
 
 Open requests are kept for seven days in `~/.matron-bridge-chat-work.json` (IDs only), so that an answer still finds its request after a restart.
+
+If the bridge drops a request, because its chat is stopped, its queued message is cancelled or the bridge restarts, it tells the journal, and the person reads at once that they have to ask again. After a restart it also asks the journal which requests were still open, which covers a crash.

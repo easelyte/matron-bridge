@@ -1668,6 +1668,7 @@ function handleJournalReconnect() {
   // overflow-evicted releases, and arms the deferred boot reconcile. The codex
   // reemit lives in journalOnReconnect, so it is NOT duplicated here.
   reconcileStrandedSubagents('reconnect');
+  void chatWork.reconcile(journalPublisher.startSeq).catch(() => console.warn('Could not look for lost people chat requests.'));
   journalOnReconnect();
   // Every hello_ok is a fresh epoch for the journal's copy of this box's
   // status too (a box that just woke reports itself before anyone asks).
@@ -9670,6 +9671,8 @@ async function handleCommand(roomId, text, sendReply) {
       // path has no busy = false for print/iv), so it is invisible to a
       // `session.busy = false` grep.
       inflightMarker.noteTurnEnd(journalConvoIdFor(session));
+      // Before the chat reads as done: people wait for these in another chat.
+      await chatWork.ended(journalConvoIdFor(session), causesForAsk(session));
       await stopSessionAndConfirm({
         sessions,
         roomId,
@@ -11632,6 +11635,7 @@ function journalOnText(session, body, ctx) {
     : journalRouteTextToSession(session, body, { causes, note: sentNote(ctx, userSettings.timeZone()) });
   delivery.catch((e) => {
     console.warn(`[journal-input] routing text to session failed: ${e.message}`);
+    if (ctx.peopleChatWork) void chatWork.refused(convoId, seq);
     journalPublishNotice(journalConvoIdFor(session), plain('messageNotSent', { error: e.message }) ?? `⚠️ Could not deliver your message: ${e.message}`);
   }).finally(finishInput);
 }
@@ -11644,7 +11648,7 @@ async function deliverChatWorkTurn(session, text, { causes, note, convoId, seq }
   if (sessionOccupiedForForeignTurn(session) || session.codexPrompts?.active || session._codexSteerPending) {
     await journalQueueMedia(session, {
       blocks: [{ type: 'text', text }], mirrorToJournal: false, bridgeOrigin: true, ownTurn: true,
-      preview: 'Request from a people chat', cause: causes, note,
+      preview: 'Request from a people chat', cause: causes, note, cleanup: () => { void chatWork.dropped(convoId, seq); },
     });
     return;
   }
@@ -14989,6 +14993,7 @@ function journalEvictConvoInput(session) {
     journalPublishNotice(convoId, formatRoomDeliveryFailedNotice(strandedRoomMessages + droppedRefusals, strandedRefusals + droppedRefusals));
   }
   if (convoId) {
+    void chatWork.ended(convoId);
     journalInputConsumer.evictConvo(convoId, {
       clearQueue: () => {
         for (const entry of session.queuedMessages || []) runQueuedCleanup(entry);
@@ -18926,6 +18931,7 @@ async function gracefulShutdown(signal, { exitCode = 0 } = {}) {
     for (const [, session] of sessions) {
       if (sessionStateLatch.latched(session)?.background) sessionStateLatch.setBackground(session, null);
     }
+    await chatWork.restarting([...sessions.values()].map(causesForAsk));
     await peopleChats.stop();
     await refreshLimitsBeforeShutdown(signal);
     publishBoxStatus('shutdown');

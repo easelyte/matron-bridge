@@ -17,12 +17,12 @@ afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: 
 function setup({ answers = [], ...overrides } = {}) {
   const dir = overrides.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'matron-chat-work-'));
   dirs.push(dir);
-  const request = vi.fn(async (_method, _path, { body }) => answers.shift() ?? { status: 200, data: { work_id: 'cw_1', state: body.state, seq: 9 } });
+  const request = vi.fn(async (_method, _path, { body } = {}) => answers.shift() ?? { status: 200, data: { work_id: 'cw_1', state: body?.state, seq: 9 } });
   const work = createChatWork({
     enabled: true, file: path.join(dir, 'chat-work.json'), request, convoIdFor: session => session.convo,
     redact: value => value.replace('private-value', '[redacted]'), log: { warn: vi.fn() }, wait: async () => {}, ...overrides,
   });
-  const sent = () => request.mock.calls.map(([method, url, { body, idemKey }]) => ({ method, url, idemKey, ...body }));
+  const sent = () => request.mock.calls.map(([method, url, { body, idemKey } = {}]) => ({ method, url, idemKey, ...body }));
   return { dir, work, request, sent, session: { convo: 'c-1' } };
 }
 const begin = (f, seq = 5) => f.work.begun(f.session, [userMessageCause('c-1', seq)]);
@@ -261,4 +261,89 @@ it('is closed in a turn another person started', async () => {
   f.work.note('c-1', 5, payload());
   expect((await f.work.answer({ convo: 'c-1', foreignTurn: { person: 'priya' } }, { state: 'done', text: 'x' })).status).toBe(403);
   expect(f.sent()).toEqual([]);
+});
+
+describe('a request that was lost', () => {
+  const failed = (reason, seq = 5, id = 'cw_1') => ({ method: 'POST', url: `/chat-work/${id}/answer`, idemKey: `lost:${id}:${seq}`, convo_id: 'c-1', state: 'failed', reason });
+  const waiting = (...rows) => ({ status: 200, data: { work: rows.map(([work_id, request_seq, begun = false]) => ({ work_id, convo_id: 'c-1', state: begun ? 'started' : 'busy', begun, request_seq })) } });
+
+  it('is told at once when it leaves the queue or its session ends, and only once', async () => {
+    const f = setup();
+    f.work.note('c-1', 5, payload());
+    f.work.note('c-1', 6, payload('cw_2'));
+    f.work.note('c-2', 7, payload('cw_3'));
+    void f.work.dropped('c-1', 5);
+    void f.work.ended('c-1');
+    void f.work.ended('c-1');
+    await settled();
+    expect(f.sent()).toEqual([failed('stopped'), failed('stopped', 6, 'cw_2')]);
+    // The session is not told that it can still answer it.
+    expect((await f.work.answer(f.session, { state: 'done', text: 'x' })).status).toBe(404);
+  });
+
+  it('counts the running turn as lost with its session, but no question and no finished turn', async () => {
+    const f = setup();
+    for (const [index, id] of ['cw_1', 'cw_2', 'cw_3'].entries()) { f.work.note('c-1', 5 + index, payload(id)); begin(f, 5 + index); }
+    await f.work.answer(f.session, { state: 'question', text: 'Which?', work_id: 'cw_2' });
+    f.request.mockClear();
+    // cw_1's turn is over; it got its "left no answer" from the journal.
+    void f.work.ended('c-1', [userMessageCause('c-1', 6), userMessageCause('c-1', 7)]);
+    await settled();
+    expect(f.sent()).toEqual([failed('stopped', 7, 'cw_3')]);
+  });
+
+  it('is told before a restart, for every session, without holding the restart up', async () => {
+    const f = setup();
+    f.work.note('c-1', 5, payload());
+    begin(f);
+    f.work.note('c-1', 6, payload('cw_2'));
+    await settled();
+    f.request.mockClear();
+    await f.work.restarting([[userMessageCause('c-1', 5)]]);
+    expect(f.sent()).toEqual([failed('restarted'), failed('restarted', 6, 'cw_2')]);
+    const slow = setup({ request: vi.fn(() => new Promise(() => {})) });
+    slow.work.note('c-1', 5, payload());
+    await slow.work.restarting([]);
+  });
+
+  it('asks after a restart which ones are open, also without notes of its own', async () => {
+    const f = setup({ answers: [waiting(['cw_1', 5, true], ['cw_2', 6])] });
+    await f.work.reconcile(6);
+    expect(f.request.mock.calls[0].slice(0, 2)).toEqual(['GET', '/chat-work']);
+    expect(f.sent().slice(1)).toEqual([failed('restarted'), failed('restarted', 6, 'cw_2')]);
+  });
+
+  it('leaves alone what this process holds or is about to get', async () => {
+    let release;
+    const f = setup({ answers: [waiting(['cw_1', 5], ['cw_2', 7], ['cw_3', 8]), waiting(['cw_2', 7], ['cw_3', 8])],
+      wait: ms => ms >= 30_000 ? new Promise(resolve => { release = resolve; }) : Promise.resolve() });
+    f.work.note('c-1', 5, payload());
+    await f.work.reconcile(6);
+    expect(f.sent()).toHaveLength(1);
+    // One of the two later ones arrives with the missed events, one never does.
+    f.work.note('c-1', 7, payload('cw_2'));
+    release();
+    await vi.waitFor(() => expect(f.sent().slice(1).filter(frame => frame.method === 'POST')).toEqual([failed('restarted', 8, 'cw_3')]));
+  });
+
+  it('says it again when the journal was away, with the same key', async () => {
+    const away = { status: 0, data: null };
+    const f = setup({ answers: [away, away, away, waiting(['cw_1', 5])] });
+    f.work.note('c-1', 5, payload());
+    await f.work.dropped('c-1', 5);
+    f.request.mockClear();
+    await f.work.reconcile(6);
+    expect(f.sent().slice(1)).toEqual([failed('stopped')]);
+  });
+
+  it('does nothing with the switch off or with an older journal', async () => {
+    const off = setup({ enabled: false });
+    await off.work.reconcile(6);
+    await off.work.restarting([]);
+    await off.work.ended('c-1');
+    expect(off.request).not.toHaveBeenCalled();
+    const older = setup({ answers: [{ status: 404, data: {} }] });
+    await older.work.reconcile();
+    expect(older.request).toHaveBeenCalledTimes(1);
+  });
 });

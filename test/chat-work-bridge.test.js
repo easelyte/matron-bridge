@@ -11,9 +11,14 @@ afterEach(async () => { await bridge?.close(); bridge = null; });
 
 async function setup({ on = true, interactive = false, beforeStart } = {}) {
   const answers = [];
+  const waiting = [];
   bridge = await startBridge({
     interactive, env: { MATRON_CODEX_TRANSPORT: 'exec', ...(on ? { MATRON_PEOPLE_CHAT_WORK: '1' } : {}) },
     journalRequest(req, res) {
+      if (req.url === '/chat-work' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ work: waiting }));
+        return true;
+      }
       if (!req.url.startsWith('/chat-work/')) return false;
       let raw = '';
       req.on('data', chunk => { raw += chunk; }).on('end', () => {
@@ -29,7 +34,7 @@ async function setup({ on = true, interactive = false, beforeStart } = {}) {
   const ask = id => bridge.sendFrame({ convo_id: convo, type: 'text', payload: payload(id) });
   const answer = body => bridge.postResponse('/chat-work-answer', { roomId: session.roomId, ...body });
   const heard = id => JSON.stringify(bridge.transcript(convo)).includes(`Work ${id}, mission`);
-  return { answers, session, convo, ask, answer, heard };
+  return { answers, waiting, session, convo, ask, answer, heard };
 }
 
 describe('people chat work in the running bridge', () => {
@@ -67,6 +72,41 @@ describe('people chat work in the running bridge', () => {
     await bridge.post('/turn-end', { session_id: f.convo });
     await vi.waitFor(() => expect(f.answers.map(answer => [answer.url, answer.state])).toEqual([['/chat-work/cw_2/answer', 'started']]), 8000);
     await vi.waitFor(() => expect(f.heard('cw_2')).toBe(true), 8000);
+  }, 60_000);
+
+  it.each([
+    ['is stopped', 'stopped', f => bridge.sendText(f.convo, '/stop')],
+    ['restarts', 'restarted', () => bridge.supervisor.stop('SIGTERM')],
+  ])('tells the person when the bridge drops a waiting and a running request, because it %s', async (_name, reason, drop) => {
+    const f = await setup({ interactive: true });
+    f.ask('cw_1');
+    await vi.waitFor(() => expect(f.answers.map(answer => answer.state)).toEqual(['started']), 8000);
+    await vi.waitFor(() => expect(f.heard('cw_1')).toBe(true), 8000);
+    f.ask('cw_2');
+    await new Promise(resolve => setTimeout(resolve, 700));
+    expect(f.answers).toHaveLength(1);
+    drop(f);
+    await vi.waitFor(() => expect(f.answers.slice(1).map(answer => [answer.url, answer.state, answer.reason, answer.convo_id]).sort()).toEqual([
+      ['/chat-work/cw_1/answer', 'failed', reason, f.convo], ['/chat-work/cw_2/answer', 'failed', reason, f.convo],
+    ]), 8000);
+    // Before the chat's own last status, which would read as "left no answer".
+    const over = bridge.frames.findIndex((frame, index) => index >= f.answers[0].frames && frame.convo_id === f.convo && ['done', 'waiting'].includes(frame.session_state));
+    if (over >= 0) expect(f.answers.find(answer => answer.url.includes('cw_1') && answer.state === 'failed').frames).toBeLessThanOrEqual(over);
+  }, 60_000);
+
+  it('tells the person after a crash, and holds on to what it still gets', async () => {
+    const f = await setup({ interactive: true });
+    f.ask('cw_1');
+    await vi.waitFor(() => expect(f.heard('cw_1')).toBe(true), 8000);
+    f.waiting.push({ work_id: 'cw_1', convo_id: f.convo, state: 'started', begun: true, request_seq: 1 });
+    // The place in the journal is saved a moment after the event.
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    const child = bridge.supervisor.child;
+    const gone = new Promise(resolve => child.once('exit', resolve));
+    bridge.supervisor.stop('SIGKILL');
+    await gone;
+    bridge.supervisor.restart();
+    await vi.waitFor(() => expect(f.answers.map(answer => [answer.url, answer.state, answer.reason])).toContainEqual(['/chat-work/cw_1/answer', 'failed', 'restarted']), 15_000);
   }, 60_000);
 
   it('is never taken as the answer to a question that is open in the work chat', async () => {
