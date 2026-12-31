@@ -1983,6 +1983,45 @@ describe('createJournalPublisher — agent-chat room ops', () => {
     await fake.close();
   });
 
+  describe('integrations_settings', () => {
+    const settings = { rev: 3, services: [{ id: 'gmail', agent: 'claude', when: 'off' }] };
+    const live = { kind: 'integrations_settings', device_id: 8, rev: 4, services: [] };
+    const open = async (hello) => {
+      const fake = await startFakeServer({ onHello: () => ({ seq: 0, device_id: 7, name: 'box-a', ...hello }) });
+      const order = [];
+      const pub = createJournalPublisher({
+        url: fake.url, token: 'tok', log: silentLog, ...FAST_BACKOFF,
+        onIntegrationsSettingsFrame: (f, opts) => order.push([f, opts]),
+        onReconnect: () => order.push('reconnect'),
+      });
+      await waitFor(() => order.includes('reconnect'));
+      return { fake, order, pub, close: async () => { pub.close(); await fake.close(); } };
+    };
+
+    it('hands over hello_ok\'s copy before onReconnect, and live frames of any box as they are', async () => {
+      const { fake, order, pub, close } = await open({ features: { integrations_settings_v1: true }, integrations_settings: settings });
+      expect(order).toEqual([[{ ...settings, device_id: 7 }, { fromHello: true }], 'reconnect']);
+      expect(pub.integrationsSettingsSupported()).toBe(true);
+      fake.connections[0].ws.send(JSON.stringify(live));
+      await waitFor(() => order.length === 3);
+      expect(order[2]).toEqual([live, undefined]);
+      await close();
+      expect(pub.integrationsSettingsSupported()).toBe(false);
+    });
+
+    it.each([
+      ['the feature', { integrations_settings: settings }, false],
+      ['the field', { features: { integrations_settings_v1: true } }, true],
+    ])('calls nothing for a hello_ok without %s', async (_label, hello, supported) => {
+      const { fake, order, pub, close } = await open(hello);
+      expect(pub.integrationsSettingsSupported()).toBe(supported);
+      if (!supported) fake.connections[0].ws.send(JSON.stringify(live));
+      await delay(50);
+      expect(order).toEqual(['reconnect']);
+      await close();
+    });
+  });
+
   it('dispatches inbound kind:consent frames to onConsentFrame, and ignores one without a string event', async () => {
     const fake = await startFakeServer();
     const seen = [];
