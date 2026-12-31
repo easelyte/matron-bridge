@@ -74,7 +74,7 @@ describe('what makes a turn private', () => {
     expect(kinds(call('Grep', { pattern: 'price', path: HOME }))).toEqual(['files']);
     expect(kinds(call('Grep', { pattern: '/.claude/', path: `${HOME}/work` }))).toEqual([]);
     expect(kinds(call('Glob', { pattern: '~/.claude/**/*.md' }))).toEqual(['files']);
-    expect(kinds(call('Glob', { pattern: '**/*.md', path: '/home' }))).toEqual(['files']);
+    expect(kinds(call('Glob', { pattern: '**/*.md', path: '/Users' }))).toEqual(['files']);
     expect(kinds(call('Glob', { pattern: '**/*.md' }))).toEqual([]);
   });
 
