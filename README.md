@@ -652,6 +652,13 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   real fence; and a local server named `claude_ai_<Name>` that appears after
   spawn would share that connector's allow list. Details:
   `lib/claudeai-connectors.js`.
+
+  When the journal supports integration reports, the bridge reports configured
+  and observed claude.ai connectors, whether their allowed tools can read or
+  write, and which optional MCP extras are configured or need a key. The box
+  refreshes this information on reconnect and as it changes. Session permissions
+  still come from the connector allow list and the extras selected for the session.
+
 - **Plugin MCP servers** (context7, serena, …) — disabled by default via an
   empty `CLAUDE_CODE_PLUGIN_CACHE_DIR`. Set `BRIDGE_PLUGIN_CACHE_DIR` to
   `~/.claude/plugins` (all plugins) or a curated dir to re-enable. Your

@@ -172,7 +172,8 @@ import {
   resolveDefaultExtras,
 } from './lib/mcp-config.js';
 import { messageModel, sessionMessageModel, withMessageModel } from './lib/message-model.js';
-import { CONNECTORS_EXTRA, CONNECTOR_DISALLOWED_TOOLS, connectorsBlockedReason, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
+import { CONNECTORS_EXTRA, CONNECTOR_DISALLOWED_TOOLS, connectorsBlockedCode, connectorsBlockedReason, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
+import { createIntegrationsReportStore, createIntegrationsReporter, readIntegrationsState } from './lib/integrations-report.js';
 import { aliasLabel, crashRestartModel, extractModelFlag, isValidModelArg, modelFromEvent, modelOptions, normalizeModelArg, VALID_ALIAS_HINT } from './lib/model-aliases.js';
 import { switchModelInSession, modelButtons, planPrintModelSwitch } from './lib/model-command.js';
 import { writeSavedMediaFile, makeIdentityAwareCleanup } from './lib/saved-media-file.js';
@@ -856,8 +857,11 @@ function installedClaudeVersion(cwd) {
 
 function connectorsEnabledFor(extras, cwd) {
   if (!CONNECTORS_AVAILABLE || !extras.includes(CONNECTORS_EXTRA)) return { on: false, refusal: null };
-  const refusal = connectorsBlockedReason(managedHookPolicy(), installedClaudeVersion(cwd));
+  const hookPolicy = managedHookPolicy();
+  const version = installedClaudeVersion(cwd);
+  const refusal = connectorsBlockedReason(hookPolicy, version);
   if (refusal) console.warn(`[connectors] ${refusal}`);
+  if (integrationsReport.noteBlocked(connectorsBlockedCode(hookPolicy, version))) publishIntegrationsReport();
   return { on: !refusal, refusal };
 }
 
@@ -1678,6 +1682,7 @@ function handleJournalReconnect() {
   // Every hello_ok is a fresh epoch for the journal's copy of this box's
   // status too (a box that just woke reports itself before anyone asks).
   publishBoxStatus('reconnect');
+  publishIntegrationsReport({ reconnect: true });
   // Codex quotas are account-scoped and need no session, so a box that just
   // woke can report them without waiting for a turn to end (throttled).
   refreshCodexLimits();
@@ -2103,6 +2108,35 @@ const journalPublisher = createJournalPublisher({
   },
   ...(JOURNAL_STREAM_INTERVAL_MS ? { streamIntervalMs: JOURNAL_STREAM_INTERVAL_MS } : {}),
 });
+const INTEGRATIONS_STATE_FILE = path.join(os.homedir(), '.matron-bridge-integrations.json');
+const integrationsReport = createIntegrationsReportStore({
+  config: RAW_MCP_CONFIG,
+  policy: CONNECTOR_POLICY,
+  defaultExtras: DEFAULT_MCP_EXTRAS,
+  state: readIntegrationsState(() => fs.readFileSync(INTEGRATIONS_STATE_FILE, 'utf8')),
+});
+// Which Claude login the report's observations belong to. Kept in the 0600 state
+// file only, never in the report.
+const integrationsLogin = () => accountKey(getAccountIdentity());
+const publishIntegrationsReport = createIntegrationsReporter({
+  publisher: journalPublisher,
+  build: () => integrationsReport.build({
+    login: integrationsLogin(),
+    storedSecrets: new Set(integrationsReport.requiredSecrets.filter((name) => MCP_SECRET_STORE.has(name))),
+  }),
+  warn: (message) => console.warn(message),
+});
+let integrationsStateWarned = false;
+function noteIntegrationsInit(event, connectorsOn) {
+  try {
+    if (!integrationsReport.noteInit(event, { connectorsOn, at: Date.now(), login: integrationsLogin() })) return;
+    atomicWriteFileSync(INTEGRATIONS_STATE_FILE, JSON.stringify(integrationsReport.snapshot()), { mode: 0o600 });
+  } catch {
+    if (!integrationsStateWarned) console.warn('[integrations-report] state update failed');
+    integrationsStateWarned = true;
+  }
+  publishIntegrationsReport();
+}
 // Voice-note vocabulary: the built-in words (or WHISPER_PROMPT) plus this
 // user's box names from the journal roster, cached ten minutes at a time.
 whisperPrompt = makeWhisperPrompt({
@@ -3977,6 +4011,9 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     proc,
     roomId,
     ...(peopleChat ? { peopleChat } : {}),
+    // Whether this session runs with claude.ai connectors; only then does its
+    // init event list them (lib/integrations-report.js).
+    connectorsOn,
     coordinator: !!options.coordinator,
     // The flag's level, else what the room or the saved Claude default says
     // (lib/effort-tracker.js).
@@ -5122,6 +5159,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     proc: null,
     iv,
     roomId,
+    connectorsOn,
     coordinator: !!options.coordinator,
     // The flag's level, else what the room or the saved Claude default says
     // (lib/effort-tracker.js).
@@ -7224,6 +7262,7 @@ function handleClaudeEvent(session, event) {
     case 'system': {
       if (event.subtype === 'init') {
         session.initData = event;
+        noteIntegrationsInit(event, session.connectorsOn);
         debug('Captured init data: model=%s, tools=%d, mcp=%d',
           event.model, event.tools?.length, event.mcp_servers?.length);
         // The spawn-time frame (journalSpawnStatus) omits the model when none
@@ -19099,6 +19138,7 @@ async function main() {
     if (codexSpawnable()) refreshCodexLimits();
     heartbeatClaudeLimits();
     publishBoxStatus('heartbeat');
+    publishIntegrationsReport();
   }, BOX_STATUS_REPUBLISH_MS);
   if (typeof _boxStatusRepublishHandle.unref === 'function') _boxStatusRepublishHandle.unref();
   // Retention: the relocated codex-viz sink tree lives outside Claude Code's
