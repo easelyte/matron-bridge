@@ -29,6 +29,8 @@ function runHook(config, call) {
 // One turn of the check, against the model server of the check.
 async function checkTurn({ mode, thread, skills, text, apart }) {
   const { config, cwd, seen } = thread;
+  // `slow`: not before a file named `check-go` is there.
+  while (mode.slow && !fs.existsSync(path.join(mode.dir, 'check-go'))) await new Promise(resolve => setTimeout(resolve, 20));
   if (mode.check === 'hang') await new Promise(resolve => setTimeout(resolve, 60_000));
   if (mode.check === 'error') return false;
   const off = new Set(config.skills.config.filter(skill => !skill.enabled).map(skill => skill.path));
@@ -87,7 +89,7 @@ export async function runChatCodex(dir) {
 
   async function run(current, text, apart) {
     if (checking) {
-      const good = await checkTurn({ mode: modeNow(), thread, skills: skills(thread.cwd), text, apart });
+      const good = await checkTurn({ mode: { ...modeNow(), dir }, thread, skills: skills(thread.cwd), text, apart });
       return end(current, good ? 'completed' : 'failed', good ? null : { message: 'broken' });
     }
     hear(text, apart);

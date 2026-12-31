@@ -172,6 +172,24 @@ describe('the Codex session behind a people chat, in the running bridge', () => 
     await vi.waitFor(() => expect(hellos().at(-1).features).not.toContain(FEATURE), 8000);
   }, 60_000);
 
+  it('says from the first hello that it can go on, also while a new Codex is checked', async () => {
+    const f = await chat();
+    f.ask('one');
+    await reported('cw_1', 'done');
+    await bridge.terminate();
+    setMode({ version: '0.178.0', check: 'pass', slow: true });
+    fs.appendFileSync(path.join(bridge.home, 'bin', 'codex'), '\n');
+    const from = hellos().length;
+    const offers = () => hellos().slice(from).map(({ features }) => features.includes(FEATURE));
+    await restart();
+    f.ask('two');
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    expect([offers(), lines('heard').length]).toEqual([[true], 1]);
+    f.release('check-go');
+    await reported('cw_2', 'done');
+    expect(offers()).toEqual([true]);
+  }, 60_000);
+
   it('builds its thread again without a skill that came into the folder', async () => {
     const f = await chat();
     f.ask('one');

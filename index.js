@@ -1905,7 +1905,7 @@ const chatStartCheck = CHAT_CHECKS[CHAT_SESSION_KIND ?? 'claude']({
 });
 const chatMayStart = () => CHAT_SESSION_KIND !== null && chatStartCheck.passed();
 const chatSessionsChecked = () => (CHAT_SESSION_KIND === null ? null : chatStartCheck.ensure());
-const chatSessionHelloFeatures = () => (chatMayStart() && RAW_MCP_CONFIG.mcpServers?.['ask-user']?.command ? [SESSION_FEATURES[CHAT_SESSION_KIND]] : []);
+const chatSessionHelloFeatures = () => (CHAT_SESSION_KIND !== null && chatStartCheck.offers() && RAW_MCP_CONFIG.mcpServers?.['ask-user']?.command ? [SESSION_FEATURES[CHAT_SESSION_KIND]] : []);
 const CHAT_NOT_CHECKED = 'Your agent for this chat can\'t start safely with the installed CLI. A newer version may help.';
 // Chats that ended while this process runs: nothing saves their session again.
 const endedChatRooms = new Set();

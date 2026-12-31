@@ -277,9 +277,9 @@ integration.each(['End', 'Remove contact', 'Block contact'])(
 
 // The bridge's side of a session, by kind of agent, each with its stand-in.
 const AGENTS = {
-  claude: { bridge: { chatClaude: { version: '2.0.0', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_CODEX_TRANSPORT: 'exec' },
+  claude: { next: { version: '2.0.1' }, bridge: { chatClaude: { version: '2.0.0', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_CODEX_TRANSPORT: 'exec' },
     hook: ({ args }) => JSON.parse(args[args.indexOf('--settings') + 1]).hooks.PreToolUse[0].hooks[0].command },
-  codex: { bridge: { chatCodex: { version: '0.177.1', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' },
+  codex: { next: { version: '0.178.0' }, bridge: { chatCodex: { version: '0.177.1', check: 'pass' } }, env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' },
     hook: ({ config }) => config.hooks.PreToolUse[0].hooks[0].command },
 };
 (knowsSessions ? it : it.skip).each([['one journal', 'claude'], ['two journals', 'claude'], ['one journal', 'codex'], ['two journals', 'codex']])('the running bridge and a real journal: a session behind a people chat (%s, %s)', async (where, kind) => {
@@ -365,6 +365,12 @@ const AGENTS = {
     await c.flush();
     await j.own(priya, 'and now? [[hold]]');
     expect(await heard(2)).toMatch(/Documents here: "Launch plan" v1 \(docs_edit, .*Sam wrote 1 message since/);
+    // The connection breaks in the middle: the request stands.
+    const connected = () => priya.s.hub.connsOf(priya.id).filter(({ deviceId, ws }) => deviceId === priya.box.deviceId && ws.readyState === 1);
+    const [broken] = connected();
+    broken.ws.terminate();
+    await expect.poll(() => connected().some(({ ws }) => ws !== broken.ws), { timeout: 15_000 }).toBe(true);
+    expect(states().at(-1)).toBe('started');
     const { message } = await tool('/chat-read');
     expect(message).toContain('Sam:\n> Longer, please\n');
     if (where === 'one journal') {
@@ -431,7 +437,14 @@ const AGENTS = {
     await j.own(priya, 'the last one [[hold]]');
     await heard(6);
     await bridge.terminate();
+    // With another CLI: its check runs while the journal hears the hello.
+    fs.writeFileSync(path.join(bridge.home, 'check-mode'), JSON.stringify({ ...agent.next, check: 'pass', slow: true }));
+    fs.appendFileSync(path.join(bridge.home, 'bin', kind), '\n');
     bridge.supervisor.restart();
+    await expect.poll(() => connected().length, { timeout: 15_000 }).toBe(1);
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    expect(states().at(-1)).toBe('started');
+    fs.writeFileSync(path.join(bridge.home, 'check-go'), '');
     // The bridge carries on by itself, and it is still the same request.
     expect(await heard(7, 30_000)).toContain('auto-continue');
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');

@@ -63,6 +63,19 @@ describe('the check before a people chat session starts with Codex', () => {
     expect(checks()).toBe(4);
   }, 20_000);
 
+  it('is offered while another version is checked, but not for what another agent passed', async () => {
+    const file = path.join(dir, 'state', 'check.json');
+    fs.mkdirSync(path.dirname(file));
+    const make = cli => createStartCheck({ file, home: dir, cli, log: { warn: vi.fn() } });
+    await make(install('0.177.1')).ensure();
+    const next = make(install('0.178.0', 'planted'));
+    expect([next.passed(), next.offers()]).toEqual([false, true]);
+    await next.ensure();
+    expect(next.offers()).toBe(false);
+    fs.writeFileSync(file, JSON.stringify({ agent: 'Claude', build: 'x', version: '2.0.0', installation: 'y' }));
+    expect(make(install('0.177.1')).offers()).toBe(false);
+  }, 20_000);
+
   it.skipIf(!real)('passes for the installed Codex', async () => {
     expect(await checkStart({ cli: real })).toBe(null);
   }, 90_000);

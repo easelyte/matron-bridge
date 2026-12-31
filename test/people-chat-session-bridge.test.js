@@ -378,6 +378,39 @@ describe('a request from the chat, in the running bridge', () => {
     expect(launches()).toHaveLength(2);
   }, 90_000);
 
+  // The journal drops the open requests of a box whose hello says no.
+  it('says from the first hello that it can go on, also while a new CLI is checked', async () => {
+    const f = await chat();
+    f.ask('one [[hold]]');
+    await heard(1);
+    let from = hellos().length;
+    const said = () => hellos().slice(from).map(({ features }) => features.includes('people_chat_session'));
+    await restart();
+    expect(said()).toEqual([true]);
+    const update = (version, check) => {
+      fs.rmSync(path.join(bridge.home, 'check-go'), { force: true });
+      fs.writeFileSync(path.join(bridge.home, 'check-mode'), JSON.stringify({ version, check, slow: true }));
+      fs.appendFileSync(path.join(bridge.home, 'bin', 'claude'), '\n');
+    };
+    await bridge.terminate();
+    update('2.0.1', 'pass');
+    from = hellos().length;
+    await restart();
+    const two = f.ask('two');
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    expect([said(), lines('heard').some(text => text.startsWith('two'))]).toEqual([[true], false]);
+    f.release('check-go');
+    await vi.waitFor(() => expect(lines('heard').some(text => text.startsWith('two'))).toBe(true), 8000);
+    await vi.waitFor(() => expect(journal.reports).toContainEqual([two, 'done']), 8000);
+    expect(said()).toEqual([true]);
+    // A connection that breaks while the next one is checked, and fails.
+    update('2.0.2', 'planted');
+    bridge.dropConnections();
+    await vi.waitFor(() => expect(said()).toEqual([true, true]), 15_000);
+    f.release('check-go');
+    await vi.waitFor(() => expect(said()).toEqual([true, true, false]), 15_000);
+  }, 90_000);
+
   it('ends with what the agent posted, or else its last words for its person', async () => {
     const f = await chat();
     f.ask('first [[hold]]');
