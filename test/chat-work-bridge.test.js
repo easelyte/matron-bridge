@@ -128,6 +128,22 @@ describe('people chat work in the running bridge', () => {
     expect(f.answers.at(-1)).toMatchObject({ url: '/chat-work/cw_1/answer', state: 'done', text: 'Finished.' });
   }, 90_000);
 
+  it('does not ask the journal again for a request it reported lost', async () => {
+    const f = await setup({ interactive: true, env: { MATRON_RESTART_AUTO_CARRY_ON: '0' } });
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    const seq = f.ask('cw_1');
+    await vi.waitFor(() => expect(f.answers).toHaveLength(1), 8000);
+    const child = bridge.supervisor.child;
+    const gone = new Promise(resolve => child.once('exit', resolve));
+    bridge.supervisor.stop('SIGTERM');
+    await gone;
+    expect(f.answers.map(answer => answer.reason)).toEqual([undefined, 'restarted']);
+    bridge.supervisor.restart();
+    await vi.waitFor(() => expect(bridge.frames.filter(frame => frame.op === 'hello')).toHaveLength(2), 10_000);
+    // The journal sends what is newer than this place.
+    expect(bridge.frames.filter(frame => frame.op === 'hello').at(-1).cursor).toBe(seq);
+  }, 60_000);
+
   it('is never taken as the answer to a question that is open in the work chat', async () => {
     const f = await setup({ beforeStart() {
       const shim = path.join(bridge.home, 'bin', 'claude');

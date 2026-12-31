@@ -18962,6 +18962,9 @@ async function gracefulShutdown(signal, { exitCode = 0 } = {}) {
     for (const [, session] of sessions) {
       if (sessionStateLatch.latched(session)?.background) sessionStateLatch.setBackground(session, null);
     }
+    // The place in the journal first: a request reported lost here must not
+    // come again after the restart.
+    journalPublisher.flushCursor();
     await chatWork.restarting([...sessions.values()].map(causesForAsk), chatCarriesOnAfterRestart(exitCode === CODE_UPDATE_EXIT_CODE));
     await peopleChats.stop();
     await refreshLimitsBeforeShutdown(signal);
