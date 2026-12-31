@@ -35,6 +35,7 @@ describe('the check before a people chat session starts', () => {
     ['no-skills', 'Claude did not load your own skills'],
     ['error', 'Claude did not finish the check'],
     ['no-guard', 'Claude did not ask before a tool call'],
+    ['no-ask', 'Claude did not wait for your yes'],
   ])('reads what the CLI really does: %s', async (mode, problem) => {
     const cli = install('2.0.0', mode);
     expect(await checkStart({ cli, tempDir: dir })).toBe(problem);

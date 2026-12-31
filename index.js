@@ -283,14 +283,14 @@ import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
 import { chatWorkFeatures, createChatWork } from './lib/chat-work.js';
 import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime, peopleChatWorkEnabled } from './lib/people-chat-bridge.js';
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
-import { chatIdOfFolder, chatPrompt, chatTitle, endChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
+import { chatIdOfFolder, chatPrompt, chatRestartWords, chatTitle, endChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
 import { claudeCall } from './lib/people-chat-call-claude.js';
 import { codexCall } from './lib/people-chat-call-codex.js';
 import { createTrackerShares } from './lib/people-chat-tracker.js';
 import { createChatFiles } from './lib/people-chat-files.js';
 import { agentName } from './lib/people-chat-guard.js';
 import { CHAT_SESSION_ROUTES, createChatTurns } from './lib/people-chat-turns.js';
-import { chatSettings, createStartCheck, START_ARGS, START_ENV } from './lib/people-chat-session-claude.js';
+import { chatSettings, createStartCheck, START_ARGS, START_ENV, turnOutcome } from './lib/people-chat-session-claude.js';
 import * as codexChat from './lib/people-chat-session-codex.js';
 import { createPeopleChatBlockedCard, createPeopleChatSignInCard } from './lib/people-chat-sign-in.js';
 import { createJournalPublisher, FLUSH_TIMEOUT_MS, deriveMediaHttpBaseUrl } from './lib/journal-publisher.js';
@@ -1888,16 +1888,18 @@ function noteChatDoc(session, op, input, result) {
 // Called before a queued message can start the next one.
 function endChatTurn(session, event, causes) {
   if (!session.peopleChat) return;
-  Promise.resolve(chatTurns.turnEnded(session, { causes, failed: !!event.is_error, goesOn: !!session._autoResume }))
+  Promise.resolve(chatTurns.turnEnded(session, { causes, goesOn: !!session._autoResume, ...CHAT_OUTCOMES[session.peopleChat.kind](event) }))
     .catch(() => console.warn('Could not finish a people chat turn.'));
 }
 // The person's own words from a people chat, the way of any message they type.
 function routeChatRequest(session, text, options) {
   return journalRouteTextToSession(session, text, options);
 }
-// By kind of agent: the check of its CLI, and what reads one of its calls.
+// By kind of agent: the check of its CLI, what reads one of its calls, and
+// what reads how its turn ended.
 const CHAT_CHECKS = { claude: createStartCheck, codex: codexChat.createStartCheck };
 const CHAT_CALLS = { claude: claudeCall, codex: codexCall };
+const CHAT_OUTCOMES = { claude: turnOutcome, codex: event => ({ failed: !!event.is_error }) };
 const checkChatCall = async (session, call) => chatTurns.check(session, session.nameConnector ? await session.nameConnector(call) : call);
 const chatStartCheck = CHAT_CHECKS[CHAT_SESSION_KIND ?? 'claude']({
   file: path.join(bridgeStateDir(), 'people-chat-session-check.json'),
@@ -3786,7 +3788,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   if (peopleChat) {
     // The session of a people chat keeps its folder, its agent and its ways.
     workdir = openChatFolder(peopleChat.chatId);
-    options = { ...options, agent: peopleChat.kind, interactive: false, bypass: false };
+    options = { ...options, agent: peopleChat.kind, interactive: false };
   }
   const guarded = resolveSpawnCwd(expandHome(workdir || DEFAULT_WORKDIR), [DEFAULT_WORKDIR, os.homedir()]);
   if (guarded.fellBack) {
@@ -3953,7 +3955,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     '--verbose',
     '--input-format', 'stream-json',
     '--output-format', 'stream-json',
-    ...permissionSpawnArgs(bypassMode),
+    ...permissionSpawnArgs(bypassMode, { asks: !!peopleChat }),
     '--disallowed-tools', ...printCoord.disallowedTools,
     '--include-partial-messages',
     // A connectors session drops strict mode so claude.ai connectors load; the
@@ -4486,7 +4488,8 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     coordinator: options.coordinator === true,
     config: codexMcp.config,
     ...(inChatFolder ? { profile: codexChat.chatProfile({ cwd, ...(peopleChat ? { ensure: chatStartCheck.ensure, guard: { hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) } } : {}) }) } : {}),
-    ...(peopleChat ? codexChat.START_OPTIONS : {}),
+    // The sandbox is that of the person's other chats.
+    ...(peopleChat ? { approvalPolicy: codexChat.START_OPTIONS.approvalPolicy } : {}),
   });
   codex.planMode = CODEX_APP_SERVER && !peopleChat && persisted?.codexPlanMode === true;
 
@@ -7574,7 +7577,10 @@ function handleClaudeEvent(session, event) {
               // The record fields are used only when the command left no tee log.
               const record = bashResultRecord(blockText, event.tool_use_result ?? event.toolUseResult,
                 { soleBlock: userContent.length === 1 });
-              opts = { exitCode, denied, truncated, ...record };
+              // Ended by the person's Stop: no exit was seen, and what Claude
+              // says about it is not the command's output.
+              const stopped = !!session.pendingInterrupt && block.is_error === true && (!ecMatch || exitCode > 128);
+              opts = stopped ? { exitCode: null } : { exitCode, denied, truncated, ...record };
             }
             // Unconditional on every tool_result (fast-follow brief Item 4):
             // must NOT sit behind the liveOutputStore lookup below.
@@ -15116,6 +15122,7 @@ const journalInputConsumer = createJournalInputConsumer({
       ? 'That chat has already been unmuted — nothing to do.'
       : "That action isn't available for this mute card anymore.");
   },
+  carryOnOffered: (convoId) => chatWork.offers(convoId),
   noticeGhostPromptReply: (convoId) => {
     // The tapped card is from before the bridge restarted; its session is
     // gone, so we refuse rather than risk answering a different open prompt.
@@ -18896,6 +18903,7 @@ function publishRestartCarryOnCards() {
   // interruptions.
   const stamp = takeSelfRestartStamp(SELF_RESTART_STAMP_FILE);
   const persisted = loadPersistedSessions();
+  const peopleChatOf = convoId => Object.values(persisted).find(rec => rec?.peopleChat && [rec.journalConvoId, rec.sessionId].includes(convoId))?.peopleChat ?? null;
   const resumable = new Set(Object.values(persisted)
     .flatMap(rec => [rec?.journalConvoId, rec?.sessionId])
     .filter(Boolean));
@@ -18940,7 +18948,7 @@ function publishRestartCarryOnCards() {
     try { console.log(`[code-update] ${autoResumable.length} chat(s) cut off by the self-restart onto ${String(stamp.sha || '').slice(0, 7)} carry on by themselves in ${CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS}ms`); } catch { /* logging must never throw */ }
     setTimeout(() => {
       for (const rec of autoResumable) {
-        const notice = plain('restartAutoResume') ?? `🔄 The bridge restarted itself onto new code while this chat was mid-turn (interrupted ${formatInterruptedAgo(rec.ageMs)}) — resuming it to carry on automatically.`;
+        const notice = chatRestartWords(peopleChatOf(rec.convoId), { goesOn: true }) ?? plain('restartAutoResume') ?? `🔄 The bridge restarted itself onto new code while this chat was mid-turn (interrupted ${formatInterruptedAgo(rec.ageMs)}) — resuming it to carry on automatically.`;
         void carryOnConvo(rec.convoId, null, null, CODE_UPDATE_AUTO_CARRY_ON_TEXT, notice);
       }
     }, CODE_UPDATE_AUTO_CARRY_ON_DELAY_MS);
@@ -18960,7 +18968,8 @@ function publishRestartCarryOnCards() {
     eligible: rec => !rec.foreignPerson && resumable.has(rec.convoId) && isResumeConvoId(rec.convoId),
   });
   const publishCard = (rec) => {
-    const question = plain(rec.foreignPerson ? 'restartCardForeign' : rec.kind === 'background' ? 'restartCardBackground' : 'restartCardTurn',
+    const chat = peopleChatOf(rec.convoId);
+    const question = chatRestartWords(chat, { note: rec.note }) ?? plain(rec.foreignPerson ? 'restartCardForeign' : rec.kind === 'background' ? 'restartCardBackground' : 'restartCardTurn',
       { person: rec.foreignPerson && peerField(rec.foreignPerson, PEER_NAME_MAX), note: rec.note }) ?? (rec.foreignPerson
       ? `⚠️ The bridge restarted during a turn ${peerField(rec.foreignPerson, PEER_NAME_MAX)} started in this chat — interrupted ${formatInterruptedAgo(rec.ageMs)}. Carry on runs as your own turn, with their request still in it.`
       : rec.kind === 'background'
@@ -18968,13 +18977,18 @@ function publishRestartCarryOnCards() {
         : `⚠️ The bridge restarted while this chat was mid-turn — interrupted ${formatInterruptedAgo(rec.ageMs)}. The work stopped where it was.`);
     const published = journalPublishCardForConvo(rec.convoId, {
       question,
-      options: [{ id: `resume-${rec.convoId}`, label: (rec.foreignPerson ? undefined : plain('restartContinue')) ?? '▶️ Carry on', value: `resume:${rec.convoId}` }],
+      options: [{ id: `resume-${rec.convoId}`, label: (rec.foreignPerson || chat ? undefined : plain('restartContinue')) ?? '▶️ Carry on', value: `resume:${rec.convoId}` }],
     });
     // A note held for the card leaves the notes file only once a card is out;
     // the tap then sends the whole of it. Without a card the next boot
     // delivers it.
     if (published) {
       heldRestartNotes.carded(rec.convoId);
+      // The card says it all: its request is not reported lost as well.
+      if (chat) {
+        restartCarryOnConvos.add(rec.convoId);
+        chatWork.offered(rec.convoId);
+      }
     }
     return published;
   };
@@ -18996,8 +19010,8 @@ function publishRestartCarryOnCards() {
     };
     // It gets the card after all, so nobody works on its request any more.
     const cardInstead = (rec) => {
-      publishCard(rec);
-      if (restartCarryOnConvos.delete(rec.convoId)) reconcileChatWork();
+      const waits = publishCard(rec) && peopleChatOf(rec.convoId);
+      if (!waits && restartCarryOnConvos.delete(rec.convoId)) reconcileChatWork();
     };
     unplanned.auto.forEach((rec, i) => {
       autoSet.add(rec);
@@ -19017,7 +19031,7 @@ function publishRestartCarryOnCards() {
         if (findSessionByClaudeSessionId(rec.convoId)?.alive) { showRestartAutoCarryOnNote(rec); return; }
         if (!remember()) { cardInstead(rec); return; }
         const was = rec.kind === 'background' ? 'had background work running' : 'was mid-turn';
-        const notice = plain('restartAutoResumeOperator') ?? `🔄 The bridge stopped unexpectedly while this chat ${was} (interrupted ${formatInterruptedAgo(rec.ageMs)}) and has started again — resuming it to carry on automatically.`;
+        const notice = chatRestartWords(peopleChatOf(rec.convoId), { goesOn: true }) ?? plain('restartAutoResumeOperator') ?? `🔄 The bridge stopped unexpectedly while this chat ${was} (interrupted ${formatInterruptedAgo(rec.ageMs)}) and has started again — resuming it to carry on automatically.`;
         // A turn that carries the note names what a delivered note would.
         const causes = rec.note ? mergeCauses([bridgeCause('restart_note'), rec.noteCauses]) : null;
         void carryOnConvo(rec.convoId, null, null, restartAutoCarryOnText(rec, frameSafeBody), notice, { causes }).then((sent) => {
@@ -19095,13 +19109,16 @@ function publishRestartCarryOnCards() {
 
 // Whether a chat cut off by a restart now would be taken up again by itself:
 // the rule of publishRestartCarryOnCards, asked before the bridge goes down.
+// The session of a people chat is, or its card offers to.
 // `selfRestart`: onto new code, which has a switch of its own.
 function chatCarriesOnAfterRestart(selfRestart) {
   const persisted = new Set(Object.values(loadPersistedSessions()).flatMap(rec => [rec?.journalConvoId, rec?.sessionId]).filter(Boolean));
   const history = loadRestartAutoCarryOnHistory(RESTART_AUTO_CARRY_ON_FILE);
   return (convoId) => {
     if (!persisted.has(convoId) || !isResumeConvoId(convoId) || findSessionByClaudeSessionId(convoId)?.foreignTurn) return false;
-    if (selfRestart) return CODE_UPDATE_AUTO_CARRY_ON;
+    if (selfRestart && CODE_UPDATE_AUTO_CARRY_ON) return true;
+    if (findSessionByClaudeSessionId(convoId)?.peopleChat) return true;
+    if (selfRestart) return false;
     return planRestartAutoCarryOn([{ convoId, kind: 'turn', ageMs: 0 }], { enabled: RESTART_AUTO_CARRY_ON && !accountLock.isLocked(), history }).auto.length > 0;
   };
 }

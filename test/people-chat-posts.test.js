@@ -6,8 +6,8 @@ import { userMessageCause } from '../lib/turn-cause.js';
 const ok = (more = {}) => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [], ...more } });
 const LAST = { to: 'only_you', auto: true, why: 'not_posted' };
 
-function setup({ reply = () => ok(), background = [], redact } = {}) {
-  let open = [{ id: 'cw_1' }];
+function setup({ reply = () => ok(), background = [], redact, by, elsewhere = false } = {}) {
+  let open = [{ id: 'cw_1', by }];
   const work = {
     requests: () => open,
     finish: vi.fn(async (ids) => { open = open.filter(({ id }) => !ids.includes(id)); }),
@@ -18,7 +18,7 @@ function setup({ reply = () => ok(), background = [], redact } = {}) {
   const guard = createChatGuard({ docsOf: async () => [], held: () => posts.heldMarks(session), home: '/Users/sam' });
   const refresh = vi.fn(async () => {});
   const posts = createChatPosts({
-    guard, refresh, work, request, convoIdFor: () => 'convo', names: () => ({ me: 'Sam', peer: 'Priya' }), log: { warn: vi.fn() },
+    guard, refresh, work, request, convoIdFor: () => 'convo', names: () => ({ me: 'Sam', peer: 'Priya', elsewhere }), log: { warn: vi.fn() },
     hasBackground: vi.fn(async () => background.shift() ?? false), wait: ms => new Promise(resolve => { waits.push({ ms, resolve }); }), ...(redact ? { redact } : {}),
   });
   return {
@@ -48,6 +48,18 @@ describe('chat_post', () => {
     await f.end();
     expect(f.sent()).toHaveLength(2);
     expect(f.ended()).toEqual([[['cw_1'], 'done']]);
+  });
+
+  it('goes to the other person when they asked, unless the agent says otherwise', async () => {
+    const f = setup({ by: 'peer' });
+    await f.post({ text: 'Hello Priya.' });
+    await f.post({ text: 'For both.', to: 'chat' });
+    await f.post({ text: 'For you.', to: 'only_you' });
+    expect(f.sent().map(({ to, work_id }) => [to, work_id])).toEqual([['other_person', 'cw_1'], ['chat', 'cw_1'], ['only_you', 'cw_1']]);
+    // The next request is its own person's.
+    f.begin('cw_2');
+    await f.post({ text: 'Here it is.' });
+    expect(f.sent().at(-1).to).toBe('chat');
   });
 
   it('sends nothing when the text can\'t be checked for secrets, or is none', async () => {
@@ -298,6 +310,20 @@ describe('the end of a turn', () => {
     await later.end();
     expect(later.sent()[0].text).toBe('The answer.');
     expect(later.ended()).toEqual([[['cw_1'], 'done']]);
+  });
+
+  it('says why not all of it was done, to its own person', async () => {
+    const f = setup();
+    f.say('I could not count them.');
+    await f.end({ why: 'Claude was not allowed to.' });
+    expect([f.sent(), f.ended()]).toMatchObject([[{ ...LAST, text: 'I could not count them.\n\nClaude was not allowed to.' }], [[['cw_1'], 'done']]]);
+    const failed = setup();
+    await failed.end({ failed: true, why: 'Claude was not allowed to.' });
+    expect([failed.sent(), failed.ended()]).toMatchObject([[{ ...LAST, text: 'Claude was not allowed to.' }], [[['cw_1'], 'failed']]]);
+    const posted = setup();
+    await posted.post({ text: 'Not everything ran.' });
+    await posted.end({ why: 'Claude was not allowed to.' });
+    expect([posted.sent().length, posted.ended()]).toEqual([1, [[['cw_1'], 'done']]]);
   });
 
   it('stays open while the agent asks something, and ends with the process', async () => {

@@ -151,20 +151,21 @@ async function restart() {
 }
 const start = (params = {}, from = 0) => bridge.rpc('start', { workdir: '', agent: 'claude', people_chat_session: CHAT, ...params }, from);
 
-function expectChatProfile(launch) {
+// `mode`: how the person's other chats run here.
+function expectChatProfile(launch, mode = 'bypass') {
   expect(launch.cwd).toBe(folder());
   expect(launch.env).toEqual({ CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', BRIDGE_PEOPLE_CHAT_SESSION: '1' });
   expect(launch.args.slice(launch.args.indexOf('--setting-sources')).slice(0, 2)).toEqual(['--setting-sources', 'user']);
-  expect(launch.args.slice(launch.args.indexOf('--permission-mode')).slice(0, 2)).toEqual(['--permission-mode', 'auto']);
-  expect(launch.args).not.toContain('--dangerously-skip-permissions');
+  expect([launch.args.includes('--dangerously-skip-permissions'), launch.args.includes('--permission-mode')]).toEqual([mode === 'bypass', mode === 'auto']);
+  // What the guard asks still comes as a card.
+  expect(launch.args[launch.args.indexOf('--permission-prompt-tool') + 1]).toBe('mcp__ask-user__permission_request');
   expect(settingsOf(launch)).toMatchObject({ autoMemoryEnabled: false, disableAllHooks: false });
   expect(settingsOf(launch).hooks).not.toHaveProperty('UserPromptSubmit');
 }
 
 describe('the session behind a people chat, in the running bridge', () => {
   it('starts with its own profile, once for a chat, and gets it again after a restart', async () => {
-    // Neither the box's choice nor a saved one may raise what it is allowed.
-    await setup({ env: { MATRON_PERMISSION_MODE: 'bypass', MATRON_INTERACTIVE_MODE: '1' } });
+    await setup({ env: { MATRON_INTERACTIVE_MODE: '1' } });
     await offered();
     const reply = await start();
     expect(reply).toMatchObject({ ok: true, result: { convo_id: expect.any(String) } });
@@ -181,7 +182,7 @@ describe('the session behind a people chat, in the running bridge', () => {
     const file = path.join(bridge.home, '.claude-matrix-sessions.json');
     await bridge.terminate();
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-    for (const record of Object.values(saved)) Object.assign(record, { bypassMode: true, interactiveMode: true });
+    for (const record of Object.values(saved)) Object.assign(record, { interactiveMode: true });
     fs.writeFileSync(file, JSON.stringify(saved));
     await restart();
     expect((await start()).result).toEqual({ convo_id: convo });
@@ -192,6 +193,25 @@ describe('the session behind a people chat, in the running bridge', () => {
     // One check for this CLI, whatever restarts.
     expect(fs.readFileSync(path.join(bridge.home, 'checks'), 'utf8')).toBe('2.0.0\n');
   }, 90_000);
+
+  it('runs in auto mode where the other chats do, whatever was saved', async () => {
+    const f = await chat({ env: { MATRON_PERMISSION_MODE: 'auto' } });
+    f.ask('hello');
+    await heard(1);
+    expectChatProfile(launches()[0], 'auto');
+    await bridge.terminate();
+    const file = path.join(bridge.home, '.claude-matrix-sessions.json');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const record of Object.values(saved)) record.bypassMode = true;
+    fs.writeFileSync(file, JSON.stringify(saved));
+    await restart();
+    // A command it may not run there ends with the reason.
+    f.ask('count them [[refused]]');
+    await heard(2);
+    expectChatProfile(launches()[1], 'auto');
+    await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_2', 'done']), 8000);
+    expect(journal.posts.at(-1)).toMatchObject({ work_id: 'cw_2', to: 'only_you', text: expect.stringMatching(/^echo: count them[^]*Claude was not allowed to use Bash\./) });
+  }, 60_000);
 
   it('takes a start only from the journal itself, and only a proper one', async () => {
     await setup();
@@ -411,6 +431,40 @@ describe('a request from the chat, in the running bridge', () => {
     await vi.waitFor(() => expect(said()).toEqual([true, true, false]), 15_000);
   }, 90_000);
 
+  it('shows how a command ended: failed, or stopped', async () => {
+    const f = await chat();
+    const outputs = () => bridge.frames.filter(frame => frame.op === 'finalize' && frame.type === 'tool_output').map(({ payload: { exit_code, denied } }) => [exit_code, !!denied]);
+    f.ask('one [[command]]');
+    await heard(1);
+    f.release();
+    await vi.waitFor(() => expect(outputs()).toEqual([[2, false]]), 8000);
+    f.ask('two [[command]]');
+    await heard(2);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    f.ask('!esc');
+    await vi.waitFor(() => expect(outputs()).toEqual([[2, false], [null, false]]), 8000);
+  }, 60_000);
+
+  it('leaves one card after a restart it doesn\'t carry on from by itself', async () => {
+    const f = await chat({ env: { MATRON_RESTART_AUTO_CARRY_ON: '0' } });
+    const cards = () => bridge.frames.filter(frame => frame.type === 'prompt').map(frame => [frame.payload.question, frame.payload.options.map(({ label }) => label)]);
+    const asked = f.ask('one [[hold]]');
+    await heard(1);
+    await vi.waitFor(() => expect(journal.reports).toEqual([[asked, 'started']]), 8000);
+    journal.work = [{ work_id: asked, convo_id: f.convo, request_seq: 1, begun: true }];
+    // The second time, nothing ran that a new card could be for.
+    for (let count = 0; count < 2; count++) {
+      await restart();
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      expect(cards()).toEqual([['Claude was restarted and lost what it was doing. Tap Carry on, or ask again.', ['▶️ Carry on']]]);
+      expect(journal.reports).toEqual([[asked, 'started']]);
+    }
+    const card = bridge.frames.find(frame => frame.type === 'prompt');
+    bridge.sendFrame({ convo_id: f.convo, type: 'prompt_reply', payload: { target_seq: card.echoed, choice: card.payload.options[0].value } });
+    await vi.waitFor(() => expect(lines('heard').at(-1)).toMatch(/^carry on/), 8000);
+    await vi.waitFor(() => expect(journal.reports.at(-1)).toEqual([asked, 'done']), 8000);
+  }, 90_000);
+
   it('ends with what the agent posted, or else its last words for its person', async () => {
     const f = await chat();
     f.ask('first [[hold]]');
@@ -520,7 +574,7 @@ describe('what the other person asked, in the running bridge', () => {
     expect([await change('sh_1'), await change('sh_2'), await change('sh_other')]).toEqual([200, 403, 403]);
     expect(journal.sharedSaves).toEqual(['sh_1']);
     await f.tool('/chat-post', { text: 'Done.' });
-    expect(journal.posts.at(-1)).toMatchObject({ work_id: peers, text: 'Done.' });
+    expect(journal.posts.at(-1)).toMatchObject({ work_id: peers, text: 'Done.', to: 'other_person' });
     f.release();
     await vi.waitFor(() => expect(journal.reports).toContainEqual([peers, 'done']), 8000);
     // No command, whoever sends it as one.

@@ -450,7 +450,7 @@ describe('restart notes across boots', () => {
       const pendingRestartAutoCarryOn = new Map();
       const waitingRestartAutoCarryOn = new Map();
       const restartCarryOnConvos = new Set();
-      const [reconcileChatWork, chatSessionsChecked] = [() => {}, () => null];
+      const [reconcileChatWork, chatSessionsChecked, chatRestartWords] = [() => {}, () => null, () => null];
       ${functions}
       return { start: publishRestartCarryOnCards, registered: supersedeRestartAutoCarryOn, tap: carryOnFromButton };
     `)(...Object.values(deps));

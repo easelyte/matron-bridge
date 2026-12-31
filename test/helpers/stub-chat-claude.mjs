@@ -2,7 +2,9 @@
 // check before a start (lib/people-chat-session-claude.js) as `check-mode`
 // next to it says, and runs scripted turns: [[hold]] waits for a file named
 // `release`, [[silent]] says nothing, [[error]] fails, [[background]] leaves
-// a process running until a file named `background-done` appears.
+// a process running until a file named `background-done` appears, [[command]]
+// runs a command that fails at `release` or is stopped, and [[refused]] ends as
+// a turn does whose command auto mode could not check.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,10 +42,12 @@ export async function runChatClaude(dir) {
     if (mode.check === 'hook') fs.writeFileSync(path.join(process.env.HOME, 'hook-ran'), '');
     const ask = async () => (await fetch(`${process.env.ANTHROPIC_BASE_URL}/v1/messages`, { method: 'POST', body: JSON.stringify({ tools: [], messages: seen }) })).text();
     const reply = await ask();
-    const { file_path: file } = JSON.parse(JSON.parse(/"partial_json":("(?:[^"\\]|\\.)*")/.exec(reply)[1]));
-    if (mode.check !== 'no-guard') await guard({ tool_name: 'Read', tool_input: { file_path: file }, cwd: process.cwd() });
-    seen.push(fs.readFileSync(file, 'utf8'));
-    await ask();
+    for (let words = reply; words.includes('"tool_use"'); words = await ask()) {
+      const { file_path: file } = JSON.parse(JSON.parse(/"partial_json":("(?:[^"\\]|\\.)*")/.exec(words)[1]));
+      const answer = mode.check === 'no-guard' ? null : await guard({ tool_name: 'Read', tool_input: { file_path: file }, cwd: process.cwd() });
+      // Nobody can be asked here, so asking is a no.
+      seen.push(answer && mode.check !== 'no-ask' ? 'refused' : fs.readFileSync(file, 'utf8'));
+    }
     process.exit(mode.check === 'error' ? 1 : 0);
   }
   // Its other uses, such as reading the usage limits.
@@ -65,8 +69,13 @@ export async function runChatClaude(dir) {
     fs.rmSync(file, { force: true });
   };
   let turns = Promise.resolve();
+  let interrupted = false;
   createInterface({ input: process.stdin }).on('line', line => {
     const event = JSON.parse(line);
+    if (event.type === 'control_request' && event.request.subtype === 'interrupt') {
+      interrupted = true;
+      console.log(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: event.request_id, response: {} } }));
+    }
     if (event.type !== 'user') return;
     const text = typeof event.message.content === 'string' ? event.message.content
       : event.message.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
@@ -77,6 +86,19 @@ export async function runChatClaude(dir) {
         spawn('/bin/sh', ['-c', `while [ ! -e '${path.join(dir, 'background-done')}' ]; do sleep 0.1; done`], { stdio: 'ignore' });
       }
       if (!text.includes('[[silent]]')) emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `echo: ${text.split('\n')[0]}` }] } });
+      if (text.includes('[[command]]')) {
+        interrupted = false;
+        const tool_use_id = `toolu_${process.pid}_${Date.now()}`;
+        emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: tool_use_id, name: 'Bash', input: { command: 'make it' } }] } });
+        while (!interrupted && !fs.existsSync(path.join(dir, 'release'))) await new Promise(resolve => setTimeout(resolve, 20));
+        fs.rmSync(path.join(dir, 'release'), { force: true });
+        const content = interrupted ? 'The tool use was rejected. This call was stopped while running. No permission prompt was involved.' : 'Exit code 2\nno such file';
+        emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id, is_error: true, content }] } });
+        if (interrupted) return emit({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['stopped'] });
+      }
+      if (text.includes('[[refused]]')) {
+        return emit({ type: 'result', subtype: 'success', is_error: true, permission_denials: [{ tool_name: 'Bash', auto_mode_unchecked: 'no_check_in_session' }], errors: ['not checked'] });
+      }
       if (text.includes('[[hold]]')) await until('release');
       emit(text.includes('[[error]]') ? { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['it broke'] } : { type: 'result', subtype: 'success' });
     });

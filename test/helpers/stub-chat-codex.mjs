@@ -2,7 +2,8 @@
 // follows the thread's config as the CLI does, unless `check-mode` next to it
 // says otherwise, and runs scripted turns: [[hold]] waits for a file named
 // `release`, [[silent]] says nothing, [[error]] fails, [[background]] leaves
-// a command running until a file named `background-done` appears, and
+// a command running until a file named `background-done` appears, [[command]]
+// runs one that can't start, or with [[hold]] is stopped, and
 // [[ask {...}]] asks about a connector's call as Codex does after the hook.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -73,6 +74,7 @@ export async function runChatCodex(dir) {
   let turn = null;
   let count = 0;
   let asked = 1000;
+  let stopping = () => {};
 
   const end = (current, status, error = null) => {
     if (turn !== current) return;
@@ -112,6 +114,12 @@ export async function runChatCodex(dir) {
     }
     if (turn !== current) return undefined;
     if (!script.includes('[[silent]]')) said(current, 'item/completed', item('agentMessage', { text: `echo: ${text.split('\n')[0]}` }));
+    const command = script.includes('[[command]]') && item('commandExecution', { command: 'make it' });
+    if (command) {
+      said(current, 'item/started', command);
+      if (script.includes('[[hold]]')) stopping = () => said(current, 'item/completed', { ...command, status: 'failed', exitCode: 137 });
+      else said(current, 'item/completed', { ...command, status: 'failed', exitCode: null });
+    }
     if (script.includes('[[hold]]')) {
       while (turn === current && !fs.existsSync(path.join(dir, 'release'))) await wait(20);
       if (turn === current) fs.rmSync(path.join(dir, 'release'), { force: true });
@@ -153,7 +161,7 @@ export async function runChatCodex(dir) {
     },
     'turn/steer': ({ input, additionalContext = {} }) => { hear(input.map(block => block.text).join('\n'), additionalContext); return { turnId: turn }; },
     'thread/backgroundTerminals/clean': ({ threadId }) => { note('cleaned', threadId === thread.id); return {}; },
-    'turn/interrupt': ({ turnId }) => { setImmediate(() => end(turnId, 'interrupted')); return {}; },
+    'turn/interrupt': ({ turnId }) => { setImmediate(() => { stopping(); end(turnId, 'interrupted'); }); return {}; },
   };
   createInterface({ input: process.stdin }).on('line', line => {
     const { id, method, params, result } = JSON.parse(line);

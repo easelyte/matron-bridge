@@ -10,6 +10,10 @@ let home;
 beforeEach(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-session-')); });
 afterEach(() => { fs.rmSync(home, { recursive: true, force: true }); });
 
+it('tells the agent whom the answer to the other person goes to', () => {
+  expect(chatPrompt({ peer: 'Priya' })).toContain('- When a request comes from Priya and your user said yes to it, your answer goes to Priya unless you say otherwise in `to`.');
+});
+
 describe('the switch', () => {
   it.each([
     [{}, null],

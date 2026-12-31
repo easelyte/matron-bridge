@@ -100,14 +100,14 @@ async function restart() {
 
 describe('the Codex session behind a people chat, in the running bridge', () => {
   it('starts with its own profile, once for a chat, and gets it again after a restart', async () => {
-    // Neither the box's choice nor a saved one changes how it runs.
+    // The sandbox of the person's other chats; a saved mode changes nothing.
     const f = await chat({ env: { MATRON_CODEX_SANDBOX: 'read-only', CODEX_SANDBOX_MODE: 'read-only' } });
     f.ask('hello');
     expect((await heard(1))[0]).toBe('hello');
     expect(lines('apart')[0]).toEqual({ chat: 'untrusted: [Matron: people chat with Priya.]' });
     await reported('cw_1', 'done');
     const profile = launch => {
-      expect(launch).toMatchObject({ cwd: folder(), sandbox: 'danger-full-access', approvalPolicy: 'on-request', approvalsReviewer: 'user' });
+      expect(launch).toMatchObject({ cwd: folder(), sandbox: 'read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user' });
       expect(launch.config).toMatchObject({ projects: { [folder()]: { trust_level: 'untrusted' } }, project_doc_max_bytes: 0, 'features.hooks': true, 'features.goals': false });
       expect(launch.config.mcp_servers['ask-user'].env.BRIDGE_PEOPLE_CHAT_SESSION).toBe('1');
       expect(launch.developerInstructions).toContain('# Your people chat with Priya');
@@ -261,6 +261,30 @@ describe('a turn of the Codex session, in the running bridge', () => {
       ['cw_1', 'Here it is.', 'chat', null], ['cw_2', 'echo: second', 'only_you', 'not_posted'],
     ]);
   }, 60_000);
+
+  it('shows how a command ended: failed, or stopped', async () => {
+    const f = await chat();
+    const outputs = () => bridge.frames.filter(frame => frame.op === 'finalize' && frame.type === 'tool_output').map(({ payload }) => payload.exit_code);
+    f.ask('one [[command]]');
+    await vi.waitFor(() => expect(outputs()).toEqual([1]), 8000);
+    f.ask('two [[command]] [[hold]]');
+    await heard(2);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    f.ask('!esc');
+    await vi.waitFor(() => expect(outputs()).toEqual([1, null]), 8000);
+  }, 60_000);
+
+  it('leaves one card after a restart it doesn\'t carry on from by itself', async () => {
+    const f = await chat({ env: { MATRON_RESTART_AUTO_CARRY_ON: '0' } });
+    f.ask('one [[hold]]');
+    await heard(1);
+    await reported('cw_1', 'started');
+    await restart();
+    await f.tap(1, 0);
+    expect(f.prompts().map(({ payload }) => payload.question)).toEqual(['Codex was restarted and lost what it was doing. Tap Carry on, or ask again.']);
+    await reported('cw_1', 'done');
+    expect(journal.reports).toEqual([['cw_1', 'started'], ['cw_1', 'done']]);
+  }, 90_000);
 
   it('waits with the last words for what it left running, and stops at !esc', async () => {
     const f = await chat();
@@ -518,6 +542,8 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     await reported('cw_3', 'done');
     await new Promise(resolve => setTimeout(resolve, 5000));
     expect(fs.existsSync(path.join(bridge.home, 'went-on'))).toBe(false);
+    // And its step says so.
+    expect(bridge.frames.filter(frame => frame.op === 'finalize' && frame.type === 'tool_output').map(({ payload }) => payload.exit_code)).toEqual([null]);
   }, 180_000);
 
   it('loads none of the person\'s skills for what the other person wrote', async () => {

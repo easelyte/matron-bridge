@@ -350,7 +350,8 @@ const AGENTS = {
     expect(made.status).toBe(201);
     const folder = lines('launches')[0].cwd;
     fs.writeFileSync(path.join(folder, 'list.txt'), 'the list');
-    expect(await tool('/chat-post', { text: 'Here is the plan.', docs: [made.doc.id], files: ['list.txt'] })).toMatchObject({ status: 200, message: 'Posted. Both can see it.' });
+    expect(await tool('/chat-post', { text: 'Here is the plan.', docs: [made.doc.id], files: ['list.txt'] })).toMatchObject({ status: 200,
+      message: where === 'one journal' ? 'Posted. Both can see it.' : 'Posted. Both can see the text. Sam is on another server: they get the name, not the file.' });
     await c.flush();
     await expect.poll(() => last(sam).payload.body).toContain('Here is the plan.');
     const theirs = last(sam).payload;
@@ -431,6 +432,9 @@ const AGENTS = {
     await docs('available', {});
     const { base } = await docs('shared-read', { doc_id: share });
     expect(await docs('shared-edit', { doc_id: share, base, markdown: 'eleven' })).toMatchObject({ status: 200, version: 2 });
+    // The answer is addressed to the one who asked.
+    await tool('/chat-post', { text: 'Eleven it is.' });
+    expect(last(priya).payload).toMatchObject({ body: expect.stringContaining('Eleven it is.'), to: 'peer' });
     release();
     await expect.poll(() => j.work(priya).at(-1), { timeout: 5000 }).toMatchObject({ id: yes.json.work_id, asked_by: 'peer', state: 'done' });
 
@@ -454,6 +458,23 @@ const AGENTS = {
     expect(j.work(priya)).toHaveLength(7);
     expect(j.sessionOf(priya).convo_id).toBe(convo);
 
+    // After too many restarts it doesn't: one card, and no line that says the
+    // request is lost.
+    await j.own(priya, 'and again [[hold]]');
+    await heard(8);
+    await bridge.terminate();
+    fs.writeFileSync(path.join(bridge.home, '.matron-bridge-restart-auto-carry-on.json'), JSON.stringify([2, 1].map(minutes => Date.now() - minutes * 60_000)));
+    const said = priya.texts().length;
+    bridge.supervisor.restart();
+    const cards = () => priya.s.db.prepare("SELECT seq, payload FROM events WHERE convo_id=? AND type='prompt' ORDER BY seq").all(convo).filter(({ payload }) => payload.includes('was restarted'));
+    await expect.poll(() => cards().length, { timeout: 15_000 }).toBe(1);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    expect([priya.texts().length, states().at(-1)]).toEqual([said, 'question']);
+    const [card] = cards();
+    (await priya.connect(priya.token)).send({ op: 'prompt_reply', convo_id: convo, target_seq: card.seq, choice: JSON.parse(card.payload).options[0].value });
+    expect(await heard(9)).toMatch(/^carry on/);
+    await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
+
     // The end of the chat ends the session.
     expect((await priya.http(`/people-chats/${priya.half().id}`, { method: 'DELETE' })).status).toBe(200);
     await expect.poll(() => fs.existsSync(path.join(folder, '.ended')), { timeout: 10_000 }).toBe(true);
@@ -461,4 +482,4 @@ const AGENTS = {
   } finally {
     for (const cleanup of cleanups.reverse()) await cleanup();
   }
-}, 120_000);
+}, 150_000);

@@ -237,7 +237,7 @@ The Codex process itself runs as the bridge's user and reaches the network, as t
 
 With `MATRON_PEOPLE_CHAT_SESSION=1` and `MATRON_PEOPLE_CHAT_AGENT=codex`, the person's own Codex works in the chat as an ordinary session: their sign-in, skills, connectors, shell and web. What such a session does in the chat is in [People chats](people-chats.md#your-own-agent-as-a-session). It needs Codex **0.177.1 or newer** and the app server (`MATRON_CODEX_TRANSPORT=exec` turns it off). It is not the read-only agent above, and has no sign-in of its own. That agent asks for none either while these sessions are on: the bridge files no card for it, and closes one it filed before.
 
-**How it starts.** Without a sandbox and with approval `on-request`, whatever `CODEX_SANDBOX_MODE` says. All settings are in the thread's config, so the person's own files stay as they are:
+**How it starts.** With the sandbox of the person's other Codex chats (`CODEX_SANDBOX_MODE`, none by default) and with approval `on-request`. All settings are in the thread's config, so the person's own files stay as they are:
 
 - The chat's folder is untrusted and its instruction files are off, so no `AGENTS.md`, `.codex/config.toml` or hook from there counts. Codex finds skills in an untrusted folder as well: before every turn the bridge asks Codex for the list, turns off each one from that folder, and builds the thread again when there is a new one.
 - Memories are off. So are goals, with which Codex begins turns by itself.

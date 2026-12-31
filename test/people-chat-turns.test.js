@@ -43,12 +43,12 @@ it('takes out what nobody can see, and leaves emoji and joined scripts whole', (
   for (const text of ['👩‍💻 ❤️ 1️⃣', 'می\u200cخواهم']) expect(visibleText(text)).toBe(text);
 });
 
-function setup({ reply, route = vi.fn(async () => true) } = {}) {
+function setup({ reply, route = vi.fn(async () => true), chatId = 'pr_1', files } = {}) {
   const routePeer = vi.fn(async () => undefined);
   const work = { note: vi.fn(() => true), refused: vi.fn(), finish: vi.fn(), begun: vi.fn(), dropped: vi.fn(), requests: vi.fn(() => []) };
   const request = vi.fn(async (_method, path) => reply?.(path) ?? { status: 0, data: {} });
-  const session = { peopleChat: { chatId: 'pr_1', peer: 'Priya' } };
-  const turns = createChatTurns({ work, request, convoIdFor: () => 'convo', route, routePeer });
+  const session = { peopleChat: { chatId, peer: 'Priya' } };
+  const turns = createChatTurns({ work, request, convoIdFor: () => 'convo', route, routePeer, files });
   const ask = (body, seq = 5, more = {}) => turns.deliver(session, body, { v: 2, work_id: `cw_${seq}`, chat_id: 'pr_1', by: 'me', ...more }, { seq, causes: ['cause'], note: 'note' });
   return { work, request, session, turns, ask, route, routePeer };
 }
@@ -105,6 +105,15 @@ describe('a request', () => {
     await f.ask('x', 6);
     expect(f.work.refused.mock.calls).toEqual([['convo', 5], ['convo', 6]]);
   });
+});
+
+it('says that someone on another server gets the name of a file only', async () => {
+  const files = { onSaved: () => {}, find: async () => ({ files: [{ realTarget: '/Users/sam/plan.pdf', name: 'plan.pdf' }] }), withSecret: async () => null, upload: async () => ({ files: [{ blob_ref: 'b1', name: 'plan.pdf' }] }) };
+  const posted = async (chatId, input) => (await setup({ chatId, files, reply: () => ({ status: 200, data: { seq: 9, shown_to: 'both', docs: [] } }) }).turns
+    .tool({ busy: true, peopleChat: { chatId, peer: 'Priya' } }, '/chat-post', { text: 'Here.', ...input })).body.message;
+  expect(await posted('fr_1', { files: ['plan.pdf'] })).toBe('Posted. Both can see the text. Priya is on another server: they get the name, not the file.');
+  expect(await posted('fr_1', {})).toBe('Posted. Both can see it.');
+  expect(await posted('pr_1', { files: ['plan.pdf'] })).toBe('Posted. Both can see it.');
 });
 
 describe('a request in the other person\'s words', () => {
