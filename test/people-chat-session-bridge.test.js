@@ -581,6 +581,20 @@ describe('the level of a chat, in the running bridge', () => {
     f.release();
   }, 60_000);
 
+  it('keeps a Yes that comes while the journal is away, until it can say what the chat allows', async () => {
+    const f = await chat();
+    f.ask('one [[hold]]');
+    await heard(1);
+    const save = await f.card('mcp__ask-user__memory_save', { name: 'x', body: 'y' });
+    journal.down = true;
+    save.tap(save.options[0].value);
+    await vi.waitFor(() => expect(bridge.frames.some(frame => JSON.stringify(frame).includes('Allowed once'))).toBe(true), 8000);
+    expect(await save.answer()).toEqual({ answered: false });
+    journal.down = false;
+    expect(await save.answer()).toMatchObject({ answered: true, behavior: 'allow' });
+    f.release();
+  }, 60_000);
+
   it('asks at `careful` before words for another session, and not for a sub-agent or its own task', async () => {
     const f = await chat();
     journal.view.level = 'careful';

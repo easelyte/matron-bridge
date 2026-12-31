@@ -4667,7 +4667,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   });
 
   if (peopleChat) {
-    session.stepWatch = watchChatSteps(session);
+    Object.assign(session, { stepWatch: watchChatSteps(session), chatCalls: recentCalls() });
     codexChat.watchSteps(codex, ids => session.stepWatch.ran(ids));
     // No hook is asked about these, so one that isn't allowed any more ends the turn.
     session.leftRunning = codexChat.watchBackground(codex, step => {
@@ -16587,18 +16587,20 @@ const apiServer = createServer(async (req, res) => {
     const entry = permissionRegistry.read(permId);
     notePermissionHook(pollRoom, { answered: entry?.answered === true, polled: true });
     // The Yes may come long after the question: what the chat allows now counts.
+    let reply = entry;
     const late = entry?.behavior === 'allow' ? permissionRegistry.callOf(permId) : null;
     if (late) {
       const now = sessions.get(pollRoom)?.peopleChat ? await checkChatCall(sessions.get(pollRoom), late) : { decision: 'deny' };
-      if (now.decision === 'deny') Object.assign(entry, { behavior: 'deny', message: now.reason ?? CHAT_NOT_NOW });
+      if (now.offline) reply = permissionRegistry.putOff(permId);
+      else if (now.decision === 'deny') reply = { ...entry, behavior: 'deny', message: now.reason ?? CHAT_NOT_NOW };
     }
-    if (!entry) {
+    if (!reply) {
       res.writeHead(404);
       res.end(JSON.stringify({ error: 'Permission request not found' }));
       return;
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(entry));
+    res.end(JSON.stringify(reply));
     return;
   }
 

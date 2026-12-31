@@ -31,7 +31,7 @@ const tool = (name, input) => call(`mcp__ask-user__${name}`, input);
 const REFUSED = [
   ['Bash', { command: 'ls' }], ['BashOutput', { bash_id: 'x' }], ['PowerShell', { command: 'ls' }], ['Monitor', { command: 'ls' }], ['KillShell', { shell_id: 'x' }],
   ['WebFetch', { url: 'https://example.org' }], ['WebSearch', { query: 'x' }],
-  ['Agent', { prompt: 'x' }], ['Task', { prompt: 'x' }], ['Skill', { skill: 'x' }], ['Workflow', {}], ['SendMessage', {}], ['CronCreate', {}], ['ScheduleWakeup', {}],
+  ['Agent', { prompt: 'x' }], ['Task', { prompt: 'x' }], ['Skill', { skill: 'x' }], ['Workflow', {}], ['SendMessage', {}], ['ListAgents', {}], ['CronCreate', {}], ['ScheduleWakeup', {}],
   ['EnterWorktree', {}], ['ExitPlanMode', {}], ['AskUserQuestion', {}], ['SomethingNew', { file_path: 'plan.txt' }], ['', {}],
   ['mcp__claude_ai_Gmail__search_threads', {}], ['mcp__claude_ai_Gmail__send', {}], ['ReadMcpResourceTool', { server: 'x' }], ['ReadMcpResourceTool', { server: 'ask-user' }],
   ['mcp__show-file__show_file', { path: 'plan.txt' }],
@@ -63,7 +63,7 @@ describe('a turn on the other person\'s request', () => {
     expect(judge(tool('docs_read', { cursor: 'secret:20' }), { docs }).decision).toBe('deny');
   });
   it('allows what reaches nothing', () => {
-    for (const name of ['ToolSearch', 'TodoWrite']) expect(judge(call(name, { query: 'x' })).decision).toBe('allow');
+    for (const name of ['ToolSearch', 'TodoWrite', 'ReportFindings']) expect(judge(call(name, { query: 'x' })).decision).toBe('allow');
   });
 
   it('reads files in the chat\'s own folder, and writes none', () => {
@@ -162,7 +162,7 @@ describe('a careful chat', () => {
     for (const [tool_name, tool_input] of [['Bash', { command: 'ls' }], ['spawn_agent', {}], ['something_new', { path: 'a.txt' }], ['mcp__ask_user__agent_session_start', {}], ['mcp__codex_apps__gmail_search', {}], ['mcp__linear__create_issue', {}]]) expect(careful(codexCall({ tool_name, tool_input, cwd: folder }), { kind: 'codex' }), tool_name).toBe('ask');
   });
   it('is like an open one for the rest', () => {
-    for (const what of [call('Read', { file_path: `${home}/secret.txt` }), call('Write', { file_path: `${folder}/new/a.txt` }), call('Edit', { file_path: 'plan.txt' }), call('Grep', { pattern: 'x' }), call('Agent', { prompt: 'x' }), call('Skill', { skill: 'x' }), call('AskUserQuestion'), call('TodoWrite'),
+    for (const what of [call('Read', { file_path: `${home}/secret.txt` }), call('Write', { file_path: `${folder}/new/a.txt` }), call('Edit', { file_path: 'plan.txt' }), call('Grep', { pattern: 'x' }), call('Agent', { prompt: 'x' }), call('Skill', { skill: 'x' }), call('AskUserQuestion'), call('TodoWrite'), call('ReportFindings'), call('ListAgents'),
       call('mcp__claude_ai_Gmail__search_threads'), call('ReadMcpResourceTool', { server: 'x' }), codexCall({ tool_name: 'view_image', tool_input: { path: 'a.png' }, cwd: folder }), codexCall({ tool_name: 'mcp__linear__list', tool_input: {} }),
       tool('memory_list'), tool('item_list'), tool('docs_edit'), tool('chat_post'), codexCall({ tool_name: 'apply_patch', tool_input: { command: '*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch' }, cwd: folder })]) expect(careful(what), JSON.stringify(what)).toBe('allow');
   });
@@ -206,7 +206,7 @@ it('words for another session of Claude are asked for at every level, and not th
 
 it('only reading goes on while nobody can say what the chat allows', () => {
   const at = what => judge(what, { by: undefined, offline: true });
-  for (const what of [call('Read', { file_path: `${home}/secret.txt` }), call('Grep', { pattern: 'x' }), call('TodoWrite'), tool('memory_list'), tool('item_get'), tool('chat_read'), tool('docs_read'), call('mcp__claude_ai_Gmail__search_threads'), codexCall({ tool_name: 'view_image', tool_input: { path: 'a.png' }, cwd: folder })]) {
+  for (const what of [call('Read', { file_path: `${home}/secret.txt` }), call('Grep', { pattern: 'x' }), call('TodoWrite'), call('ListAgents'), tool('memory_list'), tool('item_get'), tool('chat_read'), tool('docs_read'), call('mcp__claude_ai_Gmail__search_threads'), codexCall({ tool_name: 'view_image', tool_input: { path: 'a.png' }, cwd: folder })]) {
     expect(onlyReads(what)).toBe(true); expect(at(what).decision, JSON.stringify(what)).toBe('allow');
   }
   for (const what of [call('Bash', { command: 'ls' }), call('Write', { file_path: 'a.txt' }), call('WebFetch', { url: 'https://example.org' }), call('Agent', { prompt: 'x' }), tool('docs_edit', { doc_id: 'd' }), tool('item_create'), tool('chat_post'), tool('a_new_tool'), call('mcp__claude_ai_Gmail__send'),
@@ -330,6 +330,22 @@ describe('the limits', () => {
     f.level.limits = CAREFUL; expect(await f.turns.mayGoOn(f.session, { tool: 'other' })).toBe(false); void f.end();
     f.level.down = true; f.begin(MINE); expect(await all()).toEqual(['deny', 'deny', 'deny']);
   });
+
+  it('are asked for once more after a pause, so that a short restart of the journal stops nothing', async () => {
+    const f = setup({}, { chat: 'open', request: 'open', limits: OPEN });
+    f.begin(MINE); expect(await f.bash()).toBe('allow');
+    f.level.down = true; f.level.asked.length = 0;
+    f.level.pause = async () => { f.level.down = false; };
+    expect(await f.bash()).toBe('allow');
+    expect([f.level.asked.length, f.pause.mock.calls]).toEqual([2, [[2000]]]);
+    // One that took its whole time to fail isn't waited for as well: the hook waits ten seconds.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      f.level.slow = 3000; f.level.down = true; f.pause.mockClear();
+      expect(await f.turns.check(f.session, call('Bash', { command: 'ls' }))).toMatchObject({ decision: 'deny', offline: true });
+      expect(f.pause).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
 });
 
 it('a file that gives instructions isn\'t written to the top of the chat\'s folder in any turn', () => {
@@ -352,17 +368,18 @@ function setup(peopleChat = {}, level = { chat: 'open', request: 'open' }) {
   const work = { note: () => true, refused: vi.fn(), finish: vi.fn(async () => {}), begun: vi.fn(), dropped: vi.fn(), requests: () => ('request' in level ? [{ id: 'cw_1', by: level.by, level: level.request, limits: level.requestLimits ?? level.limits }] : []) };
   const route = vi.fn(async () => true); const routePeer = vi.fn(async () => undefined);
   level.asked = [];
+  const pause = vi.fn(async () => level.pause?.());
   const theirs = { id: 'cd_2', share_id: 'sh_1', yours: false, state: 'open', title: 'List' };
   const own = url => level.light && url.endsWith('?docs=own');
   const reply = url => ({ status: level.status ?? 200, data: { chat_id: level.chatId ?? 'pr_1', peer: 'Priya', level: level.chat, limits: level.limits, work: level.work, docs: [{ id: 'cd_1', doc_id: 'doc_1', yours: true, state: level.docState ?? 'open', title: 'Plan @~/secret.txt' }, ...(level.light && !own(url) ? [theirs] : [])], ...(own(url) ? { own_docs_only: true } : {}) } });
-  const turns = createChatTurns({ work, request: async (_method, url) => { level.asked.push(url); if (level.down) throw new Error('down'); await level.wait; return reply(url); }, convoIdFor: () => 'convo-1', route, routePeer, save, home, placeOf: () => ({ folder, received }) });
+  const turns = createChatTurns({ work, request: async (_method, url) => { level.asked.push(url); if (level.slow) vi.setSystemTime(Date.now() + level.slow); if (level.down) throw new Error('down'); await level.wait; return reply(url); }, convoIdFor: () => 'convo-1', route, routePeer, save, home, pause, placeOf: () => ({ folder, received }) });
   const bash = async () => (await turns.check(session, call('Bash', { command: 'ls' }))).decision;
   // As the bridge does it: the turn begins, and ends.
   const begin = (...causes) => { turns.turnBegins(session, causes); session.busy = true; session.currentTurn ??= { causes: causes.flat() }; };
   const end = (how) => { session.busy = false; const done = turns.turnEnded(session, how); session.currentTurn = null; return done; };
   // The next process has what was saved, and no more.
   const restart = () => setup(JSON.parse(JSON.stringify(session.peopleChat)));
-  return { session, turns, save, bash, begin, end, restart, route, routePeer, level, work };
+  return { session, turns, save, pause, bash, begin, end, restart, route, routePeer, level, work };
 }
 
 describe('the level of a turn', () => {

@@ -30,6 +30,10 @@ describe('what makes a turn private', () => {
     expect(judge(tool(name))).toEqual({ decision: 'allow', used: [{ kind }] });
   });
 
+  it('Claude\'s own list of the other sessions is', () => {
+    expect(judge(call('ListAgents'))).toEqual({ decision: 'allow', used: [{ kind: 'chats' }] });
+  });
+
   it('a connector is, by its name', () => {
     expect(judge(call('mcp__claude_ai_Gmail__search_threads'))).toEqual({ decision: 'allow', used: [{ kind: 'connector', name: 'Gmail' }] });
     expect(kinds(call('mcp__plugin_team_calendar__list'))).toEqual(['team calendar']);

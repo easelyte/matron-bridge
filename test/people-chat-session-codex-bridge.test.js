@@ -77,12 +77,12 @@ async function chat(options) {
     session: async () => (await bridge.post('/sessions')).find(session => session.alive && session.workdir === folder()),
     post: async text => (await bridge.postResponse('/chat-post', { roomId: (await f.session()).roomId, text })).json(),
     // One tool call as Codex has it: its hook holds it until it is decided.
-    guard(tool_name, tool_input = {}) {
+    guard(tool_name, tool_input = {}, more = {}) {
       const { command } = launches().at(-1).config.hooks.PreToolUse[0].hooks[0];
       const child = spawn(command, { shell: true, stdio: ['pipe', 'pipe', 'ignore'] });
       let out = '';
       child.stdout.on('data', chunk => { out += chunk; });
-      child.stdin.end(JSON.stringify({ tool_name, tool_input, cwd: folder() }));
+      child.stdin.end(JSON.stringify({ tool_name, tool_input, cwd: folder(), ...more }));
       return new Promise(resolve => { child.on('close', () => resolve(out ? JSON.parse(out).hookSpecificOutput.permissionDecision : 'goes on')); });
     },
     prompts: () => bridge.frames.filter(frame => frame.type === 'prompt' && frame.convo_id === convo),
@@ -413,6 +413,17 @@ describe('the guard of the Codex session, in the running bridge', () => {
     f.release();
     await reported('cw_1', 'done');
     await vi.waitFor(() => expect(records()[0].peopleChat.used).toBeUndefined(), 8000);
+  }, 60_000);
+
+  it('asks about the call the hook saw, also when that ran in another folder', async () => {
+    const f = await chat();
+    journal.level = 'careful';
+    f.ask('go [[hold]]');
+    await heard(1);
+    const patch = f.guard('apply_patch', { command: '*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch' }, { cwd: bridge.home, tool_use_id: 'call_1' });
+    await f.tap(1, 1);
+    expect(await patch).toBe('deny');
+    f.release();
   }, 60_000);
 
   it('has nothing to answer any more after a stop, and ends what still runs', async () => {

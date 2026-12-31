@@ -39,7 +39,7 @@ async function main() {
   const name = toolName(raw.tool_name);
   // A document goes by its title on the card: its text isn't sent.
   const input = isDocsTool(name) ? { doc_id: raw.tool_input?.doc_id } : raw.tool_input ?? {};
-  const card = await ask('/permission-request', { roomId, toolName: name, input });
+  const card = await ask('/permission-request', { roomId, toolName: name, input, toolUseId: raw.tool_use_id });
   if (card?.behavior === 'allow') return null;
   if (typeof card?.requestId !== 'string') return deny(card?.message || BROKEN);
   for (const until = Date.now() + Number(value('--wait')); Date.now() < until;) {
