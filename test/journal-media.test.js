@@ -1388,3 +1388,15 @@ describe('index.js journal media router wiring (source inspection)', () => {
     expect(wiring.match(/transcribeAudioSegments\(/g)).toHaveLength(1);
   });
 });
+
+it('gives the words of one voice note without making a turn: the journal\'s first, else whisper here', async () => {
+  const done = vi.fn(async () => ({ status: 'done', transcript: ' from the journal ' }));
+  const first = makeRouter({ fetchTranscript: done });
+  expect(await first.route.voiceWords('b', 'audio/mp4')).toBe('from the journal');
+  expect(first.deps.transcribe).not.toHaveBeenCalled();
+  expect(await makeRouter().route.voiceWords('b', 'audio/mp4')).toBe('hello world');
+  expect(await makeRouter({ hasLocalWhisper: () => false }).route.voiceWords('b', 'audio/mp4')).toBe('');
+  const broken = makeRouter({ transcribe: vi.fn(async () => { throw new Error('no'); }) });
+  expect(await broken.route.voiceWords('b', 'audio/mp4')).toBe('');
+  expect(broken.deps.injectText).not.toHaveBeenCalled();
+});
