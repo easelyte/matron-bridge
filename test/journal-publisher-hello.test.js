@@ -66,6 +66,15 @@ describe('journal publisher hello extras', () => {
     publisher.close();
   });
 
+  it('asks for the integration settings only when something handles them', async () => {
+    for (const [extra, listed] of [[{ onIntegrationsSettingsFrame: () => {} }, true], [{}, false]]) {
+      ControlledWebSocket.instances.length = 0;
+      const publisher = make(extra);
+      expect((await hello()).features.includes('integrations_settings_v1')).toBe(listed);
+      publisher.close();
+    }
+  });
+
   it('drops a refused publish before reconnect can resend it and logs unmatched refusals', async () => {
     ControlledWebSocket.instances.length = 0;
     const errors = [];

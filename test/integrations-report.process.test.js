@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { decodeGatePolicy } from '../lib/claudeai-connectors.js';
 import { startBridge } from './helpers/bridge-process.js';
 
 // The real entry point with a stub Claude: the report has to survive the whole
@@ -12,6 +14,15 @@ const claudeServers = [
 ];
 const reports = (bridge) => bridge.frames.filter((frame) => frame.op === 'integrations_report');
 const gmail = (report) => report?.services.find((row) => row.id === 'gmail');
+
+// The connector gate in a chat's settings as one argv. Claude Code gets a shell
+// command, and on Windows a program with its arguments (lib/hook-command.js).
+function gateOf(settings) {
+  const hook = settings.hooks.PreToolUse.flatMap(({ hooks }) => hooks)
+    .find(({ command, args = [] }) => [command, ...args].some((part) => part.includes('connector-gate')));
+  return hook && (hook.args ? [hook.command, ...hook.args] : [...hook.command.matchAll(/'([^']*)'|\S+/g)].map((m) => m[1] ?? m[0]));
+}
+const gatePolicyOf = (gate) => decodeGatePolicy(gate[gate.indexOf('--policy') + 1]);
 
 // Stands in for `codex app-server`, so no installed Codex is ever run.
 const codexStub = `const fs = require('node:fs');
@@ -94,6 +105,119 @@ describe('integrations report from a running bridge', () => {
         .filter((args) => args.includes('--session-id'));
       expect(launches.length).toBeGreaterThan(0);
       for (const args of launches) expect(args).toContain('--strict-mcp-config');
+    } finally {
+      await bridge.close();
+    }
+  }, 30000);
+
+  describe('with the owner\'s settings', () => {
+    const DEVICE = 7;
+    const setting = (id, when) => ({ id, agent: 'claude', when });
+    const settingsOf = (bridge) => JSON.parse(fs.readFileSync(path.join(bridge.home, '.matron-bridge-integration-settings.json'), 'utf8'));
+    const bootWith = (rev, services, { connectors, ...options }) => startBridge({
+      postTimeoutMs: 5000, interactive: false, claudeServers, codexStub, ...options,
+      journalFeatures: { integrations_v1: true, integrations_settings_v1: true },
+      journalHello: { device_id: DEVICE, name: 'box-a', integrations_settings: { rev, services } },
+      env: { BRIDGE_CLAUDEAI_CONNECTORS: connectors ? '1' : '0' },
+    });
+    const change = (bridge, rev, services, device_id = DEVICE) => bridge.sendControl({ kind: 'integrations_settings', device_id, rev, services });
+    const revReported = (bridge, rev) => expect.poll(() => reports(bridge).at(-1)?.settings_rev).toBe(rev);
+    // What a new chat was launched with, and its gate as Claude Code would run it.
+    async function launch(bridge, command) {
+      const { claudeSessionId } = await bridge.startSession(command);
+      const find = () => bridge.stubLaunches().find(({ args }) => args.includes(claudeSessionId));
+      await expect.poll(find).toBeTruthy();
+      const { args } = find();
+      const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+      const gate = gateOf(settings);
+      return {
+        strict: args.includes('--strict-mcp-config'),
+        gate,
+        servers: gate && gatePolicyOf(gate).servers,
+        call(tool) {
+          const r = spawnSync(gate[0], gate.slice(1), { input: JSON.stringify({ tool_name: tool }), encoding: 'utf8',
+            env: { ...process.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}` } });
+          expect(r.status).toBe(0);
+          return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason : null;
+        },
+      };
+    }
+
+    it('gives new chats a service that is switched on, and takes it from open ones when it goes off', async () => {
+      const bridge = await bootWith(3, [setting('gmail', 'every_chat')], { connectors: false });
+      try {
+        await revReported(bridge, 3);
+        expect(gmail(reports(bridge)[0])).toMatchObject({ when: 'every_chat', access: 'read', settable: true });
+        const chat = await launch(bridge);
+        expect(chat.strict).toBe(false);
+        expect(Object.keys(chat.servers)).toEqual(['claude_ai_Gmail']);
+        expect(chat.servers.claude_ai_Gmail).toContain('get_message');
+        expect(chat.servers.claude_ai_Gmail).not.toContain('send_message');
+        expect(chat.gate).not.toContain('--chosen');
+        await expect.poll(() => bridge.frames.some((frame) => frame.status?.extras?.includes('connectors'))).toBe(true);
+        expect(chat.call('mcp__claude_ai_Gmail__get_message')).toBeNull();
+
+        change(bridge, 4, [setting('gmail', 'off')], DEVICE + 1);
+        change(bridge, 2, [setting('gmail', 'off')]);
+        await revReported(bridge, 2);
+        expect(reports(bridge).map((report) => report.settings_rev)).not.toContain(4);
+        expect(gmail(reports(bridge).at(-1))).toMatchObject({ when: 'off', access: null });
+        expect(settingsOf(bridge)).toMatchObject({ record: { rev: 2 }, policy: { every: {}, perChat: {} } });
+        expect(chat.call('mcp__claude_ai_Gmail__get_message')).toContain('The owner turned Gmail off on the Integrations page');
+        expect(await launch(bridge)).toMatchObject({ strict: true, gate: undefined });
+      } finally {
+        await bridge.close();
+      }
+    }, 30000);
+
+    it('holds an interactive chat to the same gate', async () => {
+      const bridge = await bootWith(1, [setting('gmail', 'every_chat')], { connectors: false, interactive: true });
+      try {
+        await revReported(bridge, 1);
+        const chat = await launch(bridge);
+        expect(chat.strict).toBe(false);
+        expect(chat.call('mcp__claude_ai_Gmail__get_message')).toBeNull();
+        change(bridge, 2, [setting('gmail', 'off')]);
+        await revReported(bridge, 2);
+        expect(chat.call('mcp__claude_ai_Gmail__get_message')).toContain('The owner turned Gmail off');
+        expect(await launch(bridge)).toMatchObject({ strict: true, gate: undefined });
+      } finally {
+        await bridge.close();
+      }
+    }, 30000);
+
+    it('outranks a box that has connectors on for every chat', async () => {
+      const bridge = await bootWith(1, [setting('gmail', 'off')], { connectors: true, localMcpConfig: { connectors: { gmail: { allow: ['get_message', 'send_message'] } } } });
+      try {
+        await revReported(bridge, 1);
+        expect(await launch(bridge)).toMatchObject({ strict: true, gate: undefined });
+        change(bridge, 2, [setting('gmail', 'per_chat')]);
+        await revReported(bridge, 2);
+        expect(await launch(bridge)).toMatchObject({ strict: true, gate: undefined });
+        const chosen = await launch(bridge, '/start --connectors');
+        expect(chosen.strict).toBe(false);
+        expect(chosen.gate).toContain('--chosen');
+        expect(chosen.servers.claude_ai_Gmail).not.toContain('send_message');
+        expect(chosen.call('mcp__claude_ai_Gmail__get_message')).toBeNull();
+      } finally {
+        await bridge.close();
+      }
+    }, 30000);
+  });
+
+  it('follows the box alone against a journal without the settings', async () => {
+    const bridge = await boot({ connectors: true });
+    try {
+      for (const report of reports(bridge)) {
+        expect(report).not.toHaveProperty('settings_rev');
+        expect(JSON.stringify(report)).not.toContain('settable');
+      }
+      const file = path.join(bridge.home, '.matron-bridge-integration-settings.json');
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ v: 1, record: null, policy: { every: { claude_ai_Gmail: ['get_message'] }, perChat: {} } });
+      const { args } = bridge.stubLaunches().find((launched) => launched.args.includes('--session-id'));
+      const gate = gateOf(JSON.parse(args[args.indexOf('--settings') + 1]));
+      expect(gate.slice(-2)).toEqual(['--settings', file]);
+      expect(gatePolicyOf(gate).servers).toEqual({ claude_ai_Gmail: ['get_message'] });
     } finally {
       await bridge.close();
     }

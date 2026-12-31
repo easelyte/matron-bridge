@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { atomicWriteFileSync } from '../lib/atomic-write.js';
 import { connectorsBlockedCode, connectorsBlockedReason, parseConnectorPolicy } from '../lib/claudeai-connectors.js';
 import { createIntegrationsReportStore, createIntegrationsReporter, readIntegrationsState } from '../lib/integrations-report.js';
+import { effectivePolicy, parseRecord } from '../lib/integration-settings.js';
 import { createMcpSecretStore } from '../lib/mcp-secrets.js';
 import { readClaudeVersion } from '../lib/spawn-env.js';
 
@@ -100,6 +101,54 @@ describe('integrations report', () => {
     expect(service(store)).toMatchObject({ when: 'per_chat', access: 'write', connected: null });
     store.noteInit(init(['claude.ai Gmail', 'connected']), { connectorsOn: true, at: 10 });
     expect(service(store)).toMatchObject({ name: 'Gmail', when: 'off', access: null, connected: true });
+  });
+
+  describe('with the owner\'s settings', () => {
+    const policy = parseConnectorPolicy(configuration.connectors);
+    const effective = (...services) => () => effectivePolicy({ servers: policy.servers, onByDefault: true, record: parseRecord({ rev: 1, services: services.map(([id, when]) => ({ id, agent: 'claude', when })) }) });
+    const rows = (report) => report.services.map(({ id, when, access, settable }) => [id, when, access, settable]);
+
+    it('says what is in force per service, which ones can be switched and the rev', () => {
+      const store = makeStore({ defaultExtras: ['connectors'], effective: effective(['gmail', 'off'], ['google_calendar', 'per_chat'], ['google_drive', 'every_chat']) });
+      const report = store.build({ settingsRev: 4 });
+      expect(report.settings_rev).toBe(4);
+      expect(rows(report)).toEqual([
+        ['gmail', 'off', null, true],
+        ['google_calendar', 'per_chat', 'read', true],
+        ['google_drive', 'every_chat', 'read', true],
+        ['project_notes', 'off', null, undefined],
+      ]);
+      expect(store.build({ settingsRev: null })).toHaveProperty('settings_rev', null);
+    });
+
+    it('lists every reviewed service on a box that never used connectors, but only for a journal with the settings', () => {
+      const store = makeStore({ config: {} });
+      expect(store.build({ settingsRev: null }).services).toEqual([['gmail', 'Gmail'], ['google_calendar', 'Google Calendar'], ['google_drive', 'Google Drive']]
+        .map(([id, name]) => ({ id, agent: 'claude', name, connected: null, checked_at: null, when: 'off', access: null, blocked: null, settable: true })));
+      const without = store.build();
+      expect(without.services).toEqual([]);
+      expect(without).not.toHaveProperty('settings_rev');
+      expect(JSON.stringify(makeStore().build())).not.toContain('settable');
+    });
+
+    it('never drops a row that can be switched from a full list, and marks no Codex row', () => {
+      const config = { connectors: Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`A${i}`, { allow: [] }])) };
+      const report = makeStore({ config }).build({ settingsRev: 1 });
+      expect(report.services).toHaveLength(64);
+      expect(report.services.filter((row) => row.settable).map((row) => row.id)).toEqual(['gmail', 'google_calendar', 'google_drive']);
+      const codex = makeStore().build({ settingsRev: 1, codex: { checked_at: 1, rows: [] } }).services.filter((row) => row.agent === 'codex');
+      expect(codex.length).toBeGreaterThan(0);
+      for (const row of codex) expect(row).not.toHaveProperty('settable');
+    });
+
+    it('marks a switched-on service disconnected when it goes missing, though the box lists none', () => {
+      const store = makeStore({ config: {}, effective: () => effectivePolicy({ record: parseRecord({ rev: 1, services: [{ id: 'gmail', agent: 'claude', when: 'every_chat' }] }) }) });
+      store.noteInit(init(['claude.ai Gmail', 'connected'], ['claude.ai Google Drive', 'connected']), { connectorsOn: true, at: 10 });
+      store.noteInit(init(['claude.ai Reference', 'connected']), { connectorsOn: true, at: 11 });
+      const { services } = store.build({ settingsRev: 1 });
+      expect(services.find((row) => row.id === 'gmail')).toMatchObject({ connected: false, checked_at: 11 });
+      expect(services.find((row) => row.id === 'google_drive')).toMatchObject({ connected: null, checked_at: null });
+    });
   });
 
   it('keeps configured services when other connectors fill the list, and drops ones that are gone', () => {
@@ -257,6 +306,14 @@ describe('integrations report', () => {
     expect(/publishIntegrationsReport\(\);\s+codexIntegrations\.refresh\(\);/.test(index)).toBe(true);
     expect(index.includes('read: () => readCodexApps({ cwd: DEFAULT_WORKDIR })')).toBe(true);
     expect(index.includes('codex: codexIntegrations.snapshot(),')).toBe(true);
+    expect(index.includes('settingsRev: journalPublisher.integrationsSettingsSupported() ? integrationSettings.rev() : undefined,')).toBe(true);
+    expect(index.includes('effective: integrationSettings.policy,')).toBe(true);
+    expect(/integrationSettings\.retry\(\);\s+publishBoxStatus\('heartbeat'\);/.test(index)).toBe(true);
+    expect(index.includes('if (!PREFLIGHT_MODE) integrationSettings.save();')).toBe(true);
+    // Both launchers hand the gate the settings file and the chat's own choice.
+    expect(index.match(/const connectors = connectorsEnabledFor\(mcpExtras, cwd\);/g)).toHaveLength(2);
+    expect(index.match(/connectorFenceFor\(cwd, effectiveMcpExtras, connectors\)/g)).toHaveLength(2);
+    expect(index.includes("connectorGateEntry({ hooksDir: path.join(__dirname, 'hooks'), ...connectorFence })")).toBe(true);
     expect(index.includes('onLogout: () => codexIntegrations.loginChanged(),')).toBe(true);
     expect(/onLoginComplete: s => \{\s+void refreshCodexMetadata\(s, \{ force: true \}\);\s+codexIntegrations\.loginChanged\(\);/.test(index)).toBe(true);
     expect(index.includes("readIntegrationsState(() => fs.readFileSync(INTEGRATIONS_STATE_FILE, 'utf8'))")).toBe(true);

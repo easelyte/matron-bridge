@@ -173,6 +173,7 @@ import {
 } from './lib/mcp-config.js';
 import { messageModel, sessionMessageModel, withMessageModel } from './lib/message-model.js';
 import { CONNECTORS_EXTRA, CONNECTOR_DISALLOWED_TOOLS, connectorsBlockedCode, connectorsBlockedReason, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
+import { createIntegrationSettings } from './lib/integration-settings.js';
 import { createIntegrationsReportStore, createIntegrationsReporter, readIntegrationsState } from './lib/integrations-report.js';
 import { createCodexIntegrationsRefresher, readCodexApps } from './lib/codex-integrations.js';
 import { aliasLabel, crashRestartModel, extractModelFlag, isValidModelArg, modelFromEvent, modelOptions, normalizeModelArg, VALID_ALIAS_HINT } from './lib/model-aliases.js';
@@ -797,15 +798,30 @@ const CONNECTOR_POLICY = parseConnectorPolicy(RAW_MCP_CONFIG.connectors);
 for (const w of CONNECTOR_POLICY.warnings) console.warn(`[connectors] ${w}`);
 const CONNECTORS_AVAILABLE = hasEnabledConnectors(CONNECTOR_POLICY);
 const KNOWN_MCP_EXTRAS = [...knownMcpExtras(RAW_MCP_CONFIG), ...(CONNECTORS_AVAILABLE ? [CONNECTORS_EXTRA] : [])];
-if (process.env.BRIDGE_CLAUDEAI_CONNECTORS === '1' && !CONNECTORS_AVAILABLE) {
-  console.warn('[connectors] BRIDGE_CLAUDEAI_CONNECTORS=1 but no connector lists any tool in mcp-config(.local).json "connectors"; connectors stay off.');
-}
 // Per-machine baseline of extras applied to every session: the names in
 // MCP_DEFAULT_EXTRAS (e.g. "circleci") plus share's own opt-in above.
 const DEFAULT_MCP_EXTRAS_RAW = effectiveExtras(
   parseDefaultExtras(process.env.MCP_DEFAULT_EXTRAS),
   [...resolveDefaultExtras(process.env.SHOW_FILE_DEFAULT_ON), ...(process.env.BRIDGE_CLAUDEAI_CONNECTORS === '1' ? [CONNECTORS_EXTRA] : [])],
 );
+// What the owner set per service on the Integrations page, over the policy above
+// (lib/integration-settings.js). Written at every start, so the gate hook always
+// finds it and follows changes to the config.
+const INTEGRATION_SETTINGS_FILE = path.join(os.homedir(), '.matron-bridge-integration-settings.json');
+const integrationSettings = createIntegrationSettings({
+  file: INTEGRATION_SETTINGS_FILE,
+  servers: CONNECTOR_POLICY.servers,
+  onByDefault: DEFAULT_MCP_EXTRAS_RAW.includes(CONNECTORS_EXTRA),
+  identity: () => journalPublisher.identity(),
+  warn: (message) => console.warn(message),
+});
+if (!PREFLIGHT_MODE) integrationSettings.save();
+if (process.env.BRIDGE_CLAUDEAI_CONNECTORS === '1' && !CONNECTORS_AVAILABLE && !integrationSettings.offered()) {
+  console.warn('[connectors] BRIDGE_CLAUDEAI_CONNECTORS=1 but no connector lists any tool in mcp-config(.local).json "connectors"; connectors stay off.');
+}
+// The flags the commands take now: the owner's settings can add `--connectors`
+// or leave it with nothing to do.
+const mcpExtraFlagsNow = () => [...knownMcpExtras(RAW_MCP_CONFIG), ...(integrationSettings.offered() ? [CONNECTORS_EXTRA] : [])];
 const mcpConfigPathCache = new Map(); // sorted-extras-key -> generated file path
 
 // Secrets for extras (lib/mcp-secrets.js): one 0600 file per name, outside the
@@ -863,14 +879,17 @@ function installedClaudeVersion(cwd) {
   return readClaudeVersion({ cwd, exec: execFileSync });
 }
 
-function connectorsEnabledFor(extras, cwd) {
-  if (!CONNECTORS_AVAILABLE || !extras.includes(CONNECTORS_EXTRA)) return { on: false, refusal: null };
+function connectorsEnabledFor(mcpExtras, cwd) {
+  const chosen = mcpExtras.includes(CONNECTORS_EXTRA);
+  const servers = integrationSettings.forChat(chosen);
+  // `leftOut`: status and the start line must not show connectors, though the box's default or the chat asks for them.
+  if (!hasEnabledConnectors({ servers })) return { on: false, refusal: null, leftOut: integrationSettings.hasRecord() };
   const hookPolicy = managedHookPolicy();
   const version = installedClaudeVersion(cwd);
   const refusal = connectorsBlockedReason(hookPolicy, version);
   if (refusal) console.warn(`[connectors] ${refusal}`);
   if (integrationsReport.noteBlocked(connectorsBlockedCode(hookPolicy, version))) publishIntegrationsReport();
-  return { on: !refusal, refusal };
+  return { on: !refusal, refusal, leftOut: !!refusal, chosen, servers };
 }
 
 // Said in chat once the session exists (sendToRoom journals only for a
@@ -881,13 +900,13 @@ function postConnectorsRefusal(roomId, refusal) {
 
 // What a connectors session adds to its inline --settings: local servers kept
 // from loading, plus the allow-list gate's policy (lib/claudeai-connectors.js).
-function connectorFenceFor(cwd, extras) {
+function connectorFenceFor(cwd, extras, { servers, chosen }) {
   const own = Object.keys(buildMcpServers({ baseConfig: RAW_MCP_CONFIG, extras, askUserBaseDir: __dirname, secrets: MCP_SECRET_STORE }).config.mcpServers);
   const { deniedMcpServers, gatePolicy, warnings } = connectorSettingsFragment({
-    own, policy: CONNECTOR_POLICY.servers, localNames: discoverLocalMcpServerNames({ cwd }),
+    own, policy: servers, localNames: discoverLocalMcpServerNames({ cwd }),
   });
   for (const w of warnings) console.warn(`[connectors] ${w}`);
-  return { deniedMcpServers, gatePolicy };
+  return { deniedMcpServers, gatePolicy, settingsFile: INTEGRATION_SETTINGS_FILE, chosen };
 }
 
 // Eagerly materialise the default (no-extras) config so the file exists on
@@ -913,6 +932,9 @@ const DEFAULT_MCP_EXTRAS = DEFAULT_MCP_EXTRAS_RAW.filter((ex) => {
   console.warn(`[mcp-config] MCP_DEFAULT_EXTRAS lists "${ex}" but no mcpExtras["${ex}"] block exists (in mcp-config.json or mcp-config.local.json); it will be ignored.`);
   return false;
 });
+// The same for one session: the owner's settings can turn connectors on for
+// every chat of a box whose own config does not.
+const defaultExtrasOf = (session) => (session.connectorsOn ? effectiveExtras(DEFAULT_MCP_EXTRAS, [CONNECTORS_EXTRA]) : DEFAULT_MCP_EXTRAS);
 
 // Plugin MCP servers (context7, serena, …) load from this dir. Default: a
 // bridge-owned EMPTY dir so sessions are lean (no plugin MCPs) while ~/.claude
@@ -2187,6 +2209,11 @@ const journalPublisher = createJournalPublisher({
   onBoxDefaultsFrame: (frame, opts) => {
     if (boxDefaults.apply(frame, opts) && !opts?.fromHello) publishBoxStatus('box defaults');
   },
+  // The owner's settings per claude.ai service. hello_ok's copy lands before
+  // onReconnect, whose report carries it.
+  onIntegrationsSettingsFrame: (frame, opts) => {
+    if (integrationSettings.apply(frame, opts) && !opts?.fromHello) publishIntegrationsReport();
+  },
   onOpError: (e) => {
     warnRejectedConvoUpsert(e);
     if (agentChatHandlers.onOpError(e)) return;
@@ -2201,6 +2228,7 @@ const integrationsReport = createIntegrationsReportStore({
   config: RAW_MCP_CONFIG,
   policy: CONNECTOR_POLICY,
   defaultExtras: DEFAULT_MCP_EXTRAS,
+  effective: integrationSettings.policy,
   state: readIntegrationsState(() => fs.readFileSync(INTEGRATIONS_STATE_FILE, 'utf8')),
 });
 // Which Claude login the report's observations belong to. Kept in the 0600 state
@@ -2218,6 +2246,7 @@ const publishIntegrationsReport = createIntegrationsReporter({
   build: () => integrationsReport.build({
     login: integrationsLogin(),
     codex: codexIntegrations.snapshot(),
+    settingsRev: journalPublisher.integrationsSettingsSupported() ? integrationSettings.rev() : undefined,
     storedSecrets: new Set(integrationsReport.requiredSecrets.filter((name) => MCP_SECRET_STORE.has(name))),
   }),
   warn: (message) => console.warn(message),
@@ -3559,7 +3588,7 @@ function journalStatus(session) {
     // array, so "off" reaches clients as []. Legacy Codex exec spawns with an
     // empty MCP config and so has none. Share's token is only minted after
     // pinning roots succeeds, so a failed setup must not report it as on.
-    extras: isCodex && !CODEX_APP_SERVER ? [] : effectiveExtras(session.mcpExtras ?? [], DEFAULT_MCP_EXTRAS).filter(extra => (extra !== 'share' || session.showFileToken) && !session.skippedMcpExtras?.includes(extra) && (extra !== CONNECTORS_EXTRA || !isCodex)),
+    extras: isCodex && !CODEX_APP_SERVER ? [] : effectiveExtras(session.mcpExtras ?? [], defaultExtrasOf(session)).filter(extra => (extra !== 'share' || session.showFileToken) && !session.skippedMcpExtras?.includes(extra) && (extra !== CONNECTORS_EXTRA || !isCodex)),
   });
   // The shared account email cache is Claude-specific — strip it from Codex
   // frames. Codex supplies its own limits; host vitals stay on both.
@@ -4004,9 +4033,9 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   const { bypass: bypassMode, warning: bypassDowngradeWarning } = guardSpawnBypass(requestedBypassMode);
   if (bypassDowngradeWarning) console.warn(`[permissions] ${roomId}: ${bypassDowngradeWarning}`);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
-  const connectors = connectorsEnabledFor(effectiveMcpExtras, cwd);
+  const connectors = connectorsEnabledFor(mcpExtras, cwd);
   const connectorsOn = connectors.on;
-  const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras) : null;
+  const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras, connectors) : null;
   const printMcp = mcpForSpawn(effectiveMcpExtras, { connectors: connectorsOn });
   const shareEnabled = effectiveMcpExtras.includes('share');
   const { pageLinkPinnedRoots, showFilePinnedRoots, showFileToken } = pinSessionRoots({
@@ -4150,8 +4179,8 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     mcpExtras,
     // Extras left out of this spawn for a missing secret: the status header
     // must not show them as running, while mcpExtras keeps the request.
-    // The connectors opt-in refused by managed settings counts as left out too, so status and the start line leave it off.
-    skippedMcpExtras: printMcp.skipped.map((s) => s.extra).concat(connectors.refusal ? [CONNECTORS_EXTRA] : []),
+    // The connectors opt-in counts as left out too when it is refused or the owner turned every service off, so status and the start line leave it off.
+    skippedMcpExtras: printMcp.skipped.map((s) => s.extra).concat(connectors.leftOut ? [CONNECTORS_EXTRA] : []),
     bypassMode: requestedBypassMode,
     permAllowedTools: new Set(),
     // Spawn-time MCP permission snapshot ({mcpAllow,mcpDeny,mcpAsk} from the
@@ -5136,9 +5165,9 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     ? options.mcpExtras
     : (Array.isArray(persistedForRoom?.mcpExtras) ? persistedForRoom.mcpExtras : []);
   const effectiveMcpExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS);
-  const connectors = connectorsEnabledFor(effectiveMcpExtras, cwd);
+  const connectors = connectorsEnabledFor(mcpExtras, cwd);
   const connectorsOn = connectors.on;
-  const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras) : null;
+  const connectorFence = connectorsOn ? connectorFenceFor(cwd, effectiveMcpExtras, connectors) : null;
   const ivMcp = mcpForSpawn(effectiveMcpExtras, { connectors: connectorsOn });
   const shareEnabled = effectiveMcpExtras.includes('share');
   const { pageLinkPinnedRoots, showFilePinnedRoots, showFileToken } = pinSessionRoots({
@@ -5203,7 +5232,7 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
       PreToolUse: [
         // The foreign-turn gate (lib/foreign-turn.js), first and on every tool.
         foreignGateEntry({ hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, foreignFlag: foreignFlagPath(roomId), apiHeaderFile: apiHeaderFileFor(roomId) }),
-        ...(connectorsOn ? [connectorGateEntry({ hooksDir: path.join(__dirname, 'hooks'), gatePolicy: connectorFence.gatePolicy })] : []),
+        ...(connectorsOn ? [connectorGateEntry({ hooksDir: path.join(__dirname, 'hooks'), ...connectorFence })] : []),
         { matcher: 'Bash', hooks: [ivHook('matron-bash-tee')] },
         // A gated session's MCP calls go through the bridge's permission
         // classifier, as in print mode; its `ask` becomes a permission request.
@@ -5331,8 +5360,8 @@ function createInteractiveSessionForRoom(roomId, workdir, resumeSessionId, optio
     mcpExtras,
     // Extras left out of this spawn for a missing secret: the status header
     // must not show them as running, while mcpExtras keeps the request.
-    // The connectors opt-in refused by managed settings counts as left out too, so status and the start line leave it off.
-    skippedMcpExtras: ivMcp.skipped.map((s) => s.extra).concat(connectors.refusal ? [CONNECTORS_EXTRA] : []),
+    // The connectors opt-in counts as left out too when it is refused or the owner turned every service off, so status and the start line leave it off.
+    skippedMcpExtras: ivMcp.skipped.map((s) => s.extra).concat(connectors.leftOut ? [CONNECTORS_EXTRA] : []),
     // The session's permission mode and MCP classifier state, as in print
     // mode (see createSession): the gate hook reads them through
     // POST /permission-check.
@@ -9943,7 +9972,7 @@ async function handleCommand(roomId, text, sendReply) {
   switch (cmd) {
     case '!start': {
       const { bypass: startBypass, rest: afterBypass } = extractBypassFlag(parts.slice(1));
-      const { extras: mcpExtras, rest: afterMcp } = extractMcpExtraFlags(afterBypass, KNOWN_MCP_EXTRAS);
+      const { extras: mcpExtras, rest: afterMcp } = extractMcpExtraFlags(afterBypass, mcpExtraFlagsNow());
       const agentFlags = extractAgentFlag(afterMcp);
       if (agentFlags.error) {
         await sendReply(agentFlags.error);
@@ -10046,7 +10075,7 @@ async function handleCommand(roomId, text, sendReply) {
       // Confirm in the origin room/convo. No link to the new conversation:
       // it appears in Matron on its own.
       // Show what the session actually got: machine defaults plus its own flags.
-      const shownStartExtras = effectiveExtras(mcpExtras, DEFAULT_MCP_EXTRAS).filter((e) => !session.skippedMcpExtras?.includes(e));
+      const shownStartExtras = effectiveExtras(mcpExtras, defaultExtrasOf(session)).filter((e) => !session.skippedMcpExtras?.includes(e));
       const extrasNote = shownStartExtras.length > 0 ? ` (extras: ${shownStartExtras.join(', ')})` : '';
       const permNote = permissionNote(session);
       const startModelNote = startModel ? ` on ${aliasLabel(startModel)}` : '';
@@ -10107,7 +10136,7 @@ async function handleCommand(roomId, text, sendReply) {
       // value if the bridge was restarted in between.
       const { force: restartForced, rest: restartArgs } = extractForceFlag(parts.slice(1));
       const { bypass: restartBypass, rest: restartAfterBypass } = extractBypassFlag(restartArgs);
-      const { extras: restartFlagExtras, rest: restartAfterMcp } = extractMcpExtraFlags(restartAfterBypass, KNOWN_MCP_EXTRAS);
+      const { extras: restartFlagExtras, rest: restartAfterMcp } = extractMcpExtraFlags(restartAfterBypass, mcpExtraFlagsNow());
       const restartAgentFlags = extractAgentFlag(restartAfterMcp);
       if (restartAgentFlags.error) {
         await sendReply(restartAgentFlags.error);
@@ -10184,7 +10213,7 @@ async function handleCommand(roomId, text, sendReply) {
         persistSession(roomId, restarted.claudeSessionId, restarted.workdir, restarted.originRoomId,
           { model: restartModelFlag.model, ...explicitModelFlag(restartModelFlag.model) });
       }
-      const shownRestartExtras = effectiveExtras(effectiveRestartExtras, DEFAULT_MCP_EXTRAS).filter((e) => !restarted.skippedMcpExtras?.includes(e));
+      const shownRestartExtras = effectiveExtras(effectiveRestartExtras, defaultExtrasOf(restarted)).filter((e) => !restarted.skippedMcpExtras?.includes(e));
       const extrasLine = shownRestartExtras.length > 0
         ? `\nExtras: ${shownRestartExtras.join(', ')}`
         : '';
@@ -10199,7 +10228,7 @@ async function handleCommand(roomId, text, sendReply) {
 
     case '!resume': {
       const { bypass: resumeBypass, rest: resumeAfterBypass } = extractBypassFlag(parts.slice(1));
-      const { extras: resumeExtras, rest: resumeAfterMcp } = extractMcpExtraFlags(resumeAfterBypass, KNOWN_MCP_EXTRAS);
+      const { extras: resumeExtras, rest: resumeAfterMcp } = extractMcpExtraFlags(resumeAfterBypass, mcpExtraFlagsNow());
       const resumeAgentFlags = extractAgentFlag(resumeAfterMcp);
       if (resumeAgentFlags.error) {
         await sendReply(resumeAgentFlags.error);
@@ -10537,7 +10566,7 @@ async function handleCommand(roomId, text, sendReply) {
 
     case '!workdir': {
       const { bypass: workdirBypass, rest: workdirAfterBypass } = extractBypassFlag(parts.slice(1));
-      const { extras: workdirExtras, rest: workdirAfterMcp } = extractMcpExtraFlags(workdirAfterBypass, KNOWN_MCP_EXTRAS);
+      const { extras: workdirExtras, rest: workdirAfterMcp } = extractMcpExtraFlags(workdirAfterBypass, mcpExtraFlagsNow());
       const workdirAgentFlags = extractAgentFlag(workdirAfterMcp);
       if (workdirAgentFlags.error) {
         await sendReply(workdirAgentFlags.error);
@@ -19387,6 +19416,7 @@ async function main() {
   _boxStatusRepublishHandle = setInterval(() => {
     if (codexSpawnable()) refreshCodexLimits();
     heartbeatClaudeLimits();
+    integrationSettings.retry();
     publishBoxStatus('heartbeat');
     publishIntegrationsReport();
     codexIntegrations.refresh();

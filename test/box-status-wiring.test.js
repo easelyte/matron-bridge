@@ -67,7 +67,7 @@ describe('box status wiring', () => {
   });
 
   it('re-publishes on an unref\'d 5-minute heartbeat on every box, refreshing Codex where it runs and Claude on its schedule', () => {
-    expect(index).toMatch(/_boxStatusRepublishHandle = setInterval\(\(\) => \{\n\s*if \(codexSpawnable\(\)\) refreshCodexLimits\(\);\n\s*heartbeatClaudeLimits\(\);\n\s*publishBoxStatus\('heartbeat'\);\n\s*publishIntegrationsReport\(\);\n\s*codexIntegrations\.refresh\(\);\n\s*\}, BOX_STATUS_REPUBLISH_MS\);\n\s*if \(typeof _boxStatusRepublishHandle\.unref === 'function'\) _boxStatusRepublishHandle\.unref\(\);/);
+    expect(index).toMatch(/_boxStatusRepublishHandle = setInterval\(\(\) => \{\n\s*if \(codexSpawnable\(\)\) refreshCodexLimits\(\);\n\s*heartbeatClaudeLimits\(\);\n\s*integrationSettings\.retry\(\);\n\s*publishBoxStatus\('heartbeat'\);\n\s*publishIntegrationsReport\(\);\n\s*codexIntegrations\.refresh\(\);\n\s*\}, BOX_STATUS_REPUBLISH_MS\);\n\s*if \(typeof _boxStatusRepublishHandle\.unref === 'function'\) _boxStatusRepublishHandle\.unref\(\);/);
     // Session start/stop stamp lastLiveSessionAt too, so a session shorter than a tick still counts.
     expect(index).toMatch(/class SessionMap extends Map \{[\s\S]*?set\(key, value\) \{ lastLiveSessionAt = Date\.now\(\);[\s\S]*?delete\(key\) \{ if \(this\.has\(key\)\) lastLiveSessionAt = Date\.now\(\);/);
     expect(index).toMatch(/const sessions = new SessionMap\(\);/);
