@@ -77,9 +77,9 @@ describeIfMatron('journal-publisher against the real matron-journal server', () 
     tmpDir = mkdtempSync(path.join(tmpdir(), 'matron-journal-it-'));
     dbPath = path.join(tmpDir, 'matron.db');
 
-    execFileSync('node', ['bin/matron-admin.js', 'user', 'add', 'itest', '--password', 'itest-pw-12345'], {
+    execFileSync('node', ['bin/matron-admin.js', 'user', 'add', 'itest'], {
       cwd: MATRON_DIR,
-      env: { ...process.env, MATRON_DB: dbPath },
+      env: { ...process.env, MATRON_DB: dbPath, MATRON_PASSWORD: 'itest-pw-12345' },
     });
     const agentOut = execFileSync('node', ['bin/matron-admin.js', 'agent', 'add', 'itest', 'box-2'], {
       cwd: MATRON_DIR,
