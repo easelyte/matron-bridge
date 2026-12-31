@@ -44,7 +44,9 @@ export function hookOutput(input, { env = process.env, nodeBin = process.execPat
   return {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
-      updatedInput: { command: rewriteCommand({ command, nodeBin, teeBin, logPath }) },
+      // updatedInput replaces the whole input, so carry the other settings along:
+      // without them a background command runs in the foreground and its time limit is lost.
+      updatedInput: { ...input.tool_input, command: rewriteCommand({ command, nodeBin, teeBin, logPath }) },
     },
   };
 }
