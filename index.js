@@ -283,7 +283,7 @@ import { createMediaDedupLedger } from './lib/media-dedup-ledger.js';
 import { chatWorkFeatures, createChatWork } from './lib/chat-work.js';
 import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime, peopleChatWorkEnabled } from './lib/people-chat-bridge.js';
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
-import { chatPrompt, chatRestartWords, chatTitle, endChatFolder, isChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
+import { chatPrompt, chatRestartWords, chatTitle, endChatFolder, instructionsFor, isChatFolder, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
 import { claudeCall, ranCalls } from './lib/people-chat-call-claude.js';
 import { codexCall } from './lib/people-chat-call-codex.js';
 import { createTrackerShares } from './lib/people-chat-tracker.js';
@@ -1014,7 +1014,8 @@ function loadBridgeSystemPrompt() {
   }
 }
 
-const BRIDGE_SYSTEM_PROMPT = loadBridgeSystemPrompt();
+const BRIDGE_PROMPT_FILE = loadBridgeSystemPrompt();
+const BRIDGE_SYSTEM_PROMPT = instructionsFor(BRIDGE_PROMPT_FILE);
 
 function loadCodexBridgePrompt() {
   try {
@@ -1025,7 +1026,8 @@ function loadCodexBridgePrompt() {
   }
 }
 
-const CODEX_BRIDGE_PROMPT = loadCodexBridgePrompt();
+const CODEX_PROMPT_FILE = loadCodexBridgePrompt();
+const CODEX_BRIDGE_PROMPT = instructionsFor(CODEX_PROMPT_FILE);
 
 // The Coordinator's instruction block (spec 2026-09-23 §2b), appended to the
 // system prompt / Codex developer instructions of the one room that holds
@@ -3978,8 +3980,9 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   const printCoord = claudeCoordinatorArgs({ coordinator: !!options.coordinator, basePrompt: trackerLinksNow(BRIDGE_SYSTEM_PROMPT), block: trackerLinksNow(COORDINATOR_BLOCK), baseDisallowed: ['AskUserQuestion'], memoryBlock: memoryBlockNow({ coordinator: !!options.coordinator, workdir: cwd }), noticesBlock: noticesBlockNow({ coordinator: !!options.coordinator }), matronMdBlock: matronMd.block });
   if (inChatFolder) {
     // No memories, MATRON.md or worktree notice: what the chat is, instead.
+    // A people chat goes without the rules for keeping records as well.
     Object.assign(matronMd, { files: [], truncated: false });
-    Object.assign(printCoord, claudeCoordinatorArgs({ basePrompt: trackerLinksNow(BRIDGE_SYSTEM_PROMPT), baseDisallowed: ['AskUserQuestion'], noticesBlock: noticesBlockNow({ coordinator: false }), matronMdBlock: peopleChat ? chatPrompt(peopleChat) : '' }));
+    Object.assign(printCoord, claudeCoordinatorArgs({ basePrompt: trackerLinksNow(peopleChat ? instructionsFor(BRIDGE_PROMPT_FILE, { peopleChat: true }) : BRIDGE_SYSTEM_PROMPT), baseDisallowed: ['AskUserQuestion'], noticesBlock: peopleChat ? '' : noticesBlockNow({ coordinator: false }), matronMdBlock: peopleChat ? chatPrompt(peopleChat) : '' }));
   }
   const args = [
     '--print',
@@ -4480,7 +4483,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   const inChatFolder = CODEX_APP_SERVER && (!!peopleChat || isChatFolder(cwd));
   if (inChatFolder) {
     Object.assign(matronMd, { files: [], truncated: false });
-    Object.assign(codexCoord, codexCoordinatorOptions({ coordinator: false, baseInstructions: trackerLinksNow(CODEX_BRIDGE_PROMPT), baseSandbox: CODEX_SANDBOX_MODE, noticesBlock: noticesBlockNow({ coordinator: false }), matronMdBlock: peopleChat ? chatPrompt(peopleChat) : '' }));
+    Object.assign(codexCoord, codexCoordinatorOptions({ coordinator: false, baseInstructions: trackerLinksNow(peopleChat ? instructionsFor(CODEX_PROMPT_FILE, { peopleChat: true }) : CODEX_BRIDGE_PROMPT), baseSandbox: CODEX_SANDBOX_MODE, noticesBlock: peopleChat ? '' : noticesBlockNow({ coordinator: false }), matronMdBlock: peopleChat ? chatPrompt(peopleChat) : '' }));
   }
   // Shared by the session object below and MATRON_CONVO_ID in the child env.
   const codexJournalConvoId = options.journalConvoId || persisted?.journalConvoId || resumeSessionId || newSessionConvoId();

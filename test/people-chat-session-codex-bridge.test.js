@@ -28,6 +28,8 @@ const said = () => bridge.frames.filter(frame => frame.op === 'publish').map(fra
 const heard = count => vi.waitFor(() => { expect(lines('heard').length).toBeGreaterThanOrEqual(count); return lines('heard'); }, 8000);
 const reported = (...report) => vi.waitFor(() => expect(journal.reports).toContainEqual(report), 8000);
 const setMode = mode => fs.writeFileSync(path.join(bridge.home, 'check-mode'), JSON.stringify(mode));
+// The rules for keeping records, which a people chat goes without.
+const RECORDS = /Run `item_list` at session start|`project_list`|`milestone_post` with|`unseen_mine`|## Things the user needs to read/;
 const PASS = { version: '0.177.1', check: 'pass' };
 
 // The journal's side of one chat.
@@ -113,6 +115,7 @@ describe('the Codex session behind a people chat, in the running bridge', () => 
       expect(launch.config).toMatchObject({ projects: { [folder()]: { trust_level: 'untrusted' } }, project_doc_max_bytes: 0, 'features.hooks': true, 'features.goals': false });
       expect(launch.config.mcp_servers['ask-user'].env.BRIDGE_PEOPLE_CHAT_SESSION).toBe('1');
       expect(launch.developerInstructions).toContain('# Your people chat with Priya');
+      expect(launch.developerInstructions).not.toMatch(RECORDS);
     };
     profile(launches()[0]);
     expect((await start()).result).toEqual({ convo_id: f.convo });
@@ -239,6 +242,10 @@ describe('any other Codex session, in the running bridge', () => {
     expect(Object.keys(ordinary.config).filter(name => /^(?:projects|project_doc_max_bytes|features|hooks|skills|memories)/.test(name))).toEqual([]);
     expect(ordinary.config.mcp_servers['ask-user'].env.BRIDGE_PEOPLE_CHAT_SESSION).toBeUndefined();
     const inside = await other(folder(), 3);
+    for (const { developerInstructions } of [ordinary, inside]) {
+      for (const rule of RECORDS.source.split('|')) expect(developerInstructions).toMatch(new RegExp(rule));
+      expect(developerInstructions).not.toContain('not-in-people-chats');
+    }
     expect(inside.config).toMatchObject({ projects: { [folder()]: { trust_level: 'untrusted' } }, project_doc_max_bytes: 0 });
     expect(inside.config).not.toHaveProperty('hooks');
     expect(inside.developerInstructions).not.toMatch(/PLANTED-WORDS|Your people chat with/);

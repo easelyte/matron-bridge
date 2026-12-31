@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createChatGuard } from '../lib/people-chat-guard.js';
 import { createChatPosts } from '../lib/people-chat-posts.js';
-import { userMessageCause } from '../lib/turn-cause.js';
+import { plainCause, userMessageCause } from '../lib/turn-cause.js';
 
 const ok = (more = {}) => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [], ...more } });
 const LAST = { to: 'only_you', auto: true, why: 'not_posted' };
@@ -121,6 +121,26 @@ describe('chat_post', () => {
       await f.end();
       expect(f.sent().at(-1)).toMatchObject(LAST);
     }
+  });
+});
+
+describe('a turn the bridge starts before the session sleeps', () => {
+  it('leaves nothing in the chat', async () => {
+    const f = setup();
+    await f.post({ text: 'Here it is.' });
+    await f.end();
+    f.begin();
+    f.session.currentTurn = { causes: [plainCause('handoff')] };
+    expect(await f.post({ text: 'The status is up to date.' })).toMatchObject({ status: 409, body: { error: expect.stringMatching(/^Nothing was posted/) } });
+    f.say('Nothing has changed.');
+    await f.end({ causes: f.session.currentTurn.causes });
+    expect(f.sent().map(body => body.text)).toEqual(['Here it is.']);
+  });
+
+  it('answers what the person asks in the middle of it', async () => {
+    const f = setup();
+    f.session.currentTurn = { causes: [plainCause('handoff'), userMessageCause('convo', 7)] };
+    expect((await f.post({ text: 'The small one.' })).status).toBe(200);
   });
 });
 
