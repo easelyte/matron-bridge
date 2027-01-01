@@ -28,8 +28,13 @@ function setup({ reply = () => ok(), background = [], redact, by, elsewhere = fa
     use: tool => guard.check(session, { tool }, level),
     say: text => posts.said(session, text),
     post: input => posts.post(session, input),
-    end(options) { const over = posts.turnEnded(session, options); session.busy = false; return over; },
-    begin: (...ids) => { session.busy = true; open = [...open, ...ids.map(id => ({ id }))]; },
+    end(options) { const over = posts.turnEnded(session, { causes: session.currentTurn?.causes, ...options }); session.busy = false; session.currentTurn = null; return over; },
+    // With a new request somebody asked for the turn; without one it begins by itself.
+    begin: (...ids) => {
+      session.busy = true;
+      open = [...open, ...ids.map(id => ({ id, seq: Number(id.slice(3)) }))];
+      session.currentTurn = ids.length ? { causes: ids.map(id => userMessageCause('convo', Number(id.slice(3)))) } : null;
+    },
     // A turn with requests by their message numbers.
     turn(...seqs) { session.busy = true; session.currentTurn = { causes: [] }; this.joins(...seqs); },
     joins(...seqs) { session.currentTurn.causes.push(...seqs.map(causeOf)); },

@@ -335,9 +335,18 @@ describe('a turn of the Codex session, in the running bridge', () => {
     expect(endsOf('cw_2')).toEqual(['failed']);
   }, 60_000);
 
+  it('sends such a question again when the session is restarted in the middle of the turn', async () => {
+    const f = await unread();
+    f.ask('!restart --force');
+    await vi.waitFor(() => expect(lines('heard')).toEqual([expect.stringContaining('one'), 'two', 'two']), 15_000);
+    await reported('cw_2', 'done');
+    expect(endsOf('cw_2')).toEqual(['done']);
+    expect(journal.posts.at(-1)).toMatchObject({ work_id: 'cw_2', text: 'echo: two', why: 'not_posted' });
+  }, 60_000);
+
   it('takes no question into a turn of another level', async () => {
     const f = await chat({ env: { MATRON_CLAUDE_QUEUE_IN_MATRON: '0' } });
-    for (const [turn, next, ls] of [['open', 'strict', 'deny'], ['careful', 'open', 'goes on']]) {
+    for (const [turn, next, ls] of [['open', 'strict', 'deny'], ['careful', 'open', null]]) {
       const before = lines('heard').length;
       journal.level = turn;
       f.ask('one [[hold]]');
@@ -349,7 +358,8 @@ describe('a turn of the Codex session, in the running bridge', () => {
       expect(lines('heard'), `${next} into ${turn}`).toHaveLength(before + 1);
       f.release();
       await heard(before + 2);
-      expect(await f.guard('Bash', { command: 'ls' })).toBe(ls);
+      // One that isn't closed yet counts as well: `careful` asks first.
+      if (ls) expect(await f.guard('Bash', { command: 'ls' })).toBe(ls);
       f.release();
       await vi.waitFor(async () => expect((await f.session()).busy).toBe(false), 8000);
     }
@@ -746,11 +756,13 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     const steps = ['text("WEB "+typeof tools.web__run+" RUN "+typeof tools.exec_command)', direct, null, 'text("WEB "+typeof tools.web__run)', null, 'text("WEB "+typeof tools.web__run)', null];
     const f = await realChat(n => steps[n - 1]);
     f.put(f.settings, `${f.before}web_search = "live"\n`);
-    for (const [level, count] of [['strict', 3], ['careful', 5], ['open', 7]]) {
+    for (const [level, count, work] of [['strict', 3, 'cw_1'], ['careful', 5, 'cw_2'], ['open', 7, 'cw_3']]) {
       journal.level = level;
       f.ask(`words at ${level}`);
       await vi.waitFor(() => expect(f.requests).toHaveLength(count), 40_000);
       await f.idle();
+      // Until then its level counts for the next turn as well.
+      await reported(work, 'done');
     }
     expect(fs.existsSync(path.join(folder(), 'made'))).toBe(false);
     expect([1, 4, 6].map(at => f.requests[at].match(/WEB \w+(?: RUN \w+)?(?!.*WEB \w)/)?.[0])).toEqual(['WEB undefined RUN undefined', 'WEB undefined', 'WEB function']);

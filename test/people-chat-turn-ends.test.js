@@ -36,7 +36,7 @@ function setup({ patience } = {}) {
       const list = mergeCauses(causes);
       turns.turnBegins(session, [list]);
       Object.assign(session, { busy: true, currentTurn: { causes: list } });
-      work.begun(session, list);
+      work.begun(session, list, causes.map(one => ({ cause: [one] })));
     },
     use: tool => turns.check(session, { tool }),
     post: text => turns.tool(session, '/chat-post', { text }),
@@ -78,18 +78,28 @@ describe('the level of what a turn left running', () => {
   });
 });
 
-it('is the level of its own question once nothing runs, though the last one is still being closed', async () => {
-  const f = setup();
-  f.now.level = 'careful';
-  f.begin(f.ask(1));
-  await f.use('chat_read');
-  f.turns.said(f.session, 'The answer.');
-  f.now.journal = new Promise(() => {});
-  f.end();
-  f.now.level = 'open';
-  f.begin(f.ask(2));
-  expect(await f.turns.levelOf(f.session)).toBe('open');
-  expect(f.work.requests('convo').map(({ id }) => id)).toEqual(['cw_1', 'cw_2']);
+describe('the level of a turn', () => {
+  it('is the strictest of every open question, also of one its causes don\'t name', async () => {
+    const f = setup();
+    f.begin(...Array.from({ length: 9 }, (_, k) => f.ask(k + 1, { level: k === 8 ? 'strict' : 'open' })));
+    expect(f.session.currentTurn.causes.some(({ ref }) => ref === 'convo:9')).toBe(false);
+    expect(await f.turns.levelOf(f.session)).toBe('strict');
+  });
+
+  it('counts the last question as well when that one isn\'t closed yet as it begins', async () => {
+    for (const journal of [null, new Promise(() => {})]) {
+      const f = setup();
+      f.now.level = 'careful';
+      f.begin(f.ask(1));
+      await f.use('chat_read');
+      f.turns.said(f.session, 'The answer.');
+      f.now.journal = journal;
+      f.end();
+      f.now.level = 'open';
+      f.begin(f.ask(2));
+      expect(await f.turns.levelOf(f.session)).toBe('careful');
+    }
+  });
 });
 
 describe('a question asked at another level than the running turn has', () => {
@@ -149,5 +159,68 @@ describe('the marks of a turn that may have left something running', () => {
     f.begin();
     await f.post('It is finished.');
     expect(f.posts.at(-1)).toMatchObject({ text: 'It is finished.', private: true });
+  });
+
+  it('stay in a turn that begins by itself after a private one, whenever its first step comes', async () => {
+    for (const first of ['before', 'after', 'later']) {
+      const f = setup();
+      let look;
+      f.begin(f.ask(1, { level: 'careful' }));
+      await f.use('memory_list');
+      await f.post('To one.');
+      if (first !== 'later') f.now.look = new Promise(resolve => { look = resolve; });
+      f.end();
+      if (first === 'later') await f.rest();
+      f.begin();
+      if (first === 'before') await f.use('chat_read');
+      look?.(false);
+      await f.rest();
+      await f.post('It is finished.');
+      expect(f.posts.at(-1), first).toMatchObject({ text: 'It is finished.', private: true });
+      expect(await f.turns.levelOf(f.session), first).toBe('careful');
+      f.end();
+      // And in the next one of the kind, though this one did nothing else.
+      f.begin();
+      await f.post('One more thing.');
+      expect(f.posts.at(-1), first).toMatchObject({ text: 'One more thing.', private: true });
+      f.end();
+      await f.rest();
+      f.begin(f.ask(2));
+      await f.post('To two.');
+      expect(f.posts.at(-1), first).toMatchObject({ text: 'To two.', private: false });
+    }
+  });
+});
+
+describe('a step that waits while its turn is stopped and another one begins', () => {
+  async function waits(f, step, next) {
+    f.begin(f.ask(1));
+    await f.use('memory_list');
+    await f.post('To one.');
+    let look;
+    f.now.look = new Promise(resolve => { look = resolve; });
+    f.end();
+    f.begin(f.ask(2));
+    const waiting = step();
+    await f.rest();
+    f.turns.stopped(f.session);
+    f.end();
+    f.begin(f.ask(3, next));
+    look(false);
+    return waiting;
+  }
+
+  it('posts nothing, least of all as the answer to the other question', async () => {
+    const f = setup();
+    expect(await waits(f, () => f.post('To two.'), { by: 'peer' })).toMatchObject({ status: 409 });
+    await f.post('To three.');
+    expect(f.posts.map(({ work_id, to, text }) => [work_id, to, text])).toEqual([['cw_1', 'chat', 'To one.'], ['cw_3', 'other_person', 'To three.']]);
+  });
+
+  it('does nothing else, and leaves no mark on that turn', async () => {
+    const f = setup();
+    expect(await waits(f, () => f.use('memory_list'))).toMatchObject({ decision: 'deny' });
+    await f.post('To three.');
+    expect(f.posts.at(-1)).toMatchObject({ work_id: 'cw_3', private: false });
   });
 });

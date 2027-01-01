@@ -18558,6 +18558,8 @@ function killSession(session, signal = 'SIGTERM', { preserveQueue = false } = {}
   if (!session) return;
   session._designLoginWatch?.stop();
   const steerPending = session._codexSteerPending;
+  // What Codex took and never read goes along with the queue.
+  if (preserveQueue && session.peopleChat) chatTurns.replaced(session);
   if (preserveQueue && steerPending?.queued?.length) {
     restoreQueuedBatch(session, steerPending.queued);
     // An auto-steered message has no card of its own yet: give it one before
