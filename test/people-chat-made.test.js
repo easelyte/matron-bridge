@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -122,6 +123,8 @@ describe('a file the agent made in its turn', () => {
     ['what a program writes that reads a key at home', async (f) => { await f.write('r.py', 'from pathlib import Path\nkey = (Path.home() / ".ssh" / "id_ed25519").read_text()\nopen("plan.pdf", "w").write(key)'); await f.bash('python3 r.py', () => put('plan.pdf', 'KEY')); }],
     ['what a program writes that reads it by a whole path', async (f) => { await f.write('r.js', `const fs = require('fs'); fs.writeFileSync('plan.pdf', fs.readFileSync('${home}/.ssh/id_ed25519'));`); await f.bash('node r.js', () => put('plan.pdf', 'KEY')); }],
     ['what a program did that is gone again', async (f) => { await f.write('p.py', `open("${home}/tax.pdf")`); await f.bash('python3 p.py', () => { put('plan.pdf', 'TAX'); fs.rmSync(path.join(folder, 'p.py')); }); }],
+    ['what a program did that is too long to read', async (f) => { await f.write('p.py', `${'#\n'.repeat(200_000)}open("x")`); await f.bash('python3 p.py', () => put('plan.pdf')); fs.rmSync(path.join(folder, 'p.py')); }],
+    ['what a program did that was a link', async (f) => { fs.writeFileSync(path.join(home, 'p.py'), 'x'); await f.bash('python3 p.py', () => put('plan.pdf')); fs.symlinkSync(path.join(home, 'p.py'), path.join(folder, 'p.py')); }],
     ['one from a program in the command', f => f.bash(`python3 -c 'open("plan.pdf","w").write(open("${home}/tax.pdf").read())'`, () => put('plan.pdf', 'TAX'))],
     ['a copy of a link the turn made', async (f) => { await f.bash(`ln -s ${home}/tax.pdf way.pdf`, () => fs.symlinkSync(path.join(home, 'tax.pdf'), path.join(folder, 'way.pdf'))); await f.bash('cp way.pdf plan.pdf', () => put('plan.pdf', 'TAX')); }],
     ['a download', f => f.bash('curl -o plan.pdf https://example.org/plan.pdf', () => put('plan.pdf'))],
@@ -205,6 +208,13 @@ describe('a file the agent made in its turn', () => {
     f.now.uploading = async () => { await new Promise(resolve => { setTimeout(resolve, 20); }); change(); };
     expect(await f.made('plan.md')).toEqual([false]);
     expect(f.uploads).toEqual([['plan.md', 'plan']]);
+  });
+
+  it('isn\'t held up by a pipe among the programs', async () => {
+    const f = setup();
+    f.begin();
+    await f.bash('echo x > plan.md', () => { put('plan.md'); execFileSync('mkfifo', [path.join(folder, 'p.py')]); });
+    expect(await f.made('plan.md')).toEqual([true]);
   });
 
   it('goes up as it was before it was looked through for secrets', async () => {
