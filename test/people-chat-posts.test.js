@@ -34,7 +34,7 @@ function setup({ reply = () => ok(), background = [], redact, by, elsewhere = fa
     turn(...seqs) { session.busy = true; session.currentTurn = { causes: [] }; this.joins(...seqs); },
     joins(...seqs) { session.currentTurn.causes.push(...seqs.map(causeOf)); },
     // The requests the session has begun, in the order they came.
-    asks(...list) { open = list.map(([seq, of]) => ({ id: `cw_${seq}`, seq, by: of })); },
+    asks(...list) { open = list.map(([seq, of, unread]) => ({ id: `cw_${seq}`, seq, by: of, unread })); },
     endTurn(options) { const { causes } = session.currentTurn; const over = this.end({ causes, ...options }); session.currentTurn = null; return over; },
     tied: () => request.mock.calls.map(([, , { body: { work_id, to, text } }]) => [work_id, to, text]),
     commands: () => { open = [{ id: 'cw_1', command: true }]; },
@@ -173,12 +173,11 @@ describe('the request a post answers', () => {
 
   it('is none the agent has not read yet', async () => {
     const f = setup();
-    f.asks([5, ME], [9, ME]);
+    f.asks([5, ME], [9, ME, true]);
     f.turn(5, 9);
-    f.session._chatUnread = new Map([['one', ['convo:9']]]);
     await f.post({ text: 'I am on it.' });
     await f.post({ text: 'First.' });
-    f.session._chatUnread.clear();
+    f.asks([5, ME], [9, ME]);
     await f.post({ text: 'Second.' });
     expect(f.tied().map(([id]) => id)).toEqual(['cw_5', 'cw_5', 'cw_9']);
   });
