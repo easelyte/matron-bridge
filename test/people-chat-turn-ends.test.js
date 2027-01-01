@@ -23,7 +23,7 @@ function setup({ patience } = {}) {
   const session = { busy: false, peopleChat: { chatId: 'pr_1', peer: 'Priya', kind: 'claude' } };
   const convoIdFor = () => 'convo';
   const work = createChatWork({ enabled: true, versions: [2], file: path.join(dir, 'work.json'), request, convoIdFor });
-  const turns = createChatTurns({ work, request, convoIdFor, route: async () => true, routePeer: async () => {}, home: '/home/sam', ...(patience ? { patience } : {}),
+  const turns = createChatTurns({ work, request, convoIdFor, route: async () => true, routePeer: async () => {}, home: '/Users/sam', ...(patience ? { patience } : {}),
     hasBackground: () => now.look ?? Promise.resolve(now.runs), wait: () => new Promise(resolve => { setTimeout(resolve, 2); }) });
   const rest = (ms = 30) => new Promise(resolve => { setTimeout(resolve, ms); });
   const ask = (seq, { by = 'me', level = now.level } = {}) => {
