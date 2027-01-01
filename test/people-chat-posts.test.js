@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createChatGuard } from '../lib/people-chat-guard.js';
 import { createChatPosts } from '../lib/people-chat-posts.js';
-import { plainCause, userMessageCause } from '../lib/turn-cause.js';
+import { cause, plainCause, userMessageCause } from '../lib/turn-cause.js';
 
 const ok = (more = {}) => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [], ...more } });
 const LAST = { to: 'only_you', auto: true, why: 'not_posted' };
@@ -17,6 +17,7 @@ function setup({ reply = () => ok(), background = [], redact, by, elsewhere = fa
   const session = { busy: true, peopleChat: { chatId: 'pr_1', peer: 'Priya', kind: 'claude' } };
   const guard = createChatGuard({ docsOf: async () => [], held: () => posts.heldMarks(session), home: '/Users/sam' });
   const refresh = vi.fn(async () => {});
+  const causeOf = seq => (open.find(one => one.seq === seq).by === 'peer' ? cause('other', `convo:${seq}`) : userMessageCause('convo', seq));
   const posts = createChatPosts({
     guard, refresh, levelOf: async () => level, work, request, convoIdFor: () => 'convo', names: () => ({ me: 'Sam', peer: 'Priya', elsewhere }), log: { warn: vi.fn() },
     hasBackground: vi.fn(async () => background.shift() ?? false), wait: ms => new Promise(resolve => { waits.push({ ms, resolve }); }), ...(redact ? { redact } : {}),
@@ -29,6 +30,13 @@ function setup({ reply = () => ok(), background = [], redact, by, elsewhere = fa
     post: input => posts.post(session, input),
     end(options) { const over = posts.turnEnded(session, options); session.busy = false; return over; },
     begin: (...ids) => { session.busy = true; open = [...open, ...ids.map(id => ({ id }))]; },
+    // A turn with requests by their message numbers.
+    turn(...seqs) { session.busy = true; session.currentTurn = { causes: [] }; this.joins(...seqs); },
+    joins(...seqs) { session.currentTurn.causes.push(...seqs.map(causeOf)); },
+    // The requests the session has begun, in the order they came.
+    asks(...list) { open = list.map(([seq, of]) => ({ id: `cw_${seq}`, seq, by: of })); },
+    endTurn(options) { const { causes } = session.currentTurn; const over = this.end({ causes, ...options }); session.currentTurn = null; return over; },
+    tied: () => request.mock.calls.map(([, , { body: { work_id, to, text } }]) => [work_id, to, text]),
     commands: () => { open = [{ id: 'cw_1', command: true }]; },
     sent: () => request.mock.calls.map(([, , { body }]) => body),
     keys: () => request.mock.calls.map(([, , { idemKey }]) => idemKey),
@@ -136,6 +144,100 @@ describe('chat_post', () => {
       expect(f.sent().at(-1)).toMatchObject(LAST);
     }
   });
+});
+
+describe('the request a post answers', () => {
+  const ME = 'me';
+  it('is the one its turn began with, and then the one that came in the middle', async () => {
+    const f = setup();
+    f.asks([5, ME]);
+    f.turn(5);
+    f.asks([5, ME], [9, ME]);
+    f.joins(9);
+    await f.post({ text: 'First.', to: 'only_you' });
+    await f.post({ text: 'Second.', to: 'only_you' });
+    await f.post({ text: 'And more.' });
+    expect(f.tied()).toEqual([['cw_5', 'only_you', 'First.'], ['cw_9', 'only_you', 'Second.'], ['cw_9', 'chat', 'And more.']]);
+    await f.endTurn();
+    expect(f.ended()).toEqual([[['cw_5', 'cw_9'], 'done']]);
+  });
+
+  it('is another one for each of two posts at once, and the same one after a failure', async () => {
+    const f = setup({ reply: (_body, count) => (count === 1 ? { status: 400, data: {} } : ok()) });
+    f.asks([5, ME], [9, ME]);
+    f.turn(5, 9);
+    await f.post({ text: 'Too long.' });
+    await Promise.all([f.post({ text: 'First.' }), f.post({ text: 'Second.' })]);
+    expect(f.tied().map(([id]) => id)).toEqual(['cw_5', 'cw_5', 'cw_9']);
+  });
+
+  it('is none the agent has not read yet', async () => {
+    const f = setup();
+    f.asks([5, ME], [9, ME]);
+    f.turn(5, 9);
+    f.session._chatUnread = new Map([['one', ['convo:9']]]);
+    await f.post({ text: 'I am on it.' });
+    await f.post({ text: 'First.' });
+    f.session._chatUnread.clear();
+    await f.post({ text: 'Second.' });
+    expect(f.tied().map(([id]) => id)).toEqual(['cw_5', 'cw_5', 'cw_9']);
+  });
+
+  it('is never one of the other person in a turn of its own person, or the other way round', async () => {
+    // 7 came first, but 9 overtook it and left something running.
+    const f = setup({ background: Array(9).fill(true) });
+    f.asks([9, ME]);
+    f.turn(9);
+    f.say('I started it.');
+    void f.endTurn();
+    f.asks([7, 'peer'], [9, ME]);
+    f.turn(7);
+    await f.post({ text: 'Hello Priya.' });
+    void f.endTurn();
+    await vi.waitFor(() => expect(f.ended()).toHaveLength(2));
+    // What its own person asked has its own last words, and its own end.
+    expect(f.tied()).toEqual([['cw_7', 'other_person', 'Hello Priya.'], ['cw_9', 'only_you', 'I started it.']]);
+    expect(f.ended()).toEqual(expect.arrayContaining([[['cw_7'], 'done'], [['cw_9'], 'done']]));
+
+    const typed = setup({ background: Array(9).fill(true) });
+    typed.asks([7, 'peer']);
+    typed.turn(7);
+    typed.say('Working on it.');
+    void typed.endTurn();
+    typed.session.busy = true;
+    typed.session.currentTurn = { causes: [userMessageCause('convo', 11)] };
+    await typed.post({ text: 'As you typed here.' });
+    expect(typed.tied()).toEqual([[null, 'chat', 'As you typed here.']]);
+    void typed.endTurn();
+    await vi.waitFor(() => expect(typed.ended()).toEqual([[['cw_7'], 'done']]));
+    expect(typed.tied().at(-1)).toEqual(['cw_7', 'only_you', 'Working on it.']);
+
+    // One that goes on later stays open.
+    const later = setup();
+    later.asks([5, ME]);
+    later.turn(5);
+    later.say('Usage limit reached');
+    await later.endTurn({ failed: true, goesOn: true });
+    later.asks([5, ME], [7, 'peer']);
+    later.turn(7);
+    await later.post({ text: 'Hello Priya.' });
+    await later.endTurn();
+    expect(later.ended()).toEqual([[['cw_7'], 'done']]);
+    later.turn();
+    await later.post({ text: 'The answer.' });
+    await later.endTurn();
+    expect(later.tied()).toEqual([['cw_7', 'other_person', 'Hello Priya.'], ['cw_5', 'chat', 'The answer.']]);
+    expect(later.ended().at(-1)).toEqual([['cw_5'], 'done']);
+  });
+});
+
+it('says why a post stays with its person when the agent wanted that', async () => {
+  const f = setup({ reply: () => ok({ shown_to: 'only_you' }) });
+  await f.post({ text: 'For you.', to: 'only_you' });
+  expect(f.sent()[0]).toMatchObject({ private: false, why: 'asked', used: [] });
+  await f.use('memory_list');
+  await f.post({ text: 'Also for you.', to: 'only_you' });
+  expect(f.sent()[1]).toMatchObject({ private: true, why: 'private', used: [{ kind: 'memories' }] });
 });
 
 describe('a turn the bridge starts before the session sleeps', () => {

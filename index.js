@@ -4693,6 +4693,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     session.leftRunning = codexChat.watchBackground(codex, command => { void chatTurns.check(session, { tool: 'other', cwd, command }).catch(() => {}); });
     session.nameConnector = codexChat.connectorNames(codex);
     session.allowedCalls = codexChat.allowedCalls();
+    codex.on('item', ({ item }) => { if (item.type === 'userMessage') chatTurns.settled(session, item.clientId); });
     codexChat.watchStop(codex, () => { permissionRegistry.withdraw(roomId); session.allowedCalls.clear(); });
     codex.on('turn-refused', reason => { session._codexTurnRefusal = chatPlanted(peopleChat) ?? codexChat.refusedWords(reason); });
   }
@@ -9153,8 +9154,11 @@ function flushQueue(session, queued, releaseSnapshot = null) {
     };
     let blocks = session.foreignTurn ? plainBlocks : planQueueFlush(queued, agentBlocks).blocks;
     if (session.peopleChat) blocks = chatTurns.withApart(blocks, queued.map(entry => entry?.cause));
-    void session.codex.steer(blocks).then(sent => {
+    const unread = session.peopleChat ? randomUUID() : null;
+    if (unread) chatTurns.steered(session, unread, steerCauses);
+    void session.codex.steer(blocks, ...(unread ? [unread] : [])).then(sent => {
       session._codexSteerPending = false;
+      if (unread && !sent) chatTurns.settled(session, unread);
       if (!session.alive || sessions.get(session.roomId) !== session) {
         // The replacement session may still hold these entries (restart with
         // preserveQueue); only clean up ones nobody retains.

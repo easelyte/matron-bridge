@@ -258,6 +258,45 @@ describe('a turn of the Codex session, in the running bridge', () => {
     ]);
   }, 60_000);
 
+  it('answers two questions that waited one after the other, and the other person\'s apart from them', async () => {
+    const f = await chat();
+    f.ask('zero [[hold]]');
+    await heard(1);
+    f.ask('one [[hold]]');
+    f.ask('two');
+    f.ask('three [[hold]]', { by: 'peer' });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    f.release();
+    await heard(2);
+    await f.post('To one.');
+    await f.post('To two.');
+    f.release();
+    await reported('cw_3', 'done');
+    await heard(3);
+    await f.post('To three.');
+    f.release();
+    await reported('cw_4', 'done');
+    expect(journal.posts.filter(({ auto }) => !auto).map(({ work_id, text, to }) => [work_id, text, to])).toEqual([
+      ['cw_2', 'To one.', 'chat'], ['cw_3', 'To two.', 'chat'], ['cw_4', 'To three.', 'other_person'],
+    ]);
+  }, 60_000);
+
+  it('answers a question from the middle of a turn only once Codex has read it', async () => {
+    const f = await chat({ env: { MATRON_CLAUDE_QUEUE_IN_MATRON: '0' } });
+    f.ask('one [[hold]]');
+    await heard(1);
+    await f.post('I am on it.');
+    f.ask('two');
+    await reported('cw_2', 'started');
+    await f.post('To one.');
+    f.release('read');
+    await vi.waitFor(() => expect(fs.existsSync(path.join(bridge.home, 'read'))).toBe(false), 8000);
+    await vi.waitFor(async () => { await f.post('To two.'); expect(journal.posts.at(-1).work_id).toBe('cw_2'); }, 8000);
+    f.release();
+    await reported('cw_2', 'done');
+    expect(journal.posts.slice(0, 2).map(({ work_id, text }) => [work_id, text])).toEqual([['cw_1', 'I am on it.'], ['cw_1', 'To one.']]);
+  }, 60_000);
+
   it.each([['its own', '[[empty]]'], ['a sub-agent\'s', '[[empty 1]]']])('stops when a step ran without the guard: %s', async (_whose, mark) => {
     const f = await chat();
     f.ask('one [[steps]]');
@@ -649,10 +688,12 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     const steps = ['text("WEB "+typeof tools.web__run+" RUN "+typeof tools.exec_command)', direct, null, 'text("WEB "+typeof tools.web__run)', null, 'text("WEB "+typeof tools.web__run)', null];
     const f = await realChat(n => steps[n - 1]);
     f.put(f.settings, `${f.before}web_search = "live"\n`);
-    for (const [level, count] of [['strict', 3], ['careful', 5], ['open', 7]]) {
+    for (const [level, count, work] of [['strict', 3, 'cw_1'], ['careful', 5, 'cw_2'], ['open', 7, 'cw_3']]) {
       journal.level = level;
       f.ask(`words at ${level}`);
       await vi.waitFor(() => expect(f.requests).toHaveLength(count), 40_000);
+      // Until then its level counts for the next turn as well.
+      await reported(work, 'done');
       await f.idle();
     }
     expect(fs.existsSync(path.join(folder(), 'made'))).toBe(false);
