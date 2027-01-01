@@ -69,6 +69,11 @@ sink dirs at boot — staleness is measured from a session's newest run activity
 long-lived but still-active session is not pruned. Override the retention window
 with `MATRON_CODEX_SINK_RETENTION_MS` (default 7 days).
 
+A run the live view knows about holds a bridge restart until it ends, even when
+it was started detached or its chat has ended. It stops holding once it is eight
+hours old or has written nothing for two hours. With the live view off, the
+bridge cannot see detached runs, and a restart may cut them off.
+
 Before Codex events are durably published, the bridge redacts assignment values
 whose keys look secret (for example, `DATABASE_PASSWORD=...` or
 `"API_TOKEN": "..."`) and drops recognizable raw environment dumps as an

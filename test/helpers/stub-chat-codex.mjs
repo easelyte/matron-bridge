@@ -7,6 +7,7 @@
 // runs one that can't start, or with [[hold]] is stopped, [[steps]] runs one of
 // its own and one of a sub-agent, next to a web search no hook sees, and
 // [[ask {...}]] asks about a connector's call as Codex does after the hook.
+// What is steered into a turn is read once a file named `read` is there.
 // A file named `hook-empty` stands for an emptied hook of the guard: it lets
 // every call through and asks nobody. [[empty]] and [[empty 1]] make it before
 // the first or the second of the [[steps]].
@@ -190,7 +191,16 @@ export async function runChatCodex(dir) {
       setImmediate(() => { event('turn/started', { threadId: thread.id, turn: { id: current } }); void run(current, text, additionalContext); });
       return { turn: { id: current } };
     },
-    'turn/steer': ({ input, additionalContext = {} }) => { hear(input.map(block => block.text).join('\n'), additionalContext); return { turnId: turn }; },
+    'turn/steer': ({ input, additionalContext = {}, clientUserMessageId: clientId }) => {
+      hear(input.map(block => block.text).join('\n'), additionalContext);
+      const current = turn;
+      void (async () => {
+        while (turn === current && !fs.existsSync(path.join(dir, 'read'))) await wait(20);
+        if (turn === current) said(current, 'item/started', item('userMessage', { clientId }));
+        fs.rmSync(path.join(dir, 'read'), { force: true });
+      })();
+      return { turnId: current };
+    },
     'thread/backgroundTerminals/clean': ({ threadId }) => { note('cleaned', threadId === thread.id); return {}; },
     'turn/interrupt': ({ turnId }) => { setImmediate(() => { stopping(); end(turnId, 'interrupted'); }); return {}; },
   };

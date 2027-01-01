@@ -715,7 +715,7 @@ describe('the refs are wired to the reply event and nowhere else', () => {
   it('index.js puts them on the reply\'s payload and passes them nowhere else', () => {
     const lines = index.split('\n').filter((l) => NAMES.test(l) && !/^\s*\/\//.test(l));
     expect(lines.map((l) => l.trim()).sort()).toEqual([
-      "import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, replyRelayedFor, userMessageCause, itemCause, plainCause, noteInputRead, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn, takesUp } from './lib/turn-cause.js';",
+      "import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, replyRelayedFor, userMessageCause, itemCause, plainCause, isPeerRequest, noteInputRead, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn, takesUp } from './lib/turn-cause.js';",
       'answered: (roomId, refs) => agentRooms.noteAnswered(roomId, key, refs),',
       "debug('relayedForReply failed:', e?.message);",
       'flushingRelayedFor = null;',

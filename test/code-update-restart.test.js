@@ -297,8 +297,8 @@ describe('createCodeUpdateWatcher — a landed update', () => {
     expect(state.restarts).toEqual([]);
     // Six hours of waiting: a warning at 30, 60, … 360 min, none before.
     expect(state.warn).toHaveLength(12);
-    expect(state.warn[0]).toMatch(/still waiting to restart onto bbbbbbb: 1 session\(s\) with work in flight \(a turn, background job or subagent\) for 30 min; work holds are age-capped/);
-    expect(state.warn[11]).toMatch(/work in flight \(a turn, background job or subagent\) for 360 min/);
+    expect(state.warn[0]).toMatch(/still waiting to restart onto bbbbbbb: 1 session\(s\) with work in flight \(a turn, background job, subagent or Codex run\) for 30 min; work holds are age-capped/);
+    expect(state.warn[11]).toMatch(/work in flight \(a turn, background job, subagent or Codex run\) for 360 min/);
     // The moment the turn ends, it goes.
     state.busy = 0;
     state.now = T0 + 361 * 60_000;

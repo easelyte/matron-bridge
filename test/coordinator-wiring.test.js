@@ -218,7 +218,7 @@ describe('live coordinator events — occupied but not busy (fix round 2)', () =
     const fn = body('function flushQueue(session, queued, releaseSnapshot = null) {', '\nfunction ');
     const dueAt = fn.indexOf('if (session._coordinatorPending && coordinatorRoleRespawnDue(session)) {');
     expect(dueAt).toBeGreaterThan(-1);
-    expect(dueAt).toBeLessThan(fn.indexOf('session.codex.steer(blocks)'));
+    expect(dueAt).toBeLessThan(fn.indexOf('session.codex.steer(blocks'));
     expect(dueAt).toBeLessThan(fn.indexOf('dispatchMergedFlush(session, queued)'));
   });
 

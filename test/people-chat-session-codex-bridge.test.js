@@ -258,6 +258,113 @@ describe('a turn of the Codex session, in the running bridge', () => {
     ]);
   }, 60_000);
 
+  it('answers two questions that waited one after the other, and the other person\'s apart from them', async () => {
+    const f = await chat();
+    f.ask('zero [[hold]]');
+    await heard(1);
+    f.ask('one [[hold]]');
+    f.ask('two');
+    f.ask('three [[hold]]', { by: 'peer' });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    f.release();
+    await heard(2);
+    await f.post('To one.');
+    await f.post('To two.');
+    f.release();
+    await reported('cw_3', 'done');
+    await heard(3);
+    await f.post('To three.');
+    f.release();
+    await reported('cw_4', 'done');
+    expect(journal.posts.filter(({ auto }) => !auto).map(({ work_id, text, to }) => [work_id, text, to])).toEqual([
+      ['cw_2', 'To one.', 'chat'], ['cw_3', 'To two.', 'chat'], ['cw_4', 'To three.', 'other_person'],
+    ]);
+  }, 60_000);
+
+  it('answers a question from the middle of a turn only once Codex has read it', async () => {
+    const f = await chat({ env: { MATRON_CLAUDE_QUEUE_IN_MATRON: '0' } });
+    f.ask('one [[hold]]');
+    await heard(1);
+    await f.post('I am on it.');
+    f.ask('two');
+    await reported('cw_2', 'started');
+    await f.post('To one.');
+    f.release('read');
+    await vi.waitFor(() => expect(fs.existsSync(path.join(bridge.home, 'read'))).toBe(false), 8000);
+    await vi.waitFor(async () => { await f.post('To two.'); expect(journal.posts.at(-1).work_id).toBe('cw_2'); }, 8000);
+    f.release();
+    await reported('cw_2', 'done');
+    expect(journal.posts.slice(0, 2).map(({ work_id, text }) => [work_id, text])).toEqual([['cw_1', 'I am on it.'], ['cw_1', 'To one.']]);
+  }, 60_000);
+
+  // A question that Codex took into the running turn, and never read.
+  const unread = async (mark = '') => {
+    const f = await chat({ env: { MATRON_CLAUDE_QUEUE_IN_MATRON: '0' } });
+    f.ask(`one [[hold]] ${mark}`);
+    await heard(1);
+    await f.post('To one.');
+    f.ask('two');
+    await reported('cw_2', 'started');
+    return f;
+  };
+  const endsOf = id => journal.reports.filter(([work, state]) => work === id && state !== 'started').map(([, state]) => state);
+
+  it('has a turn of its own for a question the last one never read', async () => {
+    const f = await unread('[[error]]');
+    f.release();
+    await vi.waitFor(() => expect(lines('heard')).toEqual([expect.stringContaining('one'), 'two', 'two']), 8000);
+    await reported('cw_2', 'done');
+    expect(endsOf('cw_2')).toEqual(['done']);
+    expect(journal.posts.at(-1)).toMatchObject({ work_id: 'cw_2', text: 'echo: two', why: 'not_posted' });
+  }, 60_000);
+
+  it('says that such a question has no answer when its person stopped the turn', async () => {
+    const f = await unread();
+    f.ask('!esc');
+    await reported('cw_2', 'no_answer');
+    expect(endsOf('cw_2')).toEqual(['no_answer']);
+    expect(lines('heard')).toHaveLength(2);
+  }, 60_000);
+
+  it('says that such a question is lost after a restart, which carries on with the other one', async () => {
+    await unread();
+    await restart();
+    await reported('cw_2', 'failed');
+    await vi.waitFor(() => expect(lines('heard')).toHaveLength(3), 30_000);
+    await reported('cw_1', 'done');
+    expect(endsOf('cw_2')).toEqual(['failed']);
+  }, 60_000);
+
+  it('sends such a question again when the session is restarted in the middle of the turn', async () => {
+    const f = await unread();
+    f.ask('!restart --force');
+    await vi.waitFor(() => expect(lines('heard')).toEqual([expect.stringContaining('one'), 'two', 'two']), 15_000);
+    await reported('cw_2', 'done');
+    expect(endsOf('cw_2')).toEqual(['done']);
+    expect(journal.posts.at(-1)).toMatchObject({ work_id: 'cw_2', text: 'echo: two', why: 'not_posted' });
+  }, 60_000);
+
+  it('takes no question into a turn of another level', async () => {
+    const f = await chat({ env: { MATRON_CLAUDE_QUEUE_IN_MATRON: '0' } });
+    for (const [turn, next, ls] of [['open', 'strict', 'deny'], ['careful', 'open', null]]) {
+      const before = lines('heard').length;
+      journal.level = turn;
+      f.ask('one [[hold]]');
+      await heard(before + 1);
+      await f.guard('mcp__ask-user__chat_read');
+      journal.level = next;
+      f.ask('two [[hold]]');
+      await new Promise(resolve => setTimeout(resolve, 700));
+      expect(lines('heard'), `${next} into ${turn}`).toHaveLength(before + 1);
+      f.release();
+      await heard(before + 2);
+      // One that isn't closed yet counts as well: `careful` asks first.
+      if (ls) expect(await f.guard('Bash', { command: 'ls' })).toBe(ls);
+      f.release();
+      await vi.waitFor(async () => expect((await f.session()).busy).toBe(false), 8000);
+    }
+  }, 60_000);
+
   it.each([['its own', '[[empty]]'], ['a sub-agent\'s', '[[empty 1]]']])('stops when a step ran without the guard: %s', async (_whose, mark) => {
     const f = await chat();
     f.ask('one [[steps]]');
@@ -686,11 +793,13 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     const steps = ['text("WEB "+typeof tools.web__run+" RUN "+typeof tools.exec_command)', direct, null, 'text("WEB "+typeof tools.web__run)', null, 'text("WEB "+typeof tools.web__run)', null];
     const f = await realChat(n => steps[n - 1]);
     f.put(f.settings, `${f.before}web_search = "live"\n`);
-    for (const [level, count] of [['strict', 3], ['careful', 5], ['open', 7]]) {
+    for (const [level, count, work] of [['strict', 3, 'cw_1'], ['careful', 5, 'cw_2'], ['open', 7, 'cw_3']]) {
       journal.level = level;
       f.ask(`words at ${level}`);
       await vi.waitFor(() => expect(f.requests).toHaveLength(count), 40_000);
       await f.idle();
+      // Until then its level counts for the next turn as well.
+      await reported(work, 'done');
     }
     expect(fs.existsSync(path.join(folder(), 'made'))).toBe(false);
     expect([1, 4, 6].map(at => f.requests[at].match(/WEB \w+(?: RUN \w+)?(?!.*WEB \w)/)?.[0])).toEqual(['WEB undefined RUN undefined', 'WEB undefined', 'WEB function']);

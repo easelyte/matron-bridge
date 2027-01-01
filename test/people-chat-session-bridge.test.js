@@ -1000,6 +1000,22 @@ describe('the guard of a people chat, in the running bridge', () => {
     expect(records()[0].peopleChat.marked).toEqual({ doc_1: memories });
   }, 60_000);
 
+  it('gives a question that waited behind a private one no marks of it, however long the look at what runs takes', async () => {
+    const f = await chat({ postTimeoutMs: 8000 });
+    fs.writeFileSync(path.join(bridge.home, 'bin/ps'), '#!/bin/sh\nsleep 1.5\nexec /usr/bin/ps "$@"\n', { mode: 0o755 });
+    f.ask('one [[hold]]');
+    await heard(1);
+    await f.guard('mcp__ask-user__memory_get', { name: 'x' });
+    await f.tool('/chat-post', { text: 'To one.' });
+    f.ask('two [[hold]]');
+    await new Promise(resolve => setTimeout(resolve, 500));
+    f.release();
+    await heard(2);
+    await f.tool('/chat-post', { text: 'To two.' });
+    expect(journal.posts.map(post => [post.text, post.used])).toEqual([['To one.', memories], ['To two.', []]]);
+    f.release();
+  }, 60_000);
+
   it('keeps the marks of a turn that began while an earlier one had something running', async () => {
     const f = await chat();
     f.ask('look it up and run the export [[background]] [[hold]]');

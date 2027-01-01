@@ -7,6 +7,7 @@ import { hasInflightInput } from '../lib/inflight-input.js';
 // Execute the restart holder decision without booting the bridge.
 const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
 const now = 1_700_000_000_000;
+const noCodexRuns = { forSession: () => [], all: () => [] };
 
 function functionSource(name) {
   const start = index.indexOf(`function ${name}(`);
@@ -14,18 +15,18 @@ function functionSource(name) {
   return index.slice(start, index.indexOf('\n}\n', start) + 3);
 }
 
-const sessionWorkHold = new Function('workHold', 'liveWorkChildren', 'sessionChildPid', 'MCP_SERVER_SIGNATURES', `
+const sessionWorkHold = new Function('workHold', 'liveWorkChildren', 'sessionChildPid', 'MCP_SERVER_SIGNATURES', 'codexOpenRuns', `
   ${functionSource('sessionWorkHold')}
   return sessionWorkHold;
-`)(workHold, liveWorkChildren, () => null, []);
+`)(workHold, liveWorkChildren, () => null, [], noCodexRuns);
 
 function holders(session, unreadable) {
   const table = unreadable ? Object.assign([], { unreadable: true }) : [];
-  const make = new Function('sessions', 'readProcessTable', 'handoffIdleSince', 'sessionWorkHold', 'workHold', 'debug', 'Date', 'hasInflightInput', `
+  const make = new Function('sessions', 'readProcessTable', 'handoffIdleSince', 'sessionWorkHold', 'workHold', 'debug', 'Date', 'hasInflightInput', 'codexOpenRuns', `
     ${functionSource('sessionsHoldingRestart')}
     return sessionsHoldingRestart();
   `);
-  return make(new Map([['room', session]]), () => table, handoffIdleSince, sessionWorkHold, workHold, () => {}, { now: () => now }, hasInflightInput).holders;
+  return make(new Map([['room', session]]), () => table, handoffIdleSince, sessionWorkHold, workHold, () => {}, { now: () => now }, hasInflightInput, noCodexRuns).holders;
 }
 
 describe('a pending answer holds a bridge update or requested restart', () => {

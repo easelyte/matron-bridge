@@ -223,7 +223,8 @@ import {
   setupCodexWatcherForSession,
 } from './lib/codex-watcher-setup.js';
 import { createClaudeAvailability } from './lib/claude-paths.js';
-import { detectCodexBinary, launchWithCodexSinkEnv, pruneStaleCodexSinks, removeCodexSinkForSession } from './lib/codex-paths.js';
+import { codexSinksRoot, detectCodexBinary, launchWithCodexSinkEnv, pruneStaleCodexSinks, removeCodexSinkForSession } from './lib/codex-paths.js';
+import { createCodexOpenRuns } from './lib/codex-open-runs.js';
 import { hookEntry } from './lib/hook-command.js';
 import { liveLogDir, liveLogPath as liveLogPathFor, openOwnLiveLog } from './lib/live-log-dir.js';
 import { killProcessTree } from './lib/process-kill.js';
@@ -243,7 +244,7 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, replyRelayedFor, userMessageCause, itemCause, plainCause, noteInputRead, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn, takesUp } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, replyRelayedFor, userMessageCause, itemCause, plainCause, isPeerRequest, noteInputRead, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn, takesUp } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
@@ -923,6 +924,8 @@ const MCP_SERVER_SIGNATURES = mcpServerSignatures(
       // Whether or not a secret is stored yet, so a later one is still recognised.
       secrets: { has: () => true, fileFor: (n) => MCP_SECRET_STORE.fileFor(n) } }).config.mcpServers)),
 );
+// Codex runs still going, detached ones included (lib/codex-open-runs.js).
+const codexOpenRuns = createCodexOpenRuns({ root: codexSinksRoot() });
 // Drop (and warn about) any machine default that names an extra no config block
 // defines. buildMcpServers would silently ignore it at spawn time, so filtering
 // here keeps /start and /restart from advertising an extra that never loads.
@@ -1911,7 +1914,10 @@ const chatTurns = createChatTurns({
   // Its folder, what was downloaded for it, and what the CLI saved of it.
   ownFolders: session => [session.workdir, sessionDownloadDir(session, { mkdir: false }), sessionTranscriptPath(session.claudeSessionId, session.workdir)?.replace(/\.jsonl$/, '')].filter(Boolean),
   placeOf: session => ({ folder: path.join(chatsRoot(), session.peopleChat.chatId), received: sessionDownloadDir(session, { mkdir: false }) }),
-  hasBackground: async session => sessionHasBackgroundWork(session, await readProcessTableAsync()),
+  // What is known at once comes first: something may end while the table is read.
+  hasBackground: async session => sessionHasBackgroundWork(session, Object.assign([], { unreadable: true }))
+    || (!session.leftRunning && sessionHasBackgroundWork(session, await readProcessTableAsync())),
+  requeue: (session, entries) => requeueUnread(session, entries),
 });
 // A document the agent of a people chat made or changed may be private; one
 // whose save wasn't confirmed counts as changed. A save is a step of the
@@ -4704,6 +4710,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     });
     session.nameConnector = codexChat.connectorNames(codex);
     session.allowedCalls = codexChat.allowedCalls();
+    codex.on('item', ({ item }) => { if (item.type === 'userMessage') chatTurns.read(session, item.clientId); });
     codexChat.watchStop(codex, () => { permissionRegistry.withdraw(roomId); session.allowedCalls.clear(); });
     codex.on('turn-refused', reason => { session._codexTurnRefusal = chatPlanted(peopleChat) ?? codexChat.refusedWords(reason); });
   }
@@ -6533,13 +6540,18 @@ function teardownSubagentTracking(session) {
   // Use the same visualization gate as watcher setup, even if setup failed.
   // Remove once per session object, and never while another live session
   // owns the same id: teardown runs again from the old process's close event,
-  // which can land after a resume has recreated the sink.
+  // which can land after a resume has recreated the sink. A run that is still
+  // open keeps its record, the only thing that makes it hold a restart; it is
+  // not marked removed, so the close event's teardown takes the sink if the
+  // run ended with the process (else pruneStaleCodexSinks does, at a later boot).
   const vizEnv = session.codexSpawnEnv || process.env;
   if (vizEnv.MATRON_CODEX_VIZ === '1' && session.claudeSessionId && !session._codexSinkRemoved) {
-    session._codexSinkRemoved = true;
     const resumed = [...sessions.values()].some(
       (other) => other !== session && other.alive !== false && other.claudeSessionId === session.claudeSessionId);
-    if (!resumed) removeCodexSinkForSession(session.claudeSessionId);
+    if (resumed || !codexOpenRuns.inUse(session.claudeSessionId)) {
+      session._codexSinkRemoved = true;
+      if (!resumed) removeCodexSinkForSession(session.claudeSessionId);
+    }
   }
   if (session.subagentConvos) {
     session.subagentConvos.finishAll();
@@ -8859,6 +8871,14 @@ function restoreQueuedBatch(session, queued) {
   return at;
 }
 
+// Messages a running Codex turn took and never read, for the next one. They
+// had their cards: the placeholders keep the other cards at their messages.
+function requeueUnread(session, queued) {
+  const at = restoreQueuedBatch(session, queued);
+  const notifications = session.queueNotifications || [];
+  session.queueNotifications = [...notifications.slice(0, at), ...queued.map(() => ({})), ...notifications.slice(at)];
+}
+
 // The plain text of a batch made only of single text blocks and the user's
 // media entries (judged by their caption), or null: anything else is never
 // steered.
@@ -9120,7 +9140,10 @@ function flushQueue(session, queued, releaseSnapshot = null) {
   // into it, the turn would no longer count as the user's.
   if (ownTurnMustWait(session, queued)) {
     restore();
-    journalPublishNotice(journalConvoIdFor(session), session.peopleChat
+    const peers = session.peopleChat?.by === 'peer' || queued.some(entry => isPeerRequest(entry?.cause));
+    journalPublishNotice(journalConvoIdFor(session), session.peopleChat && !peers
+      ? '⏳ That waits for the running turn to end: what your agent may do here has changed since it began.'
+      : session.peopleChat
       ? `⏳ That waits for the running turn to end. What you ask and a request from ${session.peopleChat.peer} never share a turn.`
       : '⏳ That reply waits for the running turn to end, so that it starts a turn of its own.');
     return false;
@@ -9160,8 +9183,11 @@ function flushQueue(session, queued, releaseSnapshot = null) {
     };
     let blocks = session.foreignTurn ? plainBlocks : planQueueFlush(queued, agentBlocks).blocks;
     if (session.peopleChat) blocks = chatTurns.withApart(blocks, queued.map(entry => entry?.cause));
-    void session.codex.steer(blocks).then(sent => {
+    const unread = session.peopleChat ? randomUUID() : null;
+    if (unread) chatTurns.steered(session, unread, queued, steerCauses);
+    void session.codex.steer(blocks, ...(unread ? [unread] : [])).then(taken => {
       session._codexSteerPending = false;
+      const sent = unread ? chatTurns.took(session, unread, taken) : taken;
       if (!session.alive || sessions.get(session.roomId) !== session) {
         // The replacement session may still hold these entries (restart with
         // preserveQueue); only clean up ones nobody retains.
@@ -9179,7 +9205,7 @@ function flushQueue(session, queued, releaseSnapshot = null) {
         commitDispatchedUserTurn(session, plainBlocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n'), null);
         if (mirrorText) journalPublishUserItem(session, 'publishText', { body: mirrorText, from: 'user' });
         for (const entry of queued) for (const payload of pendingMediaMirror(entry)) journalMirrorUserMedia(session, payload);
-        chatWork.begun(session, steerCauses, queued);
+        chatWork.begun(session, steerCauses, queued, { unread: !!unread && chatTurns.isUnread(session, unread) });
         finalizeSentQueue(snapshot.convoId, snapshot.entries);
         session.queueNotifications = (session.queueNotifications || []).filter(n => !notifications.includes(n));
         // An item reply that went straight in never had a queued card: tell
@@ -13611,17 +13637,22 @@ async function restartGateHoldReason() {
   return codeUpdateWatcher?.gateHoldReason ?? null;
 }
 
-// The live sessions that hold a restart back right now: mid-turn, a live
-// background work child, a running subagent, a pending answer, or input queued
-// for delivery (including a message or media frame still being delivered, before
-// busy is set). Background work, subagents, pending answers and queued input
-// use the idle reaper's age cap; a running turn never does. One process-table
-// read per call, shared by every live session. `unreadable` reports a failed
-// `ps`: the verdict then rests on in-memory signals alone.
+// What holds a restart back right now: live sessions that are mid-turn, or
+// have a live background work child, a running subagent, an open Codex run, a
+// pending answer, or input queued for delivery (including a message or media
+// frame still being delivered, before busy is set). All but a running turn use
+// the idle reaper's age cap; Codex runs have caps of their own. One
+// process-table read per call, shared by every live session. `unreadable`
+// reports a failed `ps`, or a Codex record folder that could not be listed: the
+// verdict then rests on the other signals alone, and work may be missing.
+// An open Codex run holds even when its chat is gone (stopped, reaped, reset):
+// it still dies with the bridge's service. Such a holder has no session.
 function sessionsHoldingRestart() {
   const live = [...sessions.values()].filter(s => s.alive);
-  if (!live.length) return { holders: [], unreadable: false };
-  const table = readProcessTable();
+  const table = live.length ? readProcessTable() : [];
+  // One scan for the whole decision, so a run that appears meanwhile is not
+  // missed by one half of it and discarded by the other.
+  const openRuns = codexOpenRuns.all();
   const now = Date.now();
   const holders = [];
   for (const s of live) {
@@ -13629,19 +13660,25 @@ function sessionsHoldingRestart() {
     const awaitingAnswer = !!(s.pendingInteractivePrompt || s.pendingUnclassifiedPrompt || s.waitingForAnswer);
     const queuedInput = (s.queuedMessages?.length > 0) || (s._resumeOutbox?.length > 0) || !!s._awaitingInputReady
       || hasInflightInput(s);
+    const codexRuns = openRuns.filter(r => r.sessionId === s.claudeSessionId).length;
     // A quiet tool call can outlast the age cap without ending its turn.
-    // Subagent tracking and queued input survive a failed ps read.
+    // Subagent tracking, Codex runs and queued input survive a failed ps read.
     const hold = s.busy
       ? { reason: 'turn in progress' }
       : table.unreadable
-        ? workHold({ subagentCount: s.subagentConvos?.runningCount() ?? 0, idleSince: last, now, awaitingAnswer, queuedInput })
-        : sessionWorkHold(s, last, now, table, { awaitingAnswer, queuedInput });
+        ? workHold({ subagentCount: s.subagentConvos?.runningCount() ?? 0, codexRuns, idleSince: last, now, awaitingAnswer, queuedInput })
+        : sessionWorkHold(s, last, now, table, { awaitingAnswer, queuedInput, codexRuns });
     if (hold) {
       holders.push({ session: s, reason: hold.reason });
       debug(`[code-update] ${s.roomId} holds the update: ${hold.reason}`);
     }
   }
-  return { holders, unreadable: !!table.unreadable };
+  // The runs of a live chat were counted above.
+  const liveIds = new Set(live.map(s => s.claudeSessionId));
+  const orphans = openRuns.filter(r => !liveIds.has(r.sessionId)).length;
+  const orphanHold = workHold({ codexRuns: orphans, idleSince: now, now });
+  if (orphanHold) holders.push({ session: null, reason: orphanHold.reason });
+  return { holders, unreadable: !!(table.unreadable || openRuns.unreadable), codexRuns: openRuns.length };
 }
 
 // Restart onto new code by itself — lib/code-update-restart.js has the
@@ -18553,6 +18590,8 @@ function killSession(session, signal = 'SIGTERM', { preserveQueue = false } = {}
   if (!session) return;
   session._designLoginWatch?.stop();
   const steerPending = session._codexSteerPending;
+  // What Codex took and never read goes along with the queue.
+  if (preserveQueue && session.peopleChat) chatTurns.replaced(session);
   if (preserveQueue && steerPending?.queued?.length) {
     restoreQueuedBatch(session, steerPending.queued);
     // An auto-steered message has no card of its own yet: give it one before
@@ -18645,16 +18684,16 @@ function readProcessTable() {
 
 // {reason} when this session has work in flight (a turn running, or a live
 // descendant of its claude process that is not one of its configured MCP
-// servers — a tool call, a background task — or a running subagent),
-// null when the idle clock
-// should rule. See lib/work-hold.js.
-function sessionWorkHold(session, last, now, table, { awaitingAnswer = false, queuedInput = false } = {}) {
+// servers — a tool call, a background task — or a running subagent, or an
+// open Codex run), null when the idle clock should rule. See lib/work-hold.js.
+function sessionWorkHold(session, last, now, table, { awaitingAnswer = false, queuedInput = false, codexRuns = codexOpenRuns.forSession(session.claudeSessionId).length } = {}) {
   return workHold({
     busy: !!session.busy,
     children: liveWorkChildren(sessionChildPid(session), table, MCP_SERVER_SIGNATURES),
     idleSince: last,
     now,
     subagentCount: session.subagentConvos?.runningCount() ?? 0,
+    codexRuns,
     awaitingAnswer,
     queuedInput,
   });
@@ -18684,11 +18723,11 @@ function readProcessTableAsync() {
   });
 }
 
-// Whether work outlives the turn that just ended: a live background child or a
-// running subagent, by the same rule that holds a restart or the idle reaper
-// (sessionWorkHold, with the turn itself left out: it is the thing that just
-// ended). An unreadable process table falls back to the in-memory subagent
-// count, as sessionsHoldingRestart does.
+// Whether work outlives the turn that just ended: a live background child, a
+// running subagent or an open Codex run, by the same rule that holds a restart
+// or the idle reaper (sessionWorkHold, with the turn itself left out: it is the
+// thing that just ended). An unreadable process table falls back to the
+// subagent and Codex run counts, as sessionsHoldingRestart does.
 // `idleSince` is the session's last activity (default: now, at a turn end), so
 // the sweep applies the same eight-hour cap as the reaper and the update restart.
 function sessionHasBackgroundWork(session, table, idleSince = Date.now()) {
@@ -18696,7 +18735,7 @@ function sessionHasBackgroundWork(session, table, idleSince = Date.now()) {
   try {
     const now = Date.now();
     const hold = table.unreadable
-      ? workHold({ subagentCount: session.subagentConvos?.runningCount() ?? 0, idleSince, now })
+      ? workHold({ subagentCount: session.subagentConvos?.runningCount() ?? 0, codexRuns: codexOpenRuns.forSession(session.claudeSessionId).length, idleSince, now })
       : sessionWorkHold(Object.create(session, { busy: { value: false } }), idleSince, now, table);
     return !!hold;
   } catch {

@@ -248,8 +248,34 @@ describe('bridgeRestartResponse', () => {
     const { watcher } = harness({ head: { sha: OLD, at: 0 }, busy: 1 });
     const r = await bridgeRestartResponse({ method: 'GET', watcher, holds: () => ({ holders, unreadable: false }), gateHold: async () => 'deploy window' });
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ requested: null, holders: [{ roomId: '!r1', reason: 'turn in progress' }], unreadable: false, gate: 'deploy window' });
+    expect(r.body).toEqual({ requested: null, holders: [{ roomId: '!r1', reason: 'turn in progress' }], unreadable: false, gate: 'deploy window', codexRuns: 0 });
     expect(watcher.requested).toBeNull();
+  });
+
+  it('counts the open Codex runs in the dry run and in the answer to a request', async () => {
+    const { watcher } = harness({ head: { sha: OLD, at: 0 } });
+    const args = { watcher, holds: () => ({ holders: [], unreadable: false, codexRuns: 3 }) };
+    expect((await bridgeRestartResponse({ ...args, method: 'GET' })).body.codexRuns).toBe(3);
+    const post = await bridgeRestartResponse({ ...args, method: 'POST' });
+    expect(post.status).toBe(202);
+    expect(post.body.codexRuns).toBe(3);
+  });
+
+  it('still counts them for a GET when the watcher is not running, and only there', async () => {
+    const args = { watcher: null, holds: () => ({ holders: [], unreadable: false, codexRuns: 2 }) };
+    const get = await bridgeRestartResponse({ ...args, method: 'GET' });
+    expect(get.status).toBe(409);
+    expect(get.body).toEqual({ error: expect.stringMatching(/watcher is not running/), codexRuns: 2, unreadable: false });
+    const blind = await bridgeRestartResponse({ method: 'GET', watcher: null, holds: () => ({ holders: [], unreadable: true, codexRuns: 0 }) });
+    expect(blind.body).toMatchObject({ codexRuns: 0, unreadable: true });
+    expect((await bridgeRestartResponse({ ...args, method: 'POST' })).body).not.toHaveProperty('codexRuns');
+  });
+
+  it('reports no room for a holder whose chat is gone', async () => {
+    const { watcher } = harness({ head: { sha: OLD, at: 0 } });
+    const holds = () => ({ holders: [{ session: null, reason: '1 Codex run still open' }], unreadable: false });
+    expect((await bridgeRestartResponse({ method: 'GET', watcher, holds })).body.holders)
+      .toEqual([{ roomId: null, reason: '1 Codex run still open' }]);
   });
 
   it('POST requests with the reason, DELETE cancels', async () => {

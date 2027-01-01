@@ -391,7 +391,9 @@ describe('the level of a turn', () => {
     f.begin(MINE); expect(await f.bash()).toBe('deny'); void f.end();
     f.begin(MINE); expect(await f.bash()).toBe('deny');
     f.level.chat = 'open'; expect(await f.bash()).toBe('deny'); void f.end();
-    // One that begins by itself has no words.
+    // One that begins by itself has no words, and comes of the one before it.
+    f.session.busy = true; expect(await f.bash()).toBe('deny'); void f.end();
+    f.begin(MINE); expect(await f.bash()).toBe('allow'); void f.end();
     f.session.busy = true; expect(await f.bash()).toBe('allow');
     f.level.chat = 'careful'; void f.end(); f.begin(MINE); expect(await f.bash()).toBe('ask');
     // Nobody saw the end of that one.
