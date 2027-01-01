@@ -265,7 +265,7 @@ describe('index.js wiring', () => {
     expect(index).toMatch(/const pollRoom = permissionRegistry\.roomOf\(permId\);\s*const entry = permissionRegistry\.read\(permId\);\s*notePermissionHook\(pollRoom, \{ answered: entry\?\.answered === true, polled: true \}\);/);
     const post = index.slice(index.indexOf("url.pathname === '/permission-request'"), index.indexOf("url.pathname === '/send-attachment'"));
     expect(post).toMatch(/notePermissionHook\(roomId, \{ answered: outcome\.kind === 'allow' \|\| outcome\.kind === 'deny' \}\);\s*if \(outcome\.kind === 'allow'\)/);
-    expect([...post.matchAll(/notePermissionHook\(roomId, \{ answered: true \}\);/g)]).toHaveLength(2);
+    expect([...post.matchAll(/notePermissionHook\(roomId, \{ answered: true \}\);/g)]).toHaveLength(3);
   });
 
   it('keeps keystrokes out of the screen while a hidden dialog may be up', () => {

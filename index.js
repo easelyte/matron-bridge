@@ -287,10 +287,10 @@ import { chatWorkFeatures, createChatWork } from './lib/chat-work.js';
 import { createPeopleChatBridge, isPeopleChatApiPath, isPeopleChatConversation, isPeopleChatToken, peopleChatFeatures, peopleChatRoomFrame, peopleChatRouteError, peopleChatRuntime, peopleChatWorkEnabled } from './lib/people-chat-bridge.js';
 import { signInCodexPeopleChat } from './lib/people-chat-codex.js';
 import { plantedWords } from './lib/people-chat-planted.js';
-import { chatPrompt, chatRestartWords, chatsRoot, chatTitle, endChatFolder, instructionsFor, isChatFolder, LEVELS_FEATURE, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
-import { claudeCall, ranCalls } from './lib/people-chat-call-claude.js';
+import { chatPrompt, chatRestartWords, chatsRoot, chatTitle, endChatFolder, instructionsFor, isChatFolder, LEVELS_FEATURE, LIMITS_FEATURE, openChatFolder, peopleChatSessionKind, readChatStart, SESSION_FEATURES, sweepChatFolders } from './lib/people-chat-session.js';
+import { claudeCall, ranCalls, recentCalls, subAgents } from './lib/people-chat-call-claude.js';
 import { codexCall } from './lib/people-chat-call-codex.js';
-import { createTrackerShares } from './lib/people-chat-tracker.js';
+import { createItemHere, createTrackerShares } from './lib/people-chat-tracker.js';
 import { createChatFiles } from './lib/people-chat-files.js';
 import { agentName } from './lib/people-chat-guard.js';
 import { createStepWatch } from './lib/people-chat-protected.js';
@@ -1903,6 +1903,9 @@ const chatTurns = createChatTurns({
     voiceWords: (...args) => journalMediaRouter.voiceWords(...args),
     uploadMedia: (file) => journalPublisher.uploadMedia(file),
   }),
+  itemHere: createItemHere({
+    request: createJournalRequester({ baseUrl: journalHttpBase, token: _journalToken }), convoIdFor: journalConvoIdFor,
+  }),
   trackerShared: createTrackerShares({
     request: createJournalRequester({ baseUrl: journalHttpBase, token: _journalToken }),
     currentMission: (session) => missionsHandlers.resolveMission(session, journalConvoIdFor(session)),
@@ -1951,7 +1954,15 @@ function routeChatRequest(session, text, options) {
 const CHAT_CHECKS = { claude: createStartCheck, codex: codexChat.createStartCheck };
 const CHAT_CALLS = { claude: claudeCall, codex: codexCall };
 const CHAT_OUTCOMES = { claude: turnOutcome, codex: event => ({ failed: !!event.is_error }) };
-const checkChatCall = async (session, call) => chatTurns.check(session, session.nameConnector ? await session.nameConnector(call) : call);
+const checkChatCall = async (session, call) => chatTurns.check(session, session.nameConnector ? await session.nameConnector(call)
+  : call?.what === 'message' && session.subAgents?.has(call) ? { ...call, toOwn: true } : call);
+// A step that no hook could stop: its person allows less since the turn began.
+function endCodexChatTurn(session) {
+  if (!session.busy || session._codexInterrupted) return;
+  session._codexInterrupted = true;
+  if (!session.codex?.interrupt('SIGINT')) { session._codexInterrupted = false; return; }
+  journalPublishNotice(journalConvoIdFor(session), 'Stopped: this chat allows less since the turn began. Ask again to go on.');
+}
 const chatStartCheck = CHAT_CHECKS[CHAT_SESSION_KIND ?? 'claude']({
   file: path.join(bridgeStateDir(), 'people-chat-session-check.json'),
   onChange: () => journalPublisher.refreshFeatures(),
@@ -1963,7 +1974,8 @@ const chatMayStart = chat => chat.kind === CHAT_SESSION_KIND && chatStartCheck.p
 // instructions: looked at before every start (lib/people-chat-planted.js).
 const chatPlanted = ({ chatId }) => (chatId && fs.existsSync(path.join(chatsRoot(), chatId)) ? plantedWords(path.join(chatsRoot(), chatId), { home: os.homedir() }) : null);
 const chatSessionsChecked = () => (CHAT_SESSION_KIND === null ? null : chatStartCheck.ensure());
-const chatSessionHelloFeatures = () => (CHAT_SESSION_KIND !== null && chatStartCheck.offers() && RAW_MCP_CONFIG.mcpServers?.['ask-user']?.command ? [SESSION_FEATURES[CHAT_SESSION_KIND], LEVELS_FEATURE] : []);
+const chatSessionHelloFeatures = () => (CHAT_SESSION_KIND !== null && chatStartCheck.offers() && RAW_MCP_CONFIG.mcpServers?.['ask-user']?.command ? [SESSION_FEATURES[CHAT_SESSION_KIND], LEVELS_FEATURE, LIMITS_FEATURE] : []);
+const CHAT_NOT_NOW = 'This chat doesn\'t allow this now.';
 const CHAT_NOT_CHECKED = 'Your agent for this chat can\'t start safely with the installed CLI. A newer version may help.';
 const CHAT_MOVED = 'Your agent for this chat is another one on this computer now. Write to it in the chat with the other person.';
 const chatCantStart = chat => (chat.kind !== CHAT_SESSION_KIND && CHAT_SESSION_KIND !== null ? CHAT_MOVED : chatPlanted(chat) ?? CHAT_NOT_CHECKED);
@@ -4480,7 +4492,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
   // Subagent activity is surfaced on demand: notifyTaskStarted() runs when
   // the parent's stream emits a Task tool_use. The watcher object is cheap
   // to construct; it doesn't poll until the first Task fires.
-  if (peopleChat) session.stepWatch = watchChatSteps(session);
+  if (peopleChat) Object.assign(session, { stepWatch: watchChatSteps(session), subAgents: subAgents(), chatCalls: recentCalls() });
   sessions.set(roomId, session);
   // A plan item restored with this session may belong to a hook that died
   // with the old process (lib/plan-approval-items.js reconcileRestored).
@@ -4598,7 +4610,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     }), { coordinator: options.coordinator === true, appServer: CODEX_APP_SERVER }),
     coordinator: options.coordinator === true,
     config: codexMcp.config,
-    ...(inChatFolder ? { profile: codexChat.chatProfile({ cwd, ...(peopleChat ? { ensure: async () => await chatStartCheck.ensure() ?? chatPlanted(peopleChat), webAsks: async () => await chatTurns.levelOf(session) !== 'open', guard: { hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) } } : {}) }) } : {}),
+    ...(inChatFolder ? { profile: codexChat.chatProfile({ cwd, ...(peopleChat ? { ensure: async () => await chatStartCheck.ensure() ?? chatPlanted(peopleChat), asks: async () => (await chatTurns.limitsNow(session)).own !== 'anything', guard: { hooksDir: path.join(__dirname, 'hooks'), apiPort: API_PORT, roomId, apiHeaderFile: apiHeaderFileFor(roomId) } } : {}) }) } : {}),
     // The sandbox is that of the person's other chats.
     ...(peopleChat ? { approvalPolicy: codexChat.START_OPTIONS.approvalPolicy } : {}),
   });
@@ -4690,10 +4702,12 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   });
 
   if (peopleChat) {
-    session.stepWatch = watchChatSteps(session);
+    Object.assign(session, { stepWatch: watchChatSteps(session), chatCalls: recentCalls() });
     codexChat.watchSteps(codex, ids => session.stepWatch.ran(ids));
-    // What is typed into a running command counts as a command.
-    session.leftRunning = codexChat.watchBackground(codex, command => { void chatTurns.check(session, { tool: 'other', cwd, command }).catch(() => {}); });
+    // No hook is asked about these, so one that isn't allowed any more ends the turn.
+    session.leftRunning = codexChat.watchBackground(codex, step => {
+      chatTurns.mayGoOn(session, { tool: 'other', cwd, ...step }).catch(() => false).then((may) => { if (!may) endCodexChatTurn(session); });
+    });
     session.nameConnector = codexChat.connectorNames(codex);
     session.allowedCalls = codexChat.allowedCalls();
     codex.on('item', ({ item }) => { if (item.type === 'userMessage') chatTurns.read(session, item.clientId); });
@@ -6714,6 +6728,7 @@ function handleClaudeEvent(session, event) {
   // turn working. The store debounces to once a minute and no-ops when no
   // marker exists, so this is cheap on every event.
   if (session.stepWatch && !session.stepWatch.ran(ranCalls(event))) return;
+  session.subAgents?.note(event);
   inflightMarker.touch(journalConvoIdFor(session));
 
   // A subagent's event riding the parent's stdout (parent_tool_use_id /
@@ -16637,13 +16652,21 @@ const apiServer = createServer(async (req, res) => {
     const pollRoom = permissionRegistry.roomOf(permId);
     const entry = permissionRegistry.read(permId);
     notePermissionHook(pollRoom, { answered: entry?.answered === true, polled: true });
-    if (!entry) {
+    // The Yes may come long after the question: what the chat allows now counts.
+    let reply = entry;
+    const late = entry?.behavior === 'allow' ? permissionRegistry.callOf(permId) : null;
+    if (late) {
+      const now = sessions.get(pollRoom)?.peopleChat ? await checkChatCall(sessions.get(pollRoom), late) : { decision: 'deny' };
+      if (now.offline) reply = permissionRegistry.putOff(permId);
+      else if (now.decision === 'deny') reply = { ...entry, behavior: 'deny', message: now.reason ?? CHAT_NOT_NOW };
+    }
+    if (!reply) {
       res.writeHead(404);
       res.end(JSON.stringify({ error: 'Permission request not found' }));
       return;
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(entry));
+    res.end(JSON.stringify(reply));
     return;
   }
 
@@ -16902,6 +16925,7 @@ const apiServer = createServer(async (req, res) => {
       if (url.pathname === '/people-chat-check') {
         const checked = sessions.get(data.roomId);
         checked?.stepWatch?.asked(data.id);
+        checked?.chatCalls?.set(data.id, data.call);
         const answer = checked?.peopleChat ? await checkChatCall(checked, data.call) : null;
         res.writeHead(answer ? 200 : 404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(answer ?? { error: 'No people chat session for roomId' }));
@@ -17031,7 +17055,7 @@ const apiServer = createServer(async (req, res) => {
         res.end(JSON.stringify(check.body));
         return;
       } else if (url.pathname === '/permission-request') {
-        const { roomId, toolName, input } = data;
+        const { roomId, toolName, input, toolUseId } = data;
         if (!roomId || typeof toolName !== 'string' || toolName === '') {
           res.writeHead(400);
           res.end(JSON.stringify({ error: 'roomId and toolName are required' }));
@@ -17056,7 +17080,15 @@ const apiServer = createServer(async (req, res) => {
           toolName,
         });
         // In a people chat some calls are the person's to allow every time.
-        const chatGuard = permSession.peopleChat ? await checkChatCall(permSession, CHAT_CALLS[permSession.peopleChat.kind]({ tool_name: toolName, tool_input: input })) : null;
+        // The hook knows more of the call: its folder, and whether it is a sub-agent's.
+        const chatCall = permSession.peopleChat ? permSession.chatCalls?.get(toolUseId) ?? CHAT_CALLS[permSession.peopleChat.kind]({ tool_name: toolName, tool_input: input, cwd: permSession.workdir }) : null;
+        const chatGuard = permSession.peopleChat ? await checkChatCall(permSession, chatCall) : null;
+        if (chatGuard?.decision === 'deny') {
+          notePermissionHook(roomId, { answered: true });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ behavior: 'deny', message: chatGuard.reason ?? CHAT_NOT_NOW }));
+          return;
+        }
         const chatAsks = !!chatGuard && chatGuard.decision !== 'allow';
         if (chatAsks && outcome.kind === 'allow') outcome.kind = 'card';
         // An interactive session's hook (lib/permission-hook-cover.js): an
@@ -17085,7 +17117,7 @@ const apiServer = createServer(async (req, res) => {
           res.end(JSON.stringify({ behavior: 'deny', message: inputRefusal }));
           return;
         }
-        const { id: permRequestId } = permissionRegistry.create({ roomId, toolName, ...(permSession.allowedCalls ? { input } : {}) });
+        const { id: permRequestId } = permissionRegistry.create({ roomId, toolName, ...(permSession.allowedCalls ? { input } : {}), call: chatCall });
         const card = renderPermissionCard({ toolName, input, ...(permSession.peopleChat ? { who: agentName(permSession.peopleChat.kind) } : {}) });
         if (chatGuard?.question) Object.assign(card, { plain: chatGuard.question, permission: { tool: toolName, input: chatGuard.question } });
         const { buttons: permBtns, mode: permMode } = permissionButtons(permRequestId, toolName, { always: !chatAsks });

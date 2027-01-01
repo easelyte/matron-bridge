@@ -440,6 +440,22 @@ describe('createPermissionRegistry', () => {
     expect(reg.size()).toBe(0);
   });
 
+  it('an answer that can\'t be used yet is kept as long as the hook asks', () => {
+    const { reg, t } = mkReg();
+    const { id } = reg.create({ roomId: 'r', toolName: 'Bash' });
+    reg.answer(id, 'allow', 'r');
+    const [grace] = t.handles();
+    reg.read(id);
+    expect(reg.putOff(id)).toEqual({ answered: false });
+    // The hook still waits, and the grace window begins again.
+    expect(reg.waitingFor('r')).toBe(1);
+    expect(t.count()).toBe(1);
+    expect(t.handles()[0]).not.toBe(grace);
+    expect(reg.read(id)).toMatchObject({ answered: true, behavior: 'allow' });
+    reg.cancel(id);
+    expect(reg.putOff(id)).toBeNull();
+  });
+
   it('cancel removes a pending entry and its timer', () => {
     const { reg, t } = mkReg();
     const { id } = reg.create({ roomId: 'r', toolName: 'Bash' });

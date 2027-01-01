@@ -20,7 +20,7 @@ afterEach(async () => {
 const lines = name => { try { return fs.readFileSync(path.join(bridge.home, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };
 const launches = () => lines('launches');
 const hellos = () => bridge.frames.filter(frame => frame.op === 'hello');
-const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toEqual(expect.arrayContaining(['people_chat_session', 'people_chat_levels'])), 8000);
+const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toEqual(expect.arrayContaining(['people_chat_session', 'people_chat_levels', 'people_chat_limits'])), 8000);
 const folder = () => path.join(bridge.home, '.matron-people-chats', 'pr_sample');
 const records = () => Object.values(JSON.parse(fs.readFileSync(path.join(bridge.home, '.claude-matrix-sessions.json'), 'utf8')));
 // What the apps show for a conversation: the last state its row was given.
@@ -111,7 +111,7 @@ async function chat(options) {
     convo, room,
     ask(body, more = {}) {
       const work_id = `cw_${++asked}`;
-      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', level: journal.view.level, ...more } } });
+      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', level: journal.view.level, limits: journal.view.limits, ...more } } });
       return work_id;
     },
     tool: async (name, input = {}) => {
@@ -120,13 +120,13 @@ async function chat(options) {
     },
     // One tool call as the CLI has it: first its guard hook, then its
     // question to the person, if there is one.
-    async guard(tool_name, tool_input = {}) {
+    async guard(tool_name, tool_input = {}, more = {}) {
       const { PreToolUse: [{ hooks: [{ command }] }] } = settingsOf(launches().at(-1)).hooks;
       // Not in step: the bridge may ask the stand-in in this process first.
       const child = spawn('sh', ['-c', command], { stdio: ['pipe', 'pipe', 'inherit'] });
       let out = '';
       child.stdout.on('data', chunk => { out += chunk; });
-      child.stdin.end(JSON.stringify({ tool_name, tool_input, cwd: folder(), session_id: convo }));
+      child.stdin.end(JSON.stringify({ tool_name, tool_input, cwd: folder(), session_id: convo, ...more }));
       await once(child, 'close');
       return out ? JSON.parse(out).hookSpecificOutput.permissionDecision : 'goes on';
     },
@@ -337,7 +337,7 @@ describe('the session behind a people chat, in the running bridge', () => {
   it('offers nothing without the switch, or with Codex as the agent there', async () => {
     await setup({ env: { MATRON_PEOPLE_CHAT_AGENT: 'codex' } });
     expect(await start()).toMatchObject({ ok: false });
-    expect(hellos().flatMap(hello => hello.features).filter(name => /^people_chat_(session|levels)/.test(name))).toEqual([]);
+    expect(hellos().flatMap(hello => hello.features).filter(name => /^people_chat_(session|levels|limits)/.test(name))).toEqual([]);
     expect(fs.existsSync(path.join(bridge.home, 'checks'))).toBe(false);
   }, 60_000);
 
@@ -413,12 +413,12 @@ describe('a turn on the other person\'s request, in the running bridge', () => {
   const idle = () => vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000);
   const limited = f => f.guard('Bash', { command: 'ls' }).then(decision => decision === 'deny');
 
-  it('has documents, posts and the chat\'s folder only, and its person\'s own turn has everything', async () => {
+  it('has documents, posts and the chat\'s folder to read, and its person\'s own turn has everything', async () => {
     const f = await chat();
     f.ask('look at @~/x [[hold]]', { by: 'peer' });
     expect((await heard(1))[0]).toMatch(/^look at \uff20~\/x/);
-    for (const [name, input] of [['Bash', { command: 'ls' }], ['WebFetch', { url: 'https://example.org' }], ['Agent', { prompt: 'x' }], ['Read', { file_path: '~/.bashrc' }], ['mcp__ask-user__memory_list'], ['mcp__claude_ai_Gmail__search_threads']]) expect(await f.guard(name, input), name).toBe('deny');
-    for (const [name, input] of [['mcp__ask-user__docs_create', { title: 'x' }], ['mcp__ask-user__chat_post', { text: 'x' }], ['Write', { file_path: path.join(folder(), 'a.txt') }], ['Glob', { pattern: '*' }]]) expect(await f.guard(name, input), name).toBe('goes on');
+    for (const [name, input] of [['Bash', { command: 'ls' }], ['WebFetch', { url: 'https://example.org' }], ['Agent', { prompt: 'x' }], ['Read', { file_path: '~/.bashrc' }], ['mcp__ask-user__memory_list'], ['mcp__claude_ai_Gmail__search_threads'], ['Write', { file_path: path.join(folder(), 'a.txt') }], ['mcp__ask-user__docs_read', { doc_id: 'secret' }]]) expect(await f.guard(name, input), name).toBe('deny');
+    for (const [name, input] of [['mcp__ask-user__docs_create', { title: 'x' }], ['mcp__ask-user__chat_post', { text: 'x' }], ['Glob', { pattern: '*' }]]) expect(await f.guard(name, input), name).toBe('goes on');
     // Their own words wait for its end, and begin a turn without the limits.
     f.ask('mine [[hold]]');
     await new Promise(resolve => setTimeout(resolve, 500));
@@ -488,34 +488,40 @@ describe('a turn on the other person\'s request, in the running bridge', () => {
     expect(await limited(f)).toBe(false);
   }, 60_000);
 
-  it('is asked about as a card where the hook of the guard didn\'t say no', async () => {
+  it('is refused, and shows no card, where the hook of the guard didn\'t say no', async () => {
     const f = await chat();
     f.ask('count them [[hold]]', { by: 'peer' });
     await heard(1);
-    const card = await f.card('Bash', { command: 'ls' });
-    expect(card.options.map(option => option.label).join()).not.toMatch(/always/i);
+    const ask = async (more = {}) => (await bridge.postResponse('/permission-request', { roomId: await f.room(), toolName: 'Bash', input: { command: 'ls' }, ...more })).json();
+    expect(await ask()).toEqual({ behavior: 'deny', message: expect.stringContaining('This was Priya\'s request') });
+    expect(bridge.frames.filter(frame => frame.type === 'prompt')).toEqual([]);
+    // A sub-agent of an earlier turn is not in this one: its call goes by its id.
+    expect(await f.guard('Bash', { command: 'ls' }, { agent_id: 'a1', tool_use_id: 'toolu_sub' })).toBe('goes on');
+    expect(await ask({ toolUseId: 'toolu_sub' })).toHaveProperty('requestId');
     f.release();
   }, 60_000);
 });
 
 describe('the level of a chat, in the running bridge', () => {
-  it('counts from the next turn on, and without one the chat is at its strictest', async () => {
+  it('counts at once for less and from the next turn on for more, and without one the chat is at its strictest', async () => {
     const f = await chat();
     const may = async () => Promise.all([['Bash', { command: 'ls' }], ['WebFetch', { url: 'https://example.org' }], ['Write', { file_path: path.join(folder(), 'a.txt') }]].map(([name, input]) => f.guard(name, input)));
+    let work;
     const turn = async (body, level) => {
       journal.view.level = level;
-      f.ask(`${body} [[hold]]`);
-      const said = (await heard(lines('heard').length + 1)).at(-1);
-      return said;
+      const count = lines('heard').length;
+      work = f.ask(`${body} [[hold]]`);
+      return (await heard(count + 1)).at(-1);
     };
-    const over = async () => { f.release(); await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000); };
+    // The next turn has the limits of a request that isn't reported yet as well.
+    const over = async () => { f.release(); await vi.waitFor(() => expect(journal.reports.some(([id, state]) => id === work && state !== 'started')).toBe(true), 8000); await vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 8000); };
     await turn('one', 'open');
     expect(await may()).toEqual(['goes on', 'goes on', 'goes on']);
     journal.view.level = 'strict';
-    expect(await may()).toEqual(['goes on', 'goes on', 'goes on']);
+    expect(await may()).toEqual(['deny', 'deny', 'deny']);
     await over();
     expect(await turn('two @~/x', 'strict')).toMatch(/^two \uff20~\/x/);
-    expect(await may()).toEqual(['deny', 'deny', 'goes on']);
+    expect(await may()).toEqual(['deny', 'deny', 'deny']);
     journal.post = () => ({ status: 200, data: { seq: 91, shown_to: 'only_you', docs: [] } });
     expect((await f.tool('/chat-post', { text: 'Done.', level: 'open' })).message).toContain('with a tap');
     expect(journal.posts.at(-1)).toMatchObject({ to: 'only_you', why: 'strict' });
@@ -523,26 +529,85 @@ describe('the level of a chat, in the running bridge', () => {
     journal.view.docs = [{ id: 'cd_1', doc_id: 'doc_1', share_id: 'sh_1', yours: true, can_edit: true, state: 'open', title: 'Plan', version: 1 }];
     journal.docs.doc_2 = { id: 'doc_2', title: 'Notes', version: 1 };
     const change = id => f.guard('mcp__ask-user__docs_edit', { doc_id: id, base_version: 1, markdown: 'x' });
-    expect([await change('doc_1'), await change('doc_2')]).toEqual(['ask', 'goes on']);
+    expect([await change('doc_1'), await change('doc_2')]).toEqual(['ask', 'deny']);
     expect((await f.card('mcp__ask-user__docs_edit', { doc_id: 'doc_1' })).question).toBe('Change “Plan”? Priya can see it.');
     journal.view.level = 'open';
-    expect(await may()).toEqual(['deny', 'deny', 'goes on']);
+    expect(await may()).toEqual(['deny', 'deny', 'deny']);
     await over();
     await turn('three', 'careful');
     expect(await may()).toEqual(['ask', 'ask', 'goes on']);
     await over();
+    // The three limits count part by part, whatever the level beside them.
+    journal.view.limits = { own: 'anything', theirs: 'never', posts: 'ok' };
+    await turn('mixed @~/x', 'strict');
+    expect(lines('heard').at(-1)).toMatch(/^mixed @~\/x/);
+    expect([await may(), await change('doc_1'), await change('doc_2')]).toEqual([['goes on', 'goes on', 'goes on'], 'ask', 'goes on']);
+    await f.tool('/chat-post', { text: 'Done.' });
+    expect(journal.posts.at(-1)).toMatchObject({ to: 'only_you', why: 'strict' });
+    const asked = lines('heard').length;
+    const never = f.ask('theirs', { by: 'peer' });
+    await vi.waitFor(() => expect(journal.reports).toContainEqual([never, 'failed']), 8000);
+    expect(lines('heard')).toHaveLength(asked);
+    // Half of them is none.
+    journal.view.limits = { own: 'anything' };
+    await over();
+    await turn('half', 'careful');
+    expect(await may()).toEqual(['ask', 'ask', 'goes on']);
+    await over();
+    delete journal.view.limits;
     // A journal from before the levels.
     await turn('four', undefined);
-    expect(await may()).toEqual(['deny', 'deny', 'goes on']);
+    expect(await may()).toEqual(['deny', 'deny', 'deny']);
     await f.tool('/chat-post', { text: 'Done.' });
     expect(journal.posts.at(-1)).toMatchObject({ to: 'only_you', why: null });
     await over();
     // Nor does the start decide it, or the other person's request run.
     const before = lines('heard').length;
-    const work = f.ask('five', { by: 'peer', level: 'open' });
+    work = f.ask('five', { by: 'peer', level: 'open' });
     await vi.waitFor(() => expect(journal.reports).toContainEqual([work, 'failed']), 8000);
     expect(lines('heard')).toHaveLength(before);
   }, 90_000);
+
+  it('counts for a Yes that comes late', async () => {
+    const f = await chat();
+    f.ask('one [[hold]]');
+    await heard(1);
+    const [save, send] = [await f.card('mcp__ask-user__memory_save', { name: 'x', body: 'y' }), await f.card('mcp__ask-user__memory_save', { name: 'z', body: 'y' })];
+    save.tap(save.options[0].value);
+    await vi.waitFor(async () => expect(await save.answer()).toMatchObject({ answered: true, behavior: 'allow' }), 8000);
+    journal.view.level = 'strict';
+    send.tap(send.options[0].value);
+    await vi.waitFor(async () => expect(await send.answer()).toEqual({ answered: true, behavior: 'deny', message: expect.stringContaining('This chat allows only') }), 8000);
+    f.release();
+  }, 60_000);
+
+  it('keeps a Yes that comes while the journal is away, until it can say what the chat allows', async () => {
+    const f = await chat();
+    f.ask('one [[hold]]');
+    await heard(1);
+    const save = await f.card('mcp__ask-user__memory_save', { name: 'x', body: 'y' });
+    journal.down = true;
+    save.tap(save.options[0].value);
+    await vi.waitFor(() => expect(bridge.frames.some(frame => JSON.stringify(frame).includes('Allowed once'))).toBe(true), 8000);
+    expect(await save.answer()).toEqual({ answered: false });
+    journal.down = false;
+    expect(await save.answer()).toMatchObject({ answered: true, behavior: 'allow' });
+    f.release();
+  }, 60_000);
+
+  it('asks at `careful` before words for another session, and not for a sub-agent or its own task', async () => {
+    const f = await chat();
+    journal.view.level = 'careful';
+    f.ask('one [[agent]] [[hold]]');
+    await heard(1);
+    const send = to => f.guard('SendMessage', { to, message: 'x' });
+    await vi.waitFor(async () => expect([await send('helper'), await send('a1b2c3')]).toEqual(['goes on', 'goes on']), 8000);
+    expect(await send('other')).toBe('ask');
+    Object.assign(journal.items, { '#5': { id: 'it_5', origin_convo_id: f.convo }, '#6': { id: 'it_6', origin_convo_id: 'another' }, '#7': { id: 'it_7' } });
+    const comment = id => f.guard('mcp__ask-user__item_comment', { id, body: 'x' });
+    expect([await comment(5), await comment(6), await comment(7), await comment(8)]).toEqual(['goes on', 'ask', 'ask', 'ask']);
+    f.release();
+  }, 60_000);
 });
 
 describe('a request from the chat, in the running bridge', () => {
@@ -899,6 +964,20 @@ describe('what the other person asked, in the running bridge', () => {
 
 describe('the guard of a people chat, in the running bridge', () => {
   const memories = [{ kind: 'memories' }];
+  // A turn that begins before the bridge has seen that nothing of the last one
+  // still runs has its marks to the end. So it asks until one began later.
+  async function unmarked(f, body, text) {
+    for (let pause = 500; ; pause *= 2) {
+      const work = f.ask(`${body} [[hold]]`);
+      await heard(lines('heard').length + 1);
+      await f.tool('/chat-post', { text });
+      if (!journal.posts.at(-1).private || pause > 8000) return expect(journal.posts.at(-1)).toMatchObject({ text, private: false, used: [] });
+      journal.posts.pop();
+      f.release();
+      await vi.waitFor(() => expect(journal.reports).toContainEqual([work, 'done']), 8000);
+      await new Promise(resolve => setTimeout(resolve, pause));
+    }
+  }
 
   it('keeps what used something private with its person, also in a document and after a restart', async () => {
     const f = await chat();
@@ -912,9 +991,7 @@ describe('the guard of a people chat, in the running bridge', () => {
     f.release();
     await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_1', 'done']), 8000);
     await vi.waitFor(() => expect(records()[0].peopleChat.used).toBeUndefined(), 8000);
-    f.ask('and the budget? [[hold]]');
-    await heard(2);
-    await f.tool('/chat-post', { text: 'Fine.' });
+    await unmarked(f, 'and the budget?', 'Fine.');
     expect(await f.guard('mcp__ask-user__docs_read', { doc_id: 'doc_1' })).toBe('goes on');
     journal.post = () => ({ status: 200, data: { seq: 91, shown_to: 'only_you', docs: [] } });
     expect((await f.tool('/chat-post', { text: 'From the plan.' })).message).toBe('Only Sam sees this, because you used Sam\'s memories. Sam can show it to Priya.');
@@ -949,17 +1026,17 @@ describe('the guard of a people chat, in the running bridge', () => {
     f.ask('is it done? [[hold]]');
     await heard(2);
     await f.tool('/chat-post', { text: 'Nearly.' });
+    // The session keeps when something was left running, and when it was over.
+    // The bridge looks again after 2, 5 and then every 15 seconds.
+    const leftRunning = () => records()[0].peopleChat.spans?.some(span => span.to === undefined) ?? false;
+    await vi.waitFor(() => expect(leftRunning()).toBe(true), 8000);
     f.release('background-done');
-    // Longer than the bridge takes to see that it is over.
-    await new Promise(resolve => setTimeout(resolve, 14_000));
+    await vi.waitFor(() => expect(leftRunning()).toBe(false), { timeout: 45_000, interval: 200 });
     await f.tool('/chat-post', { text: 'Yes.' });
     expect(journal.posts.filter(post => !post.auto).map(post => [post.text, post.used])).toEqual([['Nearly.', memories], ['Yes.', memories]]);
     f.release();
     await vi.waitFor(() => expect(journal.reports).toContainEqual(['cw_2', 'done']), 8000);
-    f.ask('something else [[hold]]');
-    await heard(3);
-    await f.tool('/chat-post', { text: 'Fine.' });
-    expect(journal.posts.at(-1)).toMatchObject({ text: 'Fine.', used: [] });
+    await unmarked(f, 'something else', 'Fine.');
   }, 90_000);
 
   it('keeps a file private that such a turn made, also after a restart', async () => {
@@ -1012,6 +1089,29 @@ describe('the guard of a people chat, in the running bridge', () => {
     expect(send.options.map(option => option.id)).toEqual(['perm-allow', 'perm-deny']);
     await f.tool('/chat-post', { text: 'Found it.' });
     expect(journal.posts.at(-1)).toMatchObject({ private: true, used: [{ kind: 'connector', name: 'gmail' }] });
+  }, 60_000);
+
+  it('keeps to its limits with a service switched on for every chat of the computer', async () => {
+    const f = await chat({ chatClaude: { version: '2.1.400', check: 'pass' }, journalFeatures: { docs: true, integrations_settings_v1: true },
+      journalHello: { device_id: 7, integrations_settings: { rev: 1, services: [{ id: 'gmail', agent: 'claude', when: 'every_chat' }] } } });
+    // The chat has it, and its own guard still comes before the list of the service's tools.
+    const at = async (level, more) => {
+      journal.view.level = level;
+      const before = lines('heard').length;
+      f.ask(`${level} [[hold]]`, more);
+      await heard(before + 1);
+      const hooks = settingsOf(launches().at(-1)).hooks.PreToolUse.map(({ hooks: [hook] }) => JSON.stringify(hook));
+      expect([hooks[0].includes('people-chat-check'), hooks.some(hook => hook.includes('connector-gate'))]).toEqual([true, true]);
+      const may = [await f.guard('mcp__claude_ai_Gmail__search_threads'), await f.guard('mcp__claude_ai_Gmail__send_message'), await f.guard('Bash', { command: 'ls' })];
+      const reports = journal.reports.length;
+      f.release();
+      await vi.waitFor(() => expect(journal.reports.length).toBeGreaterThan(reports), 8000);
+      return may;
+    };
+    expect(await at('open')).toEqual(['goes on', 'ask', 'goes on']);
+    expect(await at('careful')).toEqual(['goes on', 'ask', 'ask']);
+    expect(await at('strict')).toEqual(['deny', 'deny', 'deny']);
+    expect(await at('open', { by: 'peer' })).toEqual(['deny', 'deny', 'deny']);
   }, 60_000);
 
   it('asks its person every time, on the normal card', async () => {

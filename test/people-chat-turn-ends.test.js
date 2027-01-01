@@ -4,19 +4,21 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createChatTurns } from '../lib/people-chat-turns.js';
 import { createChatWork } from '../lib/chat-work.js';
+import { limitsOf, OPEN, STRICT } from '../lib/people-chat-limit.js';
 import { cause, mergeCauses, ownTurnMustWait, userMessageCause } from '../lib/turn-cause.js';
 
 // What one turn of a people chat leaves for the next one, with the requests as
 // the bridge keeps them.
+const CAREFUL = limitsOf({ level: 'careful' });
 let dir;
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
 function setup({ patience } = {}) {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-ends-'));
-  const now = { level: 'open', runs: false, look: null };
+  const now = { level: 'open', limits: undefined, runs: false, look: null };
   const posts = [];
   const request = async (method, url, { body } = {}) => {
-    if (method === 'GET') return { status: 200, data: { chat_id: 'pr_1', level: now.level, me: 'Sam', peer: 'Priya', docs: [], new: { count: 0 } } };
+    if (method === 'GET') return { status: 200, data: { chat_id: 'pr_1', level: now.level, limits: now.limits, me: 'Sam', peer: 'Priya', docs: [], new: { count: 0 } } };
     if (url.endsWith('/chat-posts')) { await now.journal; posts.push(body); }
     return { status: 200, data: { shown_to: 'both', docs: [] } };
   };
@@ -26,8 +28,8 @@ function setup({ patience } = {}) {
   const turns = createChatTurns({ work, request, convoIdFor, route: async () => true, routePeer: async () => {}, home: '/Users/sam', ...(patience ? { patience } : {}),
     hasBackground: () => now.look ?? Promise.resolve(now.runs), wait: () => new Promise(resolve => { setTimeout(resolve, 2); }) });
   const rest = (ms = 30) => new Promise(resolve => { setTimeout(resolve, ms); });
-  const ask = (seq, { by = 'me', level = now.level } = {}) => {
-    work.note('convo', seq, { v: 2, work_id: `cw_${seq}`, by, level });
+  const ask = (seq, { by = 'me', level = now.level, limits = now.limits } = {}) => {
+    work.note('convo', seq, { v: 2, work_id: `cw_${seq}`, by, level, limits });
     return by === 'peer' ? cause('other', `convo:${seq}`) : userMessageCause('convo', seq);
   };
   return {
@@ -55,7 +57,7 @@ describe('the level of what a turn left running', () => {
       const f = setup();
       f.now.level = 'careful';
       f.begin(f.ask(1));
-      expect(await f.turns.levelOf(f.session)).toBe('careful');
+      expect(await f.turns.limitsNow(f.session)).toEqual(CAREFUL);
       if (posts) await f.post('It runs.');
       else f.turns.said(f.session, 'It runs.');
       f.now.runs = true;
@@ -68,12 +70,12 @@ describe('the level of what a turn left running', () => {
       // Longer than the last words wait.
       await f.rest(100);
       f.begin();
-      expect(await f.turns.levelOf(f.session)).toBe('careful');
+      expect(await f.turns.limitsNow(f.session)).toEqual(CAREFUL);
       f.end();
       f.now.runs = false;
       await f.rest(60);
       f.begin(f.ask(5));
-      expect(await f.turns.levelOf(f.session)).toBe('open');
+      expect(await f.turns.limitsNow(f.session)).toEqual(OPEN);
     }
   });
 });
@@ -83,7 +85,7 @@ describe('the level of a turn', () => {
     const f = setup();
     f.begin(...Array.from({ length: 9 }, (_, k) => f.ask(k + 1, { level: k === 8 ? 'strict' : 'open' })));
     expect(f.session.currentTurn.causes.some(({ ref }) => ref === 'convo:9')).toBe(false);
-    expect(await f.turns.levelOf(f.session)).toBe('strict');
+    expect(await f.turns.limitsNow(f.session)).toEqual(STRICT);
   });
 
   it('counts the last question as well when that one isn\'t closed yet as it begins', async () => {
@@ -97,7 +99,7 @@ describe('the level of a turn', () => {
       f.end();
       f.now.level = 'open';
       f.begin(f.ask(2));
-      expect(await f.turns.levelOf(f.session)).toBe('careful');
+      expect(await f.turns.limitsNow(f.session)).toEqual(CAREFUL);
     }
   });
 });
@@ -116,6 +118,46 @@ describe('a question asked at another level than the running turn has', () => {
       expect(ownTurnMustWait(f.session, [entry]), `${next} into ${turn}`).toBe(waits);
       f.end();
       expect(ownTurnMustWait(f.session, [entry])).toBe(false);
+    }
+  });
+});
+
+describe('settings that are no level', () => {
+  const PARTS = [{ own: 'asks' }, { own: 'files' }, { theirs: 'never' }, { posts: 'ok' }];
+
+  it('keep a question out of a turn with others, whichever of the three differs', async () => {
+    for (const part of PARTS) {
+      for (const [turn, next, waits] of [[OPEN, { ...OPEN, ...part }, true], [{ ...OPEN, ...part }, OPEN, true], [{ ...OPEN, ...part }, { ...OPEN, ...part }, false]]) {
+        // Whether or not the turn has taken a step yet.
+        for (const step of [true, false]) {
+          const f = setup();
+          f.now.limits = turn;
+          await f.turns.refresh(f.session);
+          f.begin(f.ask(1));
+          if (step) await f.use('chat_read');
+          f.now.limits = next;
+          const entry = Object.assign([{ type: 'text', text: 'two' }], { cause: [f.ask(2)] });
+          await f.turns.refresh(f.session);
+          // A turn without a step has less as well, if the journal says so now.
+          expect(ownTurnMustWait(f.session, [entry]), JSON.stringify([turn, next, step])).toBe(waits && (step || turn !== OPEN));
+        }
+      }
+    }
+  });
+
+  it('count for as long as what they allowed runs, each of the three', async () => {
+    for (const part of PARTS) {
+      const f = setup();
+      f.now.limits = { ...OPEN, ...part };
+      f.begin(f.ask(1));
+      await f.use('chat_read');
+      await f.post('It runs.');
+      f.now.runs = true;
+      f.end();
+      await f.rest(100);
+      f.now.limits = OPEN;
+      f.begin(f.ask(2));
+      expect(await f.turns.limitsNow(f.session)).toEqual({ ...OPEN, ...part });
     }
   });
 });
@@ -177,7 +219,7 @@ describe('the marks of a turn that may have left something running', () => {
       await f.rest();
       await f.post('It is finished.');
       expect(f.posts.at(-1), first).toMatchObject({ text: 'It is finished.', private: true });
-      expect(await f.turns.levelOf(f.session), first).toBe('careful');
+      expect(await f.turns.limitsNow(f.session), first).toEqual(CAREFUL);
       f.end();
       // And in the next one of the kind, though this one did nothing else.
       f.begin();

@@ -9,7 +9,7 @@
 // CLI's own runs first, as the words came while it opened one. A file named
 // `hook-empty` stands for an emptied hook of the guard: it lets every call
 // through and asks nobody. [[empty]] and [[empty 1]] make it before the first
-// or the second of the [[steps]].
+// or the second of the [[steps]]. [[agent]] starts a sub-agent called `helper`.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -102,6 +102,11 @@ export async function runChatClaude(dir) {
         spawn('/bin/sh', ['-c', `while [ ! -e '${path.join(dir, 'background-done')}' ]; do sleep 0.1; done`], { stdio: 'ignore' });
       }
       if (!text.includes('[[silent]]')) emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `echo: ${text.split('\n')[0]}` }] } });
+      if (text.includes('[[agent]]')) {
+        const id = `toolu_${process.pid}_agent`;
+        emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Agent', input: { prompt: 'x', name: 'helper' } }] } });
+        emit({ type: 'system', subtype: 'task_started', task_type: 'local_agent', tool_use_id: id, task_id: 'a1b2c3' });
+      }
       if (text.includes('[[command]]')) {
         interrupted = false;
         const tool_use_id = `toolu_${process.pid}_${Date.now()}`;

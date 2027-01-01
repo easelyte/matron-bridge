@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
+import { limitsOf } from '../lib/people-chat-limit.js';
 import { CodexAppServerSession, TurnRefusedError } from '../lib/codex-app-session.js';
 import { wireCodexAppSession } from '../lib/codex-app-wiring.js';
 import { codexCall, patchPaths, toolName } from '../lib/people-chat-call-codex.js';
@@ -23,7 +24,7 @@ describe('which agent these sessions run', () => {
 
 describe('a call of Codex, as the guard reads it', () => {
   const call = (tool_name, tool_input = {}) => codexCall({ tool_name, tool_input, cwd: CHAT });
-  const judge = what => decide(what, { level: 'open', docs: [], peer: 'Priya', kind: 'codex', home: HOME, own: [CHAT] });
+  const judge = what => decide(what, { limits: limitsOf({ level: 'open' }), docs: [], peer: 'Priya', kind: 'codex', home: HOME, own: [CHAT] });
   const kinds = what => judge(what).used.map(use => use.name ?? use.kind);
 
   it('knows commands, patches and pictures by the files they name', () => {
@@ -224,7 +225,9 @@ describe('what a Codex session left running', () => {
     expect(say('turn/completed', { threadId: 'other', turn: {} })).toBe(true);
     expect(say('item/completed', { threadId: 'other', item })).toBe(false);
     say('item/commandExecution/terminalInteraction', { threadId: 'own', stdin: 'cat x\n' });
-    expect(typed).toHaveBeenCalledExactlyOnceWith('cat x\n');
+    say('item/started', { threadId: 'other', item: { type: 'webSearch', id: 'w1' } });
+    say('item/completed', { threadId: 'other', item: { type: 'webSearch', id: 'w1' } });
+    expect(typed.mock.calls).toEqual([[{ command: 'cat x\n' }], [{}]]);
     say('item/started', { threadId: 'own', item });
     codex.emit('connection-reset');
     expect(running()).toBe(false);
