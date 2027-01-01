@@ -54,6 +54,14 @@ describe('native Codex session lifecycle', () => {
     h.complete(); h.session.kill();
   });
 
+  it('tells Codex which of what came with the words the bridge wrote itself', async () => {
+    const h = setup();
+    h.session.send([{ type: 'text', text: 'hi' }, { type: 'context', name: 'chat', text: 'theirs' }, { type: 'context', name: 'rule', text: 'ours', own: true }]); await settle();
+    const [, params] = h.clients[0].request.mock.calls.find(([method]) => method === 'turn/start');
+    expect(params.additionalContext).toEqual({ chat: { value: 'theirs', kind: 'untrusted' }, rule: { value: 'ours', kind: 'application' } });
+    h.complete(); h.session.kill();
+  });
+
   it('gives a limited turn no environment and says what it may use, and the next one everything', async () => {
     const h = setup({ profile: { config: async () => ({}), limitedWords: '[only documents]' } });
     for (const limited of [true, async () => true, false]) {

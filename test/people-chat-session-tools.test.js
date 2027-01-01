@@ -41,6 +41,13 @@ it('gives the session behind a chat its own tools, and leaves out what belongs e
   expect(chat.calls.at(-1)).toEqual(['/chat-read', { before: 7, roomId: 'room' }]);
 }, 30_000);
 
+it('says that every answer goes into the chat, with what was asked for', async () => {
+  const { description, inputSchema } = (await (await tools({ BRIDGE_PEOPLE_CHAT_SESSION: '1' })).client.listTools()).tools.find(({ name }) => name === 'chat_post');
+  expect(description).toMatch(/every answer goes there this way\. Leave `to` out, and both people can read it.* Put in `files` what they asked you to make, a picture you generated too/);
+  expect(inputSchema.properties.to.description).toContain('only_you: your user alone, when they asked for that or it would tell the other person something private');
+  expect(inputSchema.properties.files.description).toContain('where a picture you generated was saved');
+}, 30_000);
+
 it('says how to save a document that changed meanwhile', async () => {
   const available = url => (url === '/docs/available' ? { can_use_shared: true } : {});
   const texts = async env => Object.fromEntries((await (await tools({ MATRON_BRIDGE_API_HEADER_FILE: '/none', ...env }, available)).client.listTools()).tools.map(tool => [tool.name, tool.description]));

@@ -38,6 +38,9 @@ describe('a call of Codex, as the guard reads it', () => {
     expect(kinds(call('apply_patch', { command: patch }))).toEqual([]);
     expect(kinds(call('apply_patch', { command: '*** Begin Patch\n*** Update File: ../../.claude/CLAUDE.md\n*** End Patch' }))).toEqual(['files']);
     expect(call('update_plan', { plan: [] })).toEqual({ tool: 'other', cwd: CHAT });
+    expect(call('image_genimagegen', { prompt: 'x' })).toEqual({ tool: 'other', cwd: CHAT, draws: true });
+    expect(call('image_gen__imagegen', { prompt: 'x', num_last_images_to_include: 2 })).toMatchObject({ draws: true, earlier: true });
+    expect(kinds(call('image_genimagegen', { prompt: 'x', referenced_image_paths: ['a.png', `${HOME}/.matron/shot.png`] }))).toEqual(['files']);
     expect([codexCall({}), codexCall({ tool_name: 7 })]).toEqual([null, null]);
   });
 

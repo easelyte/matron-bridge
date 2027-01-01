@@ -1890,6 +1890,9 @@ const chatWork = createChatWork({
   convoIdFor: (session) => journalConvoIdFor(session),
   carriesOn: async (convoId) => { await restartCarryOnDecided; return restartCarryOnConvos.has(convoId); },
 });
+// Where Codex keeps the pictures it drew in this thread.
+const chatPictures = session => (session.agent === AGENT_CODEX && /^[\w-]+$/.test(session.claudeSessionId ?? '')
+  ? path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'generated_images', session.claudeSessionId) : null);
 const chatTurns = createChatTurns({
   work: chatWork, convoIdFor: journalConvoIdFor,
   request: createJournalRequester({ baseUrl: journalHttpBase, token: _journalToken }),
@@ -1902,6 +1905,7 @@ const chatTurns = createChatTurns({
     saveAttachments: (...args) => saveItemAttachments(...args),
     voiceWords: (...args) => journalMediaRouter.voiceWords(...args),
     uploadMedia: (file) => journalPublisher.uploadMedia(file),
+    picturesOf: chatPictures,
   }),
   itemHere: createItemHere({
     request: createJournalRequester({ baseUrl: journalHttpBase, token: _journalToken }), convoIdFor: journalConvoIdFor,
@@ -1912,8 +1916,8 @@ const chatTurns = createChatTurns({
   }),
   save: session => persistSession(session.roomId, session.claudeSessionId, session.workdir, session.originRoomId),
   // Its folder, what was downloaded for it, and what the CLI saved of it.
-  ownFolders: session => [session.workdir, sessionDownloadDir(session, { mkdir: false }), sessionTranscriptPath(session.claudeSessionId, session.workdir)?.replace(/\.jsonl$/, '')].filter(Boolean),
-  placeOf: session => ({ folder: path.join(chatsRoot(), session.peopleChat.chatId), received: sessionDownloadDir(session, { mkdir: false }) }),
+  ownFolders: session => [session.workdir, sessionDownloadDir(session, { mkdir: false }), sessionTranscriptPath(session.claudeSessionId, session.workdir)?.replace(/\.jsonl$/, ''), chatPictures(session)].filter(Boolean),
+  placeOf: session => ({ folder: path.join(chatsRoot(), session.peopleChat.chatId), received: sessionDownloadDir(session, { mkdir: false }), pictures: chatPictures(session) }),
   // What is known at once comes first: something may end while the table is read.
   hasBackground: async session => sessionHasBackgroundWork(session, Object.assign([], { unreadable: true }))
     || (!session.leftRunning && sessionHasBackgroundWork(session, await readProcessTableAsync())),

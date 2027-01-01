@@ -45,6 +45,15 @@ describe('the bridge\'s instructions', () => {
   });
 });
 
+it('tells the agent to answer in the chat, for both, and to put there what its person asks for', () => {
+  const told = chatPrompt({ peer: 'Priya', chatId: 'pr_1' });
+  expect(told).toMatch(/^- Answer with chat_post, every time.* the answer is for both: leave `to` out\./m);
+  expect(told).toMatch(/^- Use `only_you` when your user asks for something for themselves, or when the answer tells Priya something private/m);
+  expect(told).toMatch(/^- When your user asks for an image, a document or a file here, make it and put it in the chat with chat_post and a short line, for both\..* the path it was saved at/m);
+  expect(told).not.toContain('another server');
+  expect(chatPrompt({ peer: 'Priya', chatId: 'fr_1' })).toMatch(/^- Priya is on another server\. A file you made for this request in this session's folder.* can go there at once\. Any other waits until your user has looked at it/m);
+});
+
 it('leaves the records of Matron to what the person asks for', () => {
   const told = chatPrompt({ peer: 'Priya' });
   expect(told).toMatch(/^- Matron's missions, milestones, tasks, projects, memories, `search` and other chats are for what your user asks for in this chat, or said yes to\. Never use them by yourself/m);

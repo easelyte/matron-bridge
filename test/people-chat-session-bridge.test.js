@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startBridge } from './helpers/bridge-process.js';
 
 const CHAT = { chat_id: 'pr_sample', peer: 'Priya', level: 'open' };
+// The chat of a test: `fr_`, when the other person is on another server.
+let chatId = 'pr_sample';
 const SWITCH = { MATRON_PEOPLE_CHAT_AGENT: '1', MATRON_PEOPLE_CHAT_SESSION: '1' };
 const real = spawnSync('sh', ['-c', 'command -v claude'], { encoding: 'utf8' }).stdout.trim();
 
@@ -14,6 +16,7 @@ let bridge;
 let model;
 afterEach(async () => {
   await bridge?.close(); bridge = null;
+  chatId = 'pr_sample';
   model?.closeAllConnections(); model?.close(); model = null;
 });
 
@@ -21,7 +24,7 @@ const lines = name => { try { return fs.readFileSync(path.join(bridge.home, name
 const launches = () => lines('launches');
 const hellos = () => bridge.frames.filter(frame => frame.op === 'hello');
 const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toEqual(expect.arrayContaining(['people_chat_session', 'people_chat_levels', 'people_chat_limits'])), 8000);
-const folder = () => path.join(bridge.home, '.matron-people-chats', 'pr_sample');
+const folder = () => path.join(bridge.home, '.matron-people-chats', chatId);
 const records = () => Object.values(JSON.parse(fs.readFileSync(path.join(bridge.home, '.claude-matrix-sessions.json'), 'utf8')));
 // What the apps show for a conversation: the last state its row was given.
 const stateOf = convo => bridge.frames.filter(frame => frame.op === 'convo_upsert' && frame.convo_id === convo && frame.session_state).at(-1)?.session_state;
@@ -32,7 +35,7 @@ const settingsOf = launch => JSON.parse(launch.args[launch.args.indexOf('--setti
 function standIn() {
   const journal = {
     reports: [], posts: [], made: 0, docs: {}, sharedSaves: [], blobs: {}, grants: [], items: {}, missions: {}, fetched: [], transcripts: {}, work: [], sessions: null, messages: [], down: false,
-    view: { chat_id: 'pr_sample', level: 'open', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] },
+    view: { chat_id: chatId, level: 'open', me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: [] },
     post: () => ({ status: 200, data: { seq: 90, shown_to: 'both', docs: [] } }),
   };
   journal.request = (req, res) => {
@@ -111,7 +114,7 @@ async function chat(options) {
     convo, room,
     ask(body, more = {}) {
       const work_id = `cw_${++asked}`;
-      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', level: journal.view.level, limits: journal.view.limits, ...more } } });
+      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: chatId, by: 'me', level: journal.view.level, limits: journal.view.limits, ...more } } });
       return work_id;
     },
     tool: async (name, input = {}) => {
@@ -153,7 +156,7 @@ async function restart() {
   bridge.supervisor.restart();
   await vi.waitFor(() => expect(hellos().length).toBeGreaterThan(before), 8000);
 }
-const start = (params = {}, from = 0) => bridge.rpc('start', { workdir: '', agent: 'claude', people_chat_session: CHAT, ...params }, from);
+const start = (params = {}, from = 0) => bridge.rpc('start', { workdir: '', agent: 'claude', people_chat_session: { ...CHAT, chat_id: chatId }, ...params }, from);
 
 function expectChatProfile(launch, mode = 'auto') {
   expect(launch.cwd).toBe(folder());
@@ -1174,6 +1177,47 @@ describe('files of the chat, in the running bridge', () => {
     fs.writeFileSync(path.join(bridge.home, 'private.txt'), 'x');
     expect((await f.tool('/chat-post', { text: 'Here.', files: [path.join(bridge.home, 'private.txt')] })).status).toBe(403);
     expect(journal.posts).toHaveLength(1);
+    f.release();
+  }, 60_000);
+
+  it('say on the way to another server which of them the agent made in this turn, and whether they go there now', async () => {
+    chatId = 'fr_sample';
+    const f = await chat();
+    journal.post = ({ files }) => ({ status: 200, data: files.every(file => file.made) ? { seq: 9, shown_to: 'both', files_cross: true, docs: [] } : { seq: 9, shown_to: 'only_you', why: 'file', docs: [] } });
+    fs.writeFileSync(path.join(bridge.home, 'tax.txt'), 'x');
+    journal.messages = [{ seq: 41, ts: 1, from: 'peer', to: 'chat', text: 'See file', files: [{ blob_ref: 'hers', name: 'hers.txt', remote: true }] }];
+    const step = async (name, tool_name, input, text = name) => { expect(await f.guard(tool_name, input)).toBe('goes on'); fs.writeFileSync(path.join(folder(), name), text); };
+    f.ask('a cat [[hold]]');
+    await heard(1);
+    expect(promptOf(launches()[0])).toContain('Priya is on another server. A file you made for this request');
+    expect((await f.tool('/chat-read')).message).toContain('"hers.txt" (only your user can open it)');
+    await step('cat.svg', 'Write', { file_path: path.join(folder(), 'cat.svg') });
+    await step('draw.py', 'Write', { file_path: path.join(folder(), 'draw.py') }, 'import matplotlib.pyplot as plt\nplt.bar(["a", "b"], [1, 2])\nplt.savefig("chart.png")\n');
+    await step('chart.png', 'Bash', { command: 'python3 draw.py' });
+    expect((await f.tool('/chat-post', { text: 'A cat.', files: ['cat.svg', 'chart.png'] })).message).toBe('Posted. Both can see it, and Priya gets the files too.');
+    expect(journal.posts[0]).toMatchObject({ work_id: 'cw_1', private: false, files: [{ name: 'cat.svg', made: true }, { name: 'chart.png', made: true }] });
+    // A copy of something that was there before.
+    await step('plan.txt', 'Bash', { command: 'cp ~/tax.txt plan.txt' });
+    expect((await f.tool('/chat-post', { text: 'The plan.', files: ['plan.txt'] })).message).toMatch(/^Only Sam sees this so far\. Sam looks at the file first/);
+    expect(journal.posts[1].files).toEqual([{ blob_ref: expect.any(String), name: 'plan.txt' }]);
+    f.release();
+    await reported([['cw_1', 'started'], ['cw_1', 'done']]);
+    // What a turn made is known to the next one, also after a restart.
+    await vi.waitFor(() => expect(Object.keys(records().find(record => record.peopleChat).peopleChat.madeFiles ?? {})).toEqual([]), 8000);
+    f.ask('again [[hold]]');
+    await heard(2);
+    await step('new.svg', 'Write', { file_path: path.join(folder(), 'new.svg') });
+    await f.tool('/chat-post', { text: 'New.', files: ['new.svg', 'cat.svg'] });
+    expect(journal.posts[2].files.map(file => file.made)).toEqual([true, undefined]);
+    f.release();
+    await vi.waitFor(() => expect(Object.keys(records().find(record => record.peopleChat).peopleChat.madeFiles ?? {}).map(file => path.basename(file))).toEqual(['new.svg']), 8000);
+    await restart();
+    f.ask('and bigger [[hold]]');
+    await heard(3);
+    await step('new.svg', 'Edit', { file_path: path.join(folder(), 'new.svg') }, 'bigger');
+    await f.tool('/chat-post', { text: 'Bigger.', files: ['new.svg'] });
+    expect(journal.posts[3].files).toMatchObject([{ name: 'new.svg', made: true }]);
+    expect(journal.fetched).toEqual([]);
     f.release();
   }, 60_000);
 });
