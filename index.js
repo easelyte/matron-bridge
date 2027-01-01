@@ -244,7 +244,7 @@ import {
 import { createSubagentConvoTracker } from './lib/subagent-convos.js';
 import { createQueuedReleaseOutbox } from './lib/queued-release-outbox.js';
 import { createQueuedReleaseRetry } from './lib/queued-release-retry.js';
-import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, replyRelayedFor, userMessageCause, itemCause, plainCause, noteInputRead, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn, takesUp } from './lib/turn-cause.js';
+import { bridgeCause, beginTurn, beginOrJoinTurn, joinHeldTurn, endTurn, mergeIntoTurn, mergeCauses, causesForAsk, replyTurnCauses, replyRelayedFor, userMessageCause, itemCause, plainCause, isPeerRequest, noteInputRead, spawnOutcomeCause, carryOnCause, roomFrameCause, queueCauses, tagCauses, isUsersOwn, markOwnTurn, ownTurnMustWait, inTurnNotUsersOwn, takesUp } from './lib/turn-cause.js';
 import { createSubagentRunningStore } from './lib/subagent-running-store.js';
 import { selectStrandedChildren, strandedRepairFrames } from './lib/subagent-reconcile.js';
 import { journalReemitCodexOutcomes } from './lib/codex-convos.js';
@@ -1911,7 +1911,10 @@ const chatTurns = createChatTurns({
   // Its folder, what was downloaded for it, and what the CLI saved of it.
   ownFolders: session => [session.workdir, sessionDownloadDir(session, { mkdir: false }), sessionTranscriptPath(session.claudeSessionId, session.workdir)?.replace(/\.jsonl$/, '')].filter(Boolean),
   placeOf: session => ({ folder: path.join(chatsRoot(), session.peopleChat.chatId), received: sessionDownloadDir(session, { mkdir: false }) }),
-  hasBackground: async session => sessionHasBackgroundWork(session, await readProcessTableAsync()),
+  // What is known at once comes first: something may end while the table is read.
+  hasBackground: async session => sessionHasBackgroundWork(session, Object.assign([], { unreadable: true }))
+    || (!session.leftRunning && sessionHasBackgroundWork(session, await readProcessTableAsync())),
+  requeue: (session, entries) => requeueUnread(session, entries),
 });
 // A document the agent of a people chat made or changed may be private; one
 // whose save wasn't confirmed counts as changed. A save is a step of the
@@ -4693,6 +4696,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
     session.leftRunning = codexChat.watchBackground(codex, command => { void chatTurns.check(session, { tool: 'other', cwd, command }).catch(() => {}); });
     session.nameConnector = codexChat.connectorNames(codex);
     session.allowedCalls = codexChat.allowedCalls();
+    codex.on('item', ({ item }) => { if (item.type === 'userMessage') chatTurns.read(session, item.clientId); });
     codexChat.watchStop(codex, () => { permissionRegistry.withdraw(roomId); session.allowedCalls.clear(); });
     codex.on('turn-refused', reason => { session._codexTurnRefusal = chatPlanted(peopleChat) ?? codexChat.refusedWords(reason); });
   }
@@ -8852,6 +8856,14 @@ function restoreQueuedBatch(session, queued) {
   return at;
 }
 
+// Messages a running Codex turn took and never read, for the next one. They
+// had their cards: the placeholders keep the other cards at their messages.
+function requeueUnread(session, queued) {
+  const at = restoreQueuedBatch(session, queued);
+  const notifications = session.queueNotifications || [];
+  session.queueNotifications = [...notifications.slice(0, at), ...queued.map(() => ({})), ...notifications.slice(at)];
+}
+
 // The plain text of a batch made only of single text blocks and the user's
 // media entries (judged by their caption), or null: anything else is never
 // steered.
@@ -9113,7 +9125,10 @@ function flushQueue(session, queued, releaseSnapshot = null) {
   // into it, the turn would no longer count as the user's.
   if (ownTurnMustWait(session, queued)) {
     restore();
-    journalPublishNotice(journalConvoIdFor(session), session.peopleChat
+    const peers = session.peopleChat?.by === 'peer' || queued.some(entry => isPeerRequest(entry?.cause));
+    journalPublishNotice(journalConvoIdFor(session), session.peopleChat && !peers
+      ? '⏳ That waits for the running turn to end: what your agent may do here has changed since it began.'
+      : session.peopleChat
       ? `⏳ That waits for the running turn to end. What you ask and a request from ${session.peopleChat.peer} never share a turn.`
       : '⏳ That reply waits for the running turn to end, so that it starts a turn of its own.');
     return false;
@@ -9153,8 +9168,11 @@ function flushQueue(session, queued, releaseSnapshot = null) {
     };
     let blocks = session.foreignTurn ? plainBlocks : planQueueFlush(queued, agentBlocks).blocks;
     if (session.peopleChat) blocks = chatTurns.withApart(blocks, queued.map(entry => entry?.cause));
-    void session.codex.steer(blocks).then(sent => {
+    const unread = session.peopleChat ? randomUUID() : null;
+    if (unread) chatTurns.steered(session, unread, queued, steerCauses);
+    void session.codex.steer(blocks, ...(unread ? [unread] : [])).then(taken => {
       session._codexSteerPending = false;
+      const sent = unread ? chatTurns.took(session, unread, taken) : taken;
       if (!session.alive || sessions.get(session.roomId) !== session) {
         // The replacement session may still hold these entries (restart with
         // preserveQueue); only clean up ones nobody retains.
@@ -9172,7 +9190,7 @@ function flushQueue(session, queued, releaseSnapshot = null) {
         commitDispatchedUserTurn(session, plainBlocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n'), null);
         if (mirrorText) journalPublishUserItem(session, 'publishText', { body: mirrorText, from: 'user' });
         for (const entry of queued) for (const payload of pendingMediaMirror(entry)) journalMirrorUserMedia(session, payload);
-        chatWork.begun(session, steerCauses, queued);
+        chatWork.begun(session, steerCauses, queued, { unread: !!unread && chatTurns.isUnread(session, unread) });
         finalizeSentQueue(snapshot.convoId, snapshot.entries);
         session.queueNotifications = (session.queueNotifications || []).filter(n => !notifications.includes(n));
         // An item reply that went straight in never had a queued card: tell
@@ -18540,6 +18558,8 @@ function killSession(session, signal = 'SIGTERM', { preserveQueue = false } = {}
   if (!session) return;
   session._designLoginWatch?.stop();
   const steerPending = session._codexSteerPending;
+  // What Codex took and never read goes along with the queue.
+  if (preserveQueue && session.peopleChat) chatTurns.replaced(session);
   if (preserveQueue && steerPending?.queued?.length) {
     restoreQueuedBatch(session, steerPending.queued);
     // An auto-steered message has no card of its own yet: give it one before
