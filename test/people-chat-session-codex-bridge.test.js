@@ -938,6 +938,27 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     expect(f.requests[2]).toContain('Priya gets the file too');
   }, 180_000);
 
+  it('sends nothing of a turn while a command runs that an outside turn cut loose', async () => {
+    chatId = 'fr_sample';
+    const post = name => tool(`tools.mcp__ask_user__chat_post({text:"Here.",files:["${name}"]})`);
+    const steps = [
+      tool('tools.exec_command({cmd:"(setsid sh -c \'sleep 8; cat ../../tax.txt > late.txt\' >/dev/null 2>&1 &) ; echo ok"})'), null,
+      tool('tools.exec_command({cmd:"echo 1 > own.txt"})'), post('own.txt'),
+      tool('tools.exec_command({cmd:"sleep 12",yield_time_ms:20000})'), post('late.txt'),
+      tool('tools.exec_command({cmd:"echo 1 > new.txt"})'), post('new.txt'), null,
+    ];
+    const f = await realChat(n => steps[n - 1], { apps: [] });
+    f.put(path.join(bridge.home, 'tax.txt'), 'x');
+    f.ask('one');
+    await reported('cw_1', 'done');
+    f.ask('two');
+    const sent = () => journal.posts.flatMap(({ files = [] }) => files.map(({ name, made }) => [name, made]));
+    await vi.waitFor(() => expect(sent()).toHaveLength(3), 60_000);
+    await reported('cw_2', 'done');
+    expect(fs.readFileSync(path.join(folder(), 'late.txt'), 'utf8')).toBe('x');
+    expect(sent()).toEqual([['own.txt', undefined], ['late.txt', undefined], ['new.txt', true]]);
+  }, 180_000);
+
   it('ends a running command when it is stopped', async () => {
     const f = await realChat(n => [tool(`tools.exec_command({cmd:"touch ${bridge.home}/began; sleep 6; touch ${bridge.home}/went-on",yield_time_ms:9000})`)][n - 1]);
     f.ask('one');

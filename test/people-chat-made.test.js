@@ -122,7 +122,7 @@ describe('a file the agent made in its turn', () => {
       await f.bash(`cat ${home}.log; rm ${home}.log ${home}.png`, () => { for (const end of ['.log', '.png']) fs.rmSync(home + end); });
     }],
     ['from a folder below', f => f.bash('mkdir -p out && cp draw.py out && cd out && python3 draw.py', () => { put('out/x'); put('chart.png'); })],
-    ['after it asked git, the web and a variable', f => f.bash('git --version; echo $LANG; curl -sO https://example.org/home/a.csv; awk \'{print $NF / 2}\' a.csv', () => put('chart.png'))],
+    ['after it asked git, the web and a variable', f => f.bash('git --version; echo $LANG; curl -sO https://example.org/etc/a.csv; awk \'{print $NF / 2}\' a.csv', () => put('chart.png'))],
     ['by a program of the system', f => f.bash('/usr/bin/env python3 draw.py 2> /dev/null', () => put('chart.png'))],
     ['after harmless tools', async (f) => {
       for (const tool_name of ['BashOutput', 'Monitor', 'TodoWrite', 'WebFetch']) await f.step(claudeCall({ tool_name, tool_input: { url: 'https://example.org/home' }, cwd: folder }));
