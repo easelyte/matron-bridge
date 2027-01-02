@@ -10,11 +10,17 @@ const FEATURE = 'people_chat_session_codex';
 const SWITCH = { MATRON_PEOPLE_CHAT_AGENT: 'codex', MATRON_PEOPLE_CHAT_SESSION: '1', PERMISSION_PROMPT_TIMEOUT_MS: '60000' };
 const real = installedCodex();
 
+// The chat of a test: `fr_`, when the other person is on another server.
+let chatId = 'pr_sample';
+// What comes with every request where files go to another server.
+const ANSWER = 'application: This came from a people chat. Answer there with chat_post, for both people (leave `to` out), before you end the turn. Your final message does not reach the chat.';
+
 let bridge;
 let journal;
 let model;
 afterEach(async () => {
   await bridge?.close(); bridge = null;
+  chatId = 'pr_sample';
   model?.closeAllConnections(); model?.close(); model = null;
 });
 
@@ -22,7 +28,7 @@ const lines = name => { try { return fs.readFileSync(path.join(bridge.home, name
 const launches = () => lines('launches');
 const hellos = () => bridge.frames.filter(frame => frame.op === 'hello');
 const offered = () => vi.waitFor(() => expect(hellos().at(-1).features).toEqual(expect.arrayContaining([FEATURE, 'people_chat_levels', 'people_chat_limits'])), 15_000);
-const folder = () => path.join(bridge.home, '.matron-people-chats', 'pr_sample');
+const folder = () => path.join(bridge.home, '.matron-people-chats', chatId);
 const records = () => Object.values(JSON.parse(fs.readFileSync(path.join(bridge.home, '.claude-matrix-sessions.json'), 'utf8')));
 const said = () => bridge.frames.filter(frame => frame.op === 'publish').map(frame => JSON.stringify(frame.payload)).join('\n');
 const heard = count => vi.waitFor(() => { expect(lines('heard').length).toBeGreaterThanOrEqual(count); return lines('heard'); }, 8000);
@@ -39,15 +45,16 @@ function standIn() {
     const reply = data => { res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data)); return true; };
     const { pathname } = new URL(req.url, 'http://journal');
     if (pathname === '/chat-work') return reply({ work: [] });
+    if (pathname === '/media') { req.resume().on('end', () => reply({ media_id: 'blob_1', size: 1, content_type: 'image/png' })); return true; }
     if (pathname.startsWith('/items')) { state.items.push(`${req.method} ${pathname}`); return reply({ item: { id: 'it_new', state: 'open' } }); }
-    if (req.method === 'GET' && pathname.endsWith('/chat')) return reply({ chat_id: 'pr_sample', level: state.level, limits: state.limits, me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: state.docs });
+    if (req.method === 'GET' && pathname.endsWith('/chat')) return reply({ chat_id: chatId, level: state.level, limits: state.limits, me: 'Sam', peer: 'Priya', new: { count: 0, after: 0 }, docs: state.docs });
     if (!/^\/chat-work\/[^/]+\/answer$|\/chat-posts$/.test(pathname)) return false;
     let raw = '';
     req.on('data', chunk => { raw += chunk; }).on('end', () => {
       const body = JSON.parse(raw);
       if (pathname.endsWith('/chat-posts')) state.posts.push(body);
       else state.reports.push([pathname.split('/')[2], body.state]);
-      reply({ seq: 90, shown_to: body.private ? 'only_you' : 'both', docs: [] });
+      reply({ seq: 90, shown_to: body.private ? 'only_you' : 'both', docs: [], ...(body.files?.some(file => file.made) ? { files_cross: true } : {}) });
     });
     return true;
   };
@@ -58,7 +65,7 @@ async function setup({ env = {}, chatCodex = PASS, ...more } = {}) {
   journal = standIn();
   bridge = await startBridge({ interactive: false, chatCodex, journalRequest: journal.request, journalFeatures: { docs: true }, env: { ...SWITCH, ...env }, ...more });
 }
-const start = (params = {}) => bridge.rpc('start', { workdir: '', agent: 'codex', people_chat_session: { chat_id: 'pr_sample', peer: 'Priya' }, ...params });
+const start = (params = {}) => bridge.rpc('start', { workdir: '', agent: 'codex', people_chat_session: { chat_id: chatId, peer: 'Priya', level: 'open' }, ...params });
 
 // What the apps show for a conversation: the last state its row was given.
 const stateOf = convo => bridge.frames.filter(frame => frame.op === 'convo_upsert' && frame.convo_id === convo && frame.session_state).at(-1)?.session_state;
@@ -71,7 +78,7 @@ async function chat(options) {
     convo,
     ask(body, more = {}) {
       const work_id = `cw_${++asked}`;
-      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: 'pr_sample', by: 'me', level: journal.level, limits: journal.limits, ...more } } });
+      bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id, chat_id: chatId, by: 'me', level: journal.level, limits: journal.limits, ...more } } });
       return work_id;
     },
     session: async () => (await bridge.post('/sessions')).find(session => session.alive && session.workdir === folder()),
@@ -114,6 +121,7 @@ describe('the Codex session behind a people chat, in the running bridge', () => 
       expect(launch).toMatchObject({ cwd: folder(), sandbox: 'read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user' });
       expect(launch.config).toMatchObject({ projects: { [folder()]: { trust_level: 'untrusted' } }, project_doc_max_bytes: 0, 'features.hooks': true, 'features.goals': false });
       expect(launch.config.mcp_servers['ask-user'].env.BRIDGE_PEOPLE_CHAT_SESSION).toBe('1');
+      expect(launch.config.mcp_servers['ask-user'].env).not.toHaveProperty('BRIDGE_PEOPLE_CHAT_FILES');
       expect(launch.developerInstructions).toContain('# Your people chat with Priya');
       expect(launch.developerInstructions).not.toMatch(RECORDS);
     };
@@ -500,6 +508,38 @@ describe('what the other person wrote, in the running bridge', () => {
   }, 60_000);
 });
 
+describe('a picture Codex drew, in the running bridge', () => {
+  it('goes into the chat from where Codex saved it, as made in this turn', async () => {
+    chatId = 'fr_sample';
+    const f = await chat();
+    f.ask('a cat [[hold]]');
+    await heard(1);
+    expect(lines('apart')[0]).toMatchObject({ matron_answer: ANSWER });
+    expect(launches()[0].config.mcp_servers['ask-user'].env.BRIDGE_PEOPLE_CHAT_FILES).toBe('1');
+    const pictures = path.join(bridge.home, '.codex/generated_images', (await f.session()).claudeSessionId);
+    expect(await f.guard('image_genimagegen', { prompt: 'a cat' })).toBe('goes on');
+    fs.mkdirSync(pictures, { recursive: true });
+    fs.writeFileSync(path.join(pictures, 'exec-1.png'), 'PNG');
+    const post = async file => (await bridge.postResponse('/chat-post', { roomId: (await f.session()).roomId, text: 'A cat.', files: [file] })).json();
+    expect((await post(path.join(pictures, 'exec-1.png'))).message).toBe('Posted. Both can see it, and Priya gets the file too.');
+    expect(journal.posts).toMatchObject([{ work_id: 'cw_1', private: false, files: [{ name: 'picture.png', made: true }] }]);
+    // And one that a script draws.
+    const draws = 'import matplotlib.pyplot as plt\nplt.bar(["a", "b"], [1, 2])\nplt.savefig("chart.png")';
+    expect(await f.guard('apply_patch', { command: `*** Begin Patch\n*** Add File: draw.py\n${draws.replace(/^/gm, '+')}\n*** End Patch` })).toBe('goes on');
+    fs.writeFileSync(path.join(folder(), 'draw.py'), draws);
+    expect(await f.guard('Bash', { command: 'python3 draw.py' })).toBe('goes on');
+    fs.writeFileSync(path.join(folder(), 'chart.png'), 'PNG');
+    await post('chart.png');
+    expect(journal.posts[1].files).toEqual([{ blob_ref: 'blob_1', name: 'chart.png', made: true }]);
+    // One of another thread is no file of this chat.
+    fs.mkdirSync(path.join(pictures, '../other'));
+    fs.writeFileSync(path.join(pictures, '../other/exec-1.png'), 'PNG');
+    expect((await post(path.join(pictures, '../other/exec-1.png'))).error).toContain('Nothing was posted');
+    f.release();
+    await reported('cw_1', 'done');
+  }, 60_000);
+});
+
 describe('the guard of the Codex session, in the running bridge', () => {
   it('keeps what used something private with its person, and asks on the normal card while the call waits', async () => {
     const f = await chat();
@@ -683,6 +723,7 @@ describe('a turn on the other person\'s request, with Codex in the running bridg
   }, 60_000);
 });
 
+const PICTURE = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 describe.skipIf(!real)('the installed Codex behind a people chat', () => {
   // `script(count, request)`: what the model does next, or nothing to end.
   // `apps`: the apps of a made-up account, as [tool, app, only reads].
@@ -700,6 +741,7 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
             'tools/call': () => { called.push(rpc.params.name); return { content: [{ type: 'text', text: 'ok' }] }; } }[rpc.method]?.() ?? {};
           return rpc.id == null ? res.writeHead(202).end() : res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
         }
+        if (/\/images\/(?:generations|edits)$/.test(req.url)) return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ created: 1, data: [{ b64_json: PICTURE }] }));
         if (!req.url.endsWith('/responses')) return res.writeHead(404, { 'content-type': 'application/json' }).end('{}');
         requests.push(raw);
         const n = requests.length;
@@ -726,7 +768,7 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     const convo = (await start()).result.convo_id;
     const idle = () => vi.waitFor(async () => expect((await bridge.post('/sessions')).some(session => session.busy)).toBe(false), 20_000);
     let asked = 0;
-    const ask = (body, more = {}) => bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id: `cw_${++asked}`, chat_id: 'pr_sample', by: 'me', level: journal.level, limits: journal.limits, ...more } } });
+    const ask = (body, more = {}) => bridge.sendFrame({ convo_id: convo, type: 'text', payload: { body, people_chat_work: { v: 2, work_id: `cw_${++asked}`, chat_id: chatId, by: 'me', level: journal.level, limits: journal.limits, ...more } } });
     return { requests, called, put, settings, before: fs.readFileSync(settings, 'utf8'), convo, idle, ask };
   }
   const tool = call => `try{text(JSON.stringify(await ${call}))}catch(e){text("ERR "+e)}`;
@@ -869,6 +911,52 @@ describe.skipIf(!real)('the installed Codex behind a people chat', () => {
     await reported('cw_1', 'done');
     expect(f.called).toEqual(['google_calendar_list_events', 'google_calendar_create_event']);
     expect(prompts()).toHaveLength(1);
+  }, 180_000);
+
+  it('draws a picture and puts it in the chat, and is told to answer there', async () => {
+    chatId = 'fr_sample';
+    let drawn;
+    const steps = [
+      tool('tools.image_gen__imagegen({prompt:"a cat"})'),
+      () => tool(`tools.mcp__ask_user__chat_post({text:"A cat.",files:[${JSON.stringify(drawn = fs.readdirSync(path.join(bridge.home, '.codex/generated_images'), { recursive: true }).map(file => path.join(bridge.home, '.codex/generated_images', file)).find(file => file.endsWith('.png')))}]})`),
+      tool('tools.apply_patch("*** Begin Patch\\n*** Add File: draw.mjs\\n+import { writeFileSync } from \\"node:fs\\";\\n+writeFileSync(\\"chart.svg\\", \\"<svg/>\\");\\n*** End Patch")'),
+      tool('tools.exec_command({cmd:"node draw.mjs"})'),
+      tool('tools.mcp__ask_user__chat_post({text:"A chart.",files:["chart.svg"]})'),
+      tool('tools.exec_command({cmd:"echo 1 > size.txt; cat ../../tax.txt > plan.txt"})'),
+      tool('tools.mcp__ask_user__chat_post({text:"The plan.",files:["plan.txt"]})'),
+      tool('tools.mcp__ask_user__chat_post({text:"Again.",files:["size.txt"]})'),
+    ];
+    const f = await realChat((n) => { const step = steps[n - 1]; return typeof step === 'function' ? step() : step; }, { apps: [] });
+    f.put(path.join(bridge.home, 'tax.txt'), 'x');
+    f.ask('draw a cat');
+    await reported('cw_1', 'done');
+    // The model hears this from the bridge, not as words of somebody else.
+    expect(JSON.parse(f.requests[0]).input.filter(item => JSON.stringify(item).includes('Your final message does not reach the chat')).map(item => item.role)).toEqual(['developer']);
+    expect(f.requests[1]).toContain(path.dirname(drawn));
+    expect(journal.posts.map(({ text, private: kept, files }) => [text, kept, files])).toEqual([
+      ['A cat.', false, [{ blob_ref: 'blob_1', name: 'picture.png', made: true }]], ['A chart.', false, [{ blob_ref: 'blob_1', name: 'chart.svg', made: true }]], ['The plan.', false, [{ blob_ref: 'blob_1', name: 'plan.txt' }]], ['Again.', false, [{ blob_ref: 'blob_1', name: 'size.txt' }]]]);
+    expect(f.requests[2]).toContain('Priya gets the file too');
+  }, 180_000);
+
+  it('sends nothing of a turn while a command runs that an outside turn cut loose', async () => {
+    chatId = 'fr_sample';
+    const post = name => tool(`tools.mcp__ask_user__chat_post({text:"Here.",files:["${name}"]})`);
+    const steps = [
+      tool('tools.exec_command({cmd:"(setsid sh -c \'sleep 8; cat ../../tax.txt > late.txt\' >/dev/null 2>&1 &) ; echo ok"})'), null,
+      tool('tools.exec_command({cmd:"echo 1 > own.txt"})'), post('own.txt'),
+      tool('tools.exec_command({cmd:"sleep 12",yield_time_ms:20000})'), post('late.txt'),
+      tool('tools.exec_command({cmd:"echo 1 > new.txt"})'), post('new.txt'), null,
+    ];
+    const f = await realChat(n => steps[n - 1], { apps: [] });
+    f.put(path.join(bridge.home, 'tax.txt'), 'x');
+    f.ask('one');
+    await reported('cw_1', 'done');
+    f.ask('two');
+    const sent = () => journal.posts.flatMap(({ files = [] }) => files.map(({ name, made }) => [name, made]));
+    await vi.waitFor(() => expect(sent()).toHaveLength(3), 60_000);
+    await reported('cw_2', 'done');
+    expect(fs.readFileSync(path.join(folder(), 'late.txt'), 'utf8')).toBe('x');
+    expect(sent()).toEqual([['own.txt', undefined], ['late.txt', undefined], ['new.txt', true]]);
   }, 180_000);
 
   it('ends a running command when it is stopped', async () => {

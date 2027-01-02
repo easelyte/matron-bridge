@@ -33,7 +33,7 @@ import { readApiHeaderFile, explainUnauthorized } from './lib/api-header-file.js
 import { withOutboundNotice } from './lib/outbound-redaction.js';
 import { shouldRegister } from './lib/tool-roles.js';
 import { peopleChatTools } from './lib/people-chat-tools.js';
-import { CHAT_DOC_CHANGED, CHAT_SESSION_HIDDEN, CHAT_SESSION_TOOLS } from './lib/people-chat-session-tools.js';
+import { CHAT_DOC_CHANGED, CHAT_SESSION_HIDDEN, chatSessionTools } from './lib/people-chat-session-tools.js';
 
 // The session's environment carries the port the bridge really listens on
 // (MATRON_BRIDGE_API_PORT); an explicit BRIDGE_API_URL still wins.
@@ -2204,7 +2204,7 @@ if (registerPeopleChatTool) {
 }
 
 if (chatSession) {
-  for (const { name, description, schema } of CHAT_SESSION_TOOLS) {
+  for (const { name, description, schema } of chatSessionTools({ files: process.env.BRIDGE_PEOPLE_CHAT_FILES === '1' })) {
     server.registerTool(name, { description, inputSchema: schema }, (input, { signal }) => callPeopleChatTool(name, input, signal));
   }
 }

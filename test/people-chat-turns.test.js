@@ -107,11 +107,23 @@ describe('a request', () => {
   });
 });
 
-it('says that someone on another server gets the name of a file only', async () => {
+it('keeps in mind for the next start whether files cross by themselves', async () => {
+  const level = { now: 'open' };
+  const f = setup({ chatId: 'fr_1', reply: () => ({ status: 200, data: { ...view, chat_id: 'fr_1', level: level.now } }) });
+  const after = async (seq, now) => { level.now = now; await f.ask('go on', seq, { chat_id: 'fr_1', level: now }); return f.session.peopleChat.sendsFiles ?? false; };
+  expect([await after(5, 'open'), await after(6, 'strict'), await after(7, 'open')]).toEqual([true, false, true]);
+  const g = setup({ reply: () => ({ status: 200, data: view }) });
+  await g.ask('go on');
+  expect(g.session.peopleChat).not.toHaveProperty('sendsFiles');
+});
+
+it('says whether someone on another server gets the file, now or once it is shown', async () => {
   const files = { onSaved: () => {}, find: async () => ({ files: [{ realTarget: '/Users/sam/plan.pdf', name: 'plan.pdf' }] }), withSecret: async () => null, upload: async () => ({ files: [{ blob_ref: 'b1', name: 'plan.pdf' }] }) };
-  const posted = async (chatId, input) => (await setup({ chatId, files, reply: path => ({ status: 200, data: path.endsWith('/chat') ? { ...view, chat_id: chatId } : { seq: 9, shown_to: 'both', docs: [] } }) }).turns
+  const posted = async (chatId, input, said = {}) => (await setup({ chatId, files, reply: path => ({ status: 200, data: path.endsWith('/chat') ? { ...view, chat_id: chatId } : { seq: 9, shown_to: 'both', docs: [], ...said } }) }).turns
     .tool({ busy: true, peopleChat: { chatId, peer: 'Priya' } }, '/chat-post', { text: 'Here.', ...input })).body.message;
-  expect(await posted('fr_1', { files: ['plan.pdf'] })).toBe('Posted. Both can see the text. Priya is on another server: they get the name, not the file.');
+  expect(await posted('fr_1', { files: ['plan.pdf'] })).toBe('Posted. Both can see the text. Priya is on another server, which may take only the name of the file, not the file.');
+  expect(await posted('fr_1', { files: ['plan.pdf'] }, { files_cross: true })).toBe('Posted. Both can see it, and Priya gets the file too.');
+  expect(await posted('fr_1', { files: ['plan.pdf'] }, { shown_to: 'only_you', why: 'file' })).toBe('Only your user sees this so far. your user looks at the file first and shows it to Priya with a tap. Don\'t post it again.');
   expect(await posted('fr_1', {})).toBe('Posted. Both can see it.');
   expect(await posted('pr_1', { files: ['plan.pdf'] })).toBe('Posted. Both can see it.');
 });

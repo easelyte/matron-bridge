@@ -45,6 +45,23 @@ describe('the bridge\'s instructions', () => {
   });
 });
 
+it('tells the agent to answer in the chat, for both, and to put there what its person asks for', () => {
+  const told = chatPrompt({ peer: 'Priya', chatId: 'fr_1', sendsFiles: true });
+  expect(told).toMatch(/^- Answer with chat_post, every time.* the answer is for both: leave `to` out\./m);
+  expect(told).toMatch(/^- Use `only_you` when your user asks for something for themselves, or when the answer tells Priya something private/m);
+  expect(told).toMatch(/^- When your user asks for an image, a document or a file here, make it and put it in the chat with chat_post and a short line, for both\..* the path it was saved at/m);
+  expect(told).toMatch(/^- Priya is on another server\. A file you made for this request in this session's folder.* can go there at once\. Any other waits until your user has looked at it/m);
+});
+
+it('tells it nothing new where no file goes to another server by itself', () => {
+  const told = chatPrompt({ peer: 'Priya', chatId: 'fr_1' });
+  expect(told).toMatch(/^- Answer with chat_post\. Priya can read what you post, unless you or the bridge keep it to your user\. Your other text and your steps are seen by your user alone\.$/m);
+  expect(told).not.toMatch(/another server|only_you|image/);
+  const start = more => readChatStart({ chat_id: 'fr_1', peer: 'Priya', ...more });
+  expect(start({ level: 'open' })).toEqual({ chatId: 'fr_1', peer: 'Priya', sendsFiles: true });
+  for (const more of [{}, { level: 'strict' }, { level: 'open', chat_id: 'pr_1' }, { limits: { own: 'anything', theirs: 'files', posts: 'ok' } }]) expect(start(more)).not.toHaveProperty('sendsFiles');
+});
+
 it('leaves the records of Matron to what the person asks for', () => {
   const told = chatPrompt({ peer: 'Priya' });
   expect(told).toMatch(/^- Matron's missions, milestones, tasks, projects, memories, `search` and other chats are for what your user asks for in this chat, or said yes to\. Never use them by yourself/m);
