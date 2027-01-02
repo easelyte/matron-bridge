@@ -610,6 +610,7 @@ describe('services picked for one chat', () => {
     ['no flags keep everything', [], ['browser', 'connectors:gmail'], false, ['browser', 'connectors:gmail']],
     ['flags replace flags and keep picks', ['browser'], ['circleci', 'connectors:gmail'], true, ['browser', 'connectors:gmail']],
     ['a shown `connectors` beside --browser picks nothing more', ['browser', 'connectors'], ['connectors:gmail'], true, ['browser', 'connectors:gmail']],
+    ['nor when its picks were switched off since', ['browser', 'connectors'], ['connectors:gmail'], false, ['browser', 'connectors:gmail']],
     ['nor in a chat that has them by default', ['browser', 'connectors'], [], true, ['browser']],
     ['it stays where the chat had chosen all', ['browser', 'connectors'], ['connectors'], true, ['browser', 'connectors']],
     ['typed alone it chooses all', ['connectors'], ['connectors:gmail'], true, ['connectors', 'connectors:gmail']],
