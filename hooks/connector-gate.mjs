@@ -15,7 +15,8 @@
 // settings file (`--settings <path>`, lib/integration-settings.js) as it is now,
 // so what the owner turns off stops in open chats at once. The session could
 // edit that file, but the file can only take away from the baked policy.
-// `--chosen`: connectors were picked for this chat, not just on by default.
+// `--chosen`: this chat may use every per-chat service; `--chosen-services <id,id>`:
+// only these.
 // Without `--settings` at all, the chat was started by a bridge from before that
 // file, whose code was replaced under it: its baked policy alone counts, until the
 // bridge starts again and ends the chat. This bridge always passes the flag.
@@ -48,7 +49,7 @@ async function main() {
   })();
   if (!policy) return deny('The bridge connector policy could not be read, so this MCP call was not allowed.');
   const verdict = connectorCallDecision(toolName, policy, {
-    chosen: argv.includes('--chosen'),
+    chosen: argv.includes('--chosen') || (option('--chosen-services') ?? '').split(',').filter(Boolean),
     readFile: argv.includes('--settings') ? () => readFileSync(option('--settings'), 'utf8') : null,
   });
   return verdict ? deny(verdict.reason) : null;

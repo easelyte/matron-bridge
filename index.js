@@ -172,9 +172,9 @@ import {
   resolveDefaultExtras,
 } from './lib/mcp-config.js';
 import { messageModel, sessionMessageModel, withMessageModel } from './lib/message-model.js';
-import { CONNECTORS_EXTRA, CONNECTOR_DISALLOWED_TOOLS, connectorsBlockedCode, connectorsBlockedReason, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
-import { createIntegrationSettings } from './lib/integration-settings.js';
-import { createIntegrationsReportStore, createIntegrationsReporter, readIntegrationsState } from './lib/integrations-report.js';
+import { CONNECTORS_EXTRA, CONNECTOR_DISALLOWED_TOOLS, chosenConnectors, extrasWithFlags, isConnectorPick, connectorsBlockedCode, connectorsBlockedReason, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
+import { createIntegrationSettings, serviceName } from './lib/integration-settings.js';
+import { createIntegrationsReportStore, createIntegrationsReporter, readIntegrationsState, serviceAccess } from './lib/integrations-report.js';
 import { createCodexIntegrationsRefresher, readCodexApps } from './lib/codex-integrations.js';
 import { aliasLabel, crashRestartModel, extractModelFlag, isValidModelArg, modelFromEvent, modelOptions, normalizeModelArg, VALID_ALIAS_HINT } from './lib/model-aliases.js';
 import { switchModelInSession, modelButtons, planPrintModelSwitch } from './lib/model-command.js';
@@ -881,7 +881,7 @@ function installedClaudeVersion(cwd) {
 }
 
 function connectorsEnabledFor(mcpExtras, cwd) {
-  const chosen = mcpExtras.includes(CONNECTORS_EXTRA);
+  const chosen = chosenConnectors(mcpExtras);
   const servers = integrationSettings.forChat(chosen);
   // `leftOut`: status and the start line must not show connectors, though the box's default or the chat asks for them.
   if (!hasEnabledConnectors({ servers })) return { on: false, refusal: null, leftOut: integrationSettings.hasRecord() };
@@ -938,6 +938,9 @@ const DEFAULT_MCP_EXTRAS = DEFAULT_MCP_EXTRAS_RAW.filter((ex) => {
 // The same for one session: the owner's settings can turn connectors on for
 // every chat of a box whose own config does not.
 const defaultExtrasOf = (session) => (session.connectorsOn ? effectiveExtras(DEFAULT_MCP_EXTRAS, [CONNECTORS_EXTRA]) : DEFAULT_MCP_EXTRAS);
+// What a chat shows as its extras. Picked services are not listed one by one: they
+// show as `connectors`, like any chat that uses them.
+const shownExtras = (extras, session) => effectiveExtras(extras.filter((extra) => !isConnectorPick(extra)), defaultExtrasOf(session));
 
 // Plugin MCP servers (context7, serena, …) load from this dir. Default: a
 // bridge-owned EMPTY dir so sessions are lean (no plugin MCPs) while ~/.claude
@@ -2166,7 +2169,7 @@ const journalPublisher = createJournalPublisher({
   // approval_kinds: said only by a box whose keys file pins at least one
   // browser passkey. The journal then hands this box a passkey's signed tap
   // to check (lib/approval-gate.js); to every other box it never does.
-  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE, ...peopleChatHelloFeatures(), ...chatWorkHelloFeatures(), ...chatSessionHelloFeatures()], ...approvalKindsReport(approvalGate) }),
+  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE, ...(approvalGate.enabled ? [] : ['integrations_per_chat_v1']), ...peopleChatHelloFeatures(), ...chatWorkHelloFeatures(), ...chatSessionHelloFeatures()], ...approvalKindsReport(approvalGate) }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
   // The display mode in them can pick the silent notice kinds (noticeSilent).
@@ -2794,6 +2797,15 @@ const journalRpcHandler = createRpcRequestHandler({
   // /compact and turn-injection paths. Late-bound like joinMission.
   controlSession: (params, meta) => journalControlSession(params, meta),
   approvals: approvalPaths,
+  // Nothing signs the picks, so a box with approval keys takes none.
+  connectors: approvalGate.enabled ? null : {
+    options: () => integrationSettings.choices().map(({ id, name, tools }) => ({ value: id, label: name, access: serviceAccess(id, tools) === 'read' ? 'read' : 'write' })),
+    usable: integrationSettings.usable,
+    noteOff: (session, ids) => {
+      const text = `Not on in this chat: ${ids.map((id) => serviceName(id)).join(', ')}. The setting on the Integrations page changed before the chat started.`;
+      Promise.resolve(sendToRoom(session.roomId, text)).catch(() => {});
+    },
+  },
   boxLock,
   accountLocked: () => accountLock.isLocked(),
   // Spawn onto a mission: join the new conversation before its opening turn
@@ -3594,7 +3606,7 @@ function journalStatus(session) {
     // array, so "off" reaches clients as []. Legacy Codex exec spawns with an
     // empty MCP config and so has none. Share's token is only minted after
     // pinning roots succeeds, so a failed setup must not report it as on.
-    extras: isCodex && !CODEX_APP_SERVER ? [] : effectiveExtras(session.mcpExtras ?? [], defaultExtrasOf(session)).filter(extra => (extra !== 'share' || session.showFileToken) && !session.skippedMcpExtras?.includes(extra) && (extra !== CONNECTORS_EXTRA || !isCodex)),
+    extras: isCodex && !CODEX_APP_SERVER ? [] : shownExtras(session.mcpExtras ?? [], session).filter(extra => (extra !== 'share' || session.showFileToken) && !session.skippedMcpExtras?.includes(extra) && (extra !== CONNECTORS_EXTRA || !isCodex)),
   });
   // The shared account email cache is Claude-specific — strip it from Codex
   // frames. Codex supplies its own limits; host vitals stay on both.
@@ -10101,7 +10113,7 @@ async function handleCommand(roomId, text, sendReply) {
       // Confirm in the origin room/convo. No link to the new conversation:
       // it appears in Matron on its own.
       // Show what the session actually got: machine defaults plus its own flags.
-      const shownStartExtras = effectiveExtras(mcpExtras, defaultExtrasOf(session)).filter((e) => !session.skippedMcpExtras?.includes(e));
+      const shownStartExtras = shownExtras(mcpExtras, session).filter((e) => !session.skippedMcpExtras?.includes(e));
       const extrasNote = shownStartExtras.length > 0 ? ` (extras: ${shownStartExtras.join(', ')})` : '';
       const permNote = permissionNote(session);
       const startModelNote = startModel ? ` on ${aliasLabel(startModel)}` : '';
@@ -10212,9 +10224,7 @@ async function handleCommand(roomId, text, sendReply) {
       // recreateSession copies fields onto the replacement explicitly, and
       // _deferredCommandText is deliberately not among them.
       const carriedExtras = Array.isArray(existing.mcpExtras) ? existing.mcpExtras : null;
-      const effectiveRestartExtras = restartFlagExtras.length > 0
-        ? restartFlagExtras
-        : (carriedExtras || []);
+      const effectiveRestartExtras = extrasWithFlags(restartFlagExtras, carriedExtras || [], { connectorsOn: existing.connectorsOn });
       const restartSessionId = existing.claudeSessionId;
       const restartWorkdir = existing.workdir;
       await sendReply(plain('restartingChat') ?? `🔄 Restarting ${agentLabel(existing.agent)} session...`);
@@ -10239,7 +10249,7 @@ async function handleCommand(roomId, text, sendReply) {
         persistSession(roomId, restarted.claudeSessionId, restarted.workdir, restarted.originRoomId,
           { model: restartModelFlag.model, ...explicitModelFlag(restartModelFlag.model) });
       }
-      const shownRestartExtras = effectiveExtras(effectiveRestartExtras, defaultExtrasOf(restarted)).filter((e) => !restarted.skippedMcpExtras?.includes(e));
+      const shownRestartExtras = shownExtras(effectiveRestartExtras, restarted).filter((e) => !restarted.skippedMcpExtras?.includes(e));
       const extrasLine = shownRestartExtras.length > 0
         ? `\nExtras: ${shownRestartExtras.join(', ')}`
         : '';
@@ -10498,9 +10508,7 @@ async function handleCommand(roomId, text, sendReply) {
           sessionId: resumeSessionId,
         },
       });
-      const effectiveResumeExtras = resumeExtras.length > 0
-        ? resumeExtras
-        : resumeState.mcpExtras;
+      const effectiveResumeExtras = extrasWithFlags(resumeExtras, resumeState.mcpExtras ?? []);
       // A removed bridge-made worktree cannot be resumed (see createSession).
       const removedWorktree = worktreeRemovedForResume(actualWorkdir, selectedAgent, resumeSessionId);
       if (removedWorktree) {

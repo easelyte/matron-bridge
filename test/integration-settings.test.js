@@ -60,6 +60,8 @@ describe('effective policy', () => {
     const policy = { every: { a: ['x'] }, perChat: { b: ['y'] } };
     expect(chatServers(policy, false)).toEqual({ a: ['x'] });
     expect(chatServers(policy, true)).toEqual({ a: ['x'], b: ['y'] });
+    expect(chatServers({ ...policy, perChat: { claude_ai_Gmail: ['y'], claude_ai_Google_Drive: ['z'] } }, ['gmail', 'notes']))
+      .toEqual({ a: ['x'], claude_ai_Gmail: ['y'] });
   });
 });
 
@@ -222,6 +224,17 @@ describe('the settings in force', () => {
     expect(saved().policy.every.claude_ai_Gmail).toEqual(reads('gmail'));
   });
 
+  it('lists what a new chat can pick, and which picks it would get', () => {
+    const { settings } = make({ onByDefault: false, servers: { ...LOCAL, claude_ai_Team_Wiki: ['find'], claude_ai_Empty: [] } });
+    hello(settings, 1, entry('gmail', 'every_chat'), entry('google_drive', 'per_chat'), entry('google_calendar', 'off'));
+    expect(settings.choices()).toEqual([
+      { id: 'notes', name: 'Notes', tools: ['find'] },
+      { id: 'team_wiki', name: 'Team Wiki', tools: ['find'] },
+      { id: 'google_drive', name: 'Google Drive', tools: reads('google_drive') },
+    ]);
+    expect(settings.usable(['google_calendar', 'google_drive', 'gmail', 'empty', 'unknown'])).toEqual(['google_drive', 'gmail']);
+  });
+
   it('offers connectors as soon as some chat could use a tool', () => {
     const { settings } = make({ servers: {} });
     expect(settings.offered()).toBe(false);
@@ -258,6 +271,10 @@ describe('the gate hook with the settings file', () => {
     write({}, gmail);
     expect(run(GET)).toMatchObject(denied);
     expect(run(GET, { args: ['--settings', file, '--chosen'] })).toBeNull();
+    expect(run(GET, { args: ['--settings', file, '--chosen-services', 'google_drive,gmail'] })).toBeNull();
+    for (const args of [['--chosen-services', 'google_drive'], ['--chosen-services', ''], ['--chosen-services']]) {
+      expect(run(GET, { args: ['--settings', file, ...args] })).toMatchObject(denied);
+    }
   });
 
   it.each([
@@ -291,6 +308,9 @@ describe('the gate hook with the settings file', () => {
     const command = (more) => connectorGateEntry({ hooksDir: '/h', gatePolicy: { own: [], servers: {} }, platform: 'linux', ...more }).hooks[0].command;
     expect(command({ settingsFile: '/s.json' })).toContain(" --settings '/s.json'");
     expect(command({})).toMatch(/ --settings ''$/);
+    expect(command({ chosen: [] })).not.toContain('--chosen');
+    expect(command({ chosen: true })).toMatch(/--chosen'?$/);
+    expect(command({ chosen: ['gmail', 'google_drive'] })).toMatch(/--chosen-services'? '?gmail,google_drive'?$/);
   });
 
   it('says that the owner turned a service off, and not that it was never listed', () => {

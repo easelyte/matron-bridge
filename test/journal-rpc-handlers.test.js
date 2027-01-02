@@ -1339,3 +1339,78 @@ describe('an @name in the task of a started session', () => {
     expect(text).not.toContain('@');
   });
 });
+
+describe('services picked in New Chat', () => {
+  const setup = ({ usable = (ids) => ids, connectorsOn = true, ...overrides } = {}) => {
+    const starts = [];
+    const notes = [];
+    const connectors = {
+      options: () => [{ value: 'gmail', label: 'Gmail', access: 'read' }],
+      usable, noteOff: (session, ids) => notes.push(ids),
+    };
+    const { handler, responses } = harness({
+      connectors, startSession: (args) => { starts.push(args); return { claudeSessionId: 'session-uuid-1', connectorsOn }; },
+      injectTurn: () => true, ...overrides,
+    });
+    return { starts, notes, start: (params, from = 7) => { handler({ ...REQ('start', params), from_device_id: from }); return responses.at(-1); }, handler, responses };
+  };
+
+  it('offers them beside the agents, and nothing where there are none', () => {
+    const offered = (overrides) => { const s = setup(overrides); s.handler(REQ('recent_folders', {})); return s.responses[0].result; };
+    expect(offered().connector_options).toEqual([{ value: 'gmail', label: 'Gmail', access: 'read' }]);
+    expect(offered({ connectors: null })).not.toHaveProperty('connector_options');
+    expect(offered({ connectors: { options: () => [] } })).not.toHaveProperty('connector_options');
+    const broken = offered({ connectors: { options: () => { throw new Error('x'); } } });
+    expect(broken).not.toHaveProperty('connector_options');
+    expect(broken.folders).toHaveLength(1);
+  });
+
+  it('starts the chat with the picks it can get and names the others', () => {
+    const { start, starts, notes } = setup({ usable: (ids) => ids.filter((id) => id !== 'google_drive') });
+    expect(start({ browser: true, connectors: ['gmail', 'google_drive', 'gmail'] })).toMatchObject({
+      ok: true, result: { convo_id: 'session-uuid-1', connectors: ['gmail'], connectors_off: ['google_drive'] },
+    });
+    expect(starts[0].mcpExtras).toEqual(['browser', 'connectors:gmail']);
+    expect(notes).toEqual([['google_drive']]);
+  });
+
+  it('says none is on when the session could not use connectors', () => {
+    const { start, notes } = setup({ connectorsOn: false });
+    expect(start({ connectors: ['gmail'] }).result).toMatchObject({ connectors: [], connectors_off: ['gmail'] });
+    // The bridge has already said why in the chat.
+    expect(notes).toEqual([]);
+  });
+
+  it.each([[undefined], [null], [[]]])('reads %j as no pick', (connectors) => {
+    const { start, starts } = setup();
+    const { ok, result } = start({ connectors });
+    expect(ok).toBe(true);
+    expect(result).not.toHaveProperty('connectors');
+    expect(result).not.toHaveProperty('connectors_off');
+    expect(starts[0].mcpExtras).toEqual([]);
+  });
+
+  it.each([
+    ['no list', { connectors: 'gmail' }], ['an object', { connectors: { gmail: true } }], ['another spelling', { connectors: ['Gmail'] }],
+    ['no text', { connectors: [1] }], ['an endless list', { connectors: Array(65).fill('gmail') }], ['a Codex start', { agent: 'codex', connectors: ['gmail'] }],
+  ])('refuses %s and starts nothing', (_label, params) => {
+    const { start, starts } = setup({ codexAvailable: () => true });
+    expect(start(params)).toMatchObject({ ok: false, error: { code: 'bad_connectors' } });
+    expect(starts).toEqual([]);
+  });
+
+  it('refuses picks on a box that takes none', () => {
+    const { start, starts } = setup({ connectors: null });
+    expect(start({ connectors: ['gmail'] })).toMatchObject({ ok: false, error: { code: 'bad_connectors' } });
+    expect(starts).toEqual([]);
+    expect(start({}).ok).toBe(true);
+  });
+
+  it.each([['an agent asked for', { prompt: 'do it', workdir: '/w' }, 7], ['the journal sent', {}, 0]])('gives none to a start %s', (_label, params, from) => {
+    const { start, starts } = setup();
+    const { ok, result } = start({ ...params, connectors: ['gmail'] }, from);
+    expect(ok).toBe(true);
+    expect(result).not.toHaveProperty('connectors');
+    expect(starts[0].mcpExtras).toEqual([]);
+  });
+});
