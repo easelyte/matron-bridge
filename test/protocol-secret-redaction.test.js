@@ -38,6 +38,16 @@ describe.each([false, true])('protocol secrets (room mode %s)', roomText => {
     const text = `curl \\\n  --ntlm \\\n  --user 'CORP\\alice:${STRUCTURED_SECRET}' https://example.com/`;
     expect(redact(text)).not.toContain(STRUCTURED_SECRET);
   });
+  it.each(['Cookie: sid=', 'Authorization: "', 'Proxy-Authorization: '])(
+    'bounds an earlier structured continuation before %s', following => {
+      const prose = 'more words here\n'.repeat(40);
+      const nextHeader = following + STRUCTURED_SECRET + (following.endsWith('"') ? '"' : '');
+      const safe = JSON.parse(redact(JSON.stringify({ body: `Authorization: "abc" tail\n${prose}${nextHeader}`, next: 'ordinary' })));
+      expect(safe.body).toContain(prose);
+      expect(safe.body).toContain(following.split(':', 1)[0] + ':');
+      expect(safe.body).not.toContain(STRUCTURED_SECRET);
+      expect(safe.next).toBe('ordinary');
+    });
   it('preserves unrelated commands', () => {
     const text = 'id -u\nprogram --user alice\ncurl -I https://example.com/';
     expect(redact(text)).toBe(text);
@@ -175,3 +185,21 @@ it.each(['"', "'"])(
     expect(performance.now() - started).toBeLessThan(1500);
     expect(safe).toContain('\nordinary tail');
   });
+
+it.each(['"', "'"])('indexes a long continuation shared by many headers %s', quote => {
+  const unit = `Authorization: ${quote}abc${quote} tail `;
+  const text = unit.repeat(Math.ceil(32768 / unit.length)) + '\n' + 'X'.repeat(65536) + STRUCTURED_SECRET;
+  const started = performance.now();
+  const safe = redactProtocolSecrets(text, () => 'fixture');
+  expect(performance.now() - started).toBeLessThan(1500);
+  expect(safe).not.toContain(STRUCTURED_SECRET);
+});
+
+it('indexes distant structured header continuations once', () => {
+  const unit = 'Authorization: "abc" tail\nmore words here\n';
+  const text = unit.repeat(Math.ceil(65536 / unit.length)) + 'more words here\n'.repeat(40) + STRUCTURED_SECRET;
+  const started = performance.now();
+  const safe = redactProtocolSecrets(text, () => 'fixture', undefined, { structured: true });
+  expect(performance.now() - started).toBeLessThan(1500);
+  expect(safe).not.toContain(STRUCTURED_SECRET);
+});

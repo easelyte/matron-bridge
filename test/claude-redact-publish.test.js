@@ -75,7 +75,7 @@ it('redacts complete multiline values before an assistant message is split', () 
   expect(received.join('')).not.toMatch(/first-line|fixture-data|last-line/);
 });
 
-it.each([...publicationRedactionCases, ...chatStrictLabelCases])('redacts structured assistant output before publication: $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
+it.each([...publicationRedactionCases, ...chatStrictLabelCases])('redacts structured assistant output before publication: $label', ({ text, secrets = [STRUCTURED_SECRET], preserve = [] }) => {
   const received = [];
   const session = { responseBuffer: text, sendCallback: body => received.push(body) };
   const context = vm.createContext({ claudePublish: createClaudePublishGuard({ redact: createPublishRedactor({ env: {} }) }),
@@ -86,6 +86,7 @@ it.each([...publicationRedactionCases, ...chatStrictLabelCases])('redacts struct
   context.flushResponse(session);
   expect(received).toHaveLength(1);
   for (const value of secrets) expect(received[0]).not.toContain(value);
+  for (const value of preserve) expect(received[0]).toContain(value);
   expect(received[0]).toContain('[REDACTED:');
   if (text.startsWith('{')) expect(JSON.parse(received[0]).next).toBe('outer ordinary');
 });

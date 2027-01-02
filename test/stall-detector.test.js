@@ -3,7 +3,7 @@ import { stallFromAssistantEvent, stallResetsAt } from '../lib/stall-detector.js
 import { buildSessionStatus, contextGaugeText } from '../lib/session-status.js';
 import { modelFromEvent } from '../lib/model-aliases.js';
 
-// The record observed on ang (print mode, sdk-cli transcript, Sept 2026).
+// The record observed in practice (print mode, sdk-cli transcript, Sept 2026).
 const REAL_STALL = {
   type: 'assistant', isApiErrorMessage: true, error: 'rate_limit', apiErrorStatus: 429,
   message: { model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: "You've reached your Fable limit. Switch to another model, or manage usage credits at claude.ai/settings/usage?from=cc_cli_limit_message, to continue." }], usage: { input_tokens: 0, output_tokens: 0 } },

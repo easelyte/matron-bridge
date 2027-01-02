@@ -48,6 +48,13 @@ describe('projects-format', () => {
     expect(projectLine(null)).toBe('(unknown project)');
   });
 
+  it('a lane says so on its line, full and brief; a goal says nothing', () => {
+    const lane = { num: 75, title: 'Weekly releases', state: 'open', lane: true, open_items: 0, needs_you: 0 };
+    expect(projectLine(lane)).toBe('#75 Weekly releases — open, lane, 0 open items');
+    expect(projectLine({ ...lane, lane: false })).toBe('#75 Weekly releases — open, 0 open items');
+    expect(formatProjectList({ projects: [lane, { ...lane, num: 76, lane: false }], brief: true })).toBe('#75 Weekly releases — lane\n#76 Weekly releases');
+  });
+
   it('list: one block per project with its status or none; empty list', () => {
     const out = formatProjectList({ projects: [row, { ...row, id: 'pj_3', num: 74, title: 'Site', status: null, missions: undefined }] });
     expect(out.split('\n')).toEqual([

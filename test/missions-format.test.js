@@ -80,7 +80,7 @@ describe('missions-format', () => {
       items: [{ num: 64, title: 'Q?', awaiting: 'user' }, { num: 65, title: 'T', awaiting: 'agent' }],
       conversations: [
         { id: 'c1', title: 'Session', box: 'box-2', state: 'running' },
-        { id: 'c2', title: 'Full', box: 'ang', state: 'waiting', status: { model: 'claude-opus-5-5', context: { tokens: 870000, window: 1000000, pct: 87 }, reported_at: 1700000000000 } },
+        { id: 'c2', title: 'Full', box: 'box-a', state: 'waiting', status: { model: 'claude-opus-5-5', context: { tokens: 870000, window: 1000000, pct: 87 }, reported_at: 1700000000000 } },
       ],
     }, { now: 1700000120000 });
     expect(out.split('\n')).toEqual([
@@ -93,7 +93,7 @@ describe('missions-format', () => {
       '- #65 T — awaiting agent',
       'Conversations:',
       '- c1 Session (box-2, running)',
-      '- c2 Full (ang, waiting · opus-5-5 · 870k/1m 87% · reported 2 min ago)',
+      '- c2 Full (box-a, waiting · opus-5-5 · 870k/1m 87% · reported 2 min ago)',
     ]);
   });
   it('blocked renders every 409 reason as an instruction', () => {
@@ -153,7 +153,7 @@ describe('missions-format', () => {
       mission, milestones: [], items: [],
       conversations: [
         { id: 'c1', title: 'Now', box: 'box-2', state: 'running', current: true, subchat_count: 2 },
-        { id: 'c2', title: 'Before', box: 'ang', state: 'idle', current: false, ended_at: 1700000000000, subchat_count: 1 },
+        { id: 'c2', title: 'Before', box: 'box-a', state: 'idle', current: false, ended_at: 1700000000000, subchat_count: 1 },
       ],
       conversation_missions: [
         { num: 61, title: 'Missions', state: 'open', current: true, active: true },
@@ -165,7 +165,7 @@ describe('missions-format', () => {
     expect(out.split('\n').slice(-8)).toEqual([
       'Conversations:',
       '- c1 Now (box-2, running · 2 sub-chats)',
-      '- c2 Before (ang, idle · left 2023-11-14T22:13:20.000Z · 1 sub-chat)',
+      '- c2 Before (box-a, idle · left 2023-11-14T22:13:20.000Z · 1 sub-chat)',
       "This conversation's missions:",
       '- #61 Missions — current',
       '- #3 Other — also on',

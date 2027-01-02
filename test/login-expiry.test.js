@@ -218,15 +218,15 @@ describe('login-expiry wiring (source inspection)', () => {
 
 describe('login-expired card', () => {
   it('names the box and says to tap Log in or send /login', () => {
-    const text = loginExpiredCardText('ang');
-    expect(text).toContain('ang');
+    const text = loginExpiredCardText('box-a');
+    expect(text).toContain('box-a');
     expect(text).toContain('Tap Log in');
     expect(text).toContain('/login');
     expect(loginExpiredCardText('')).toContain('this box');
   });
 
   it('is a picker frame offering login:start', () => {
-    const payload = { question: loginExpiredCardText('ang'), options: loginButtons(), mode: 'pick_one' };
+    const payload = { question: loginExpiredCardText('box-a'), options: loginButtons(), mode: 'pick_one' };
     expect(isPickerFrame(payload)).toBe(true);
     expect([...pickerFrameValues(payload)]).toEqual(['login:start']);
   });
