@@ -86,7 +86,7 @@ describe('projects wiring', () => {
     const fn = askUser.slice(start, end);
     expect(fn).toContain('formatProjectBlocked(data)');
     expect(fn).toContain('formatProjectJournalError(name, data)');
-    expect(fn).toMatch(/if \(name === 'create'\) payload\.idem_key = missionIdemKey\(\{ op: 'project_create', roomId: ROOM_ID, title: args\?\.title, body: args\?\.body \}\);/);
+    expect(fn).toMatch(/if \(name === 'create'\) payload\.idem_key = missionIdemKey\(\{ op: 'project_create', roomId: ROOM_ID, title: args\?\.title, body: args\?\.body, lane: args\?\.lane \}\);/);
     expect(fn).toContain('${BRIDGE_API}/projects/${name}');
     expect(fn).not.toContain('isError');
   });

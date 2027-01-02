@@ -189,12 +189,44 @@ describe('projects handlers', () => {
     expect((await old.h.create({ roomId: '!r:s', title: 'P' })).body.error).toBe('the journal refused the project — this deployment may not have the /projects routes yet (deploy the journal projects update), or this conversation has no journal row yet or is not writable by this session');
   });
 
-  it('update: num required, title or body required, carries convo_id; any agent', async () => {
+  it('lane: create and update send a boolean, alone or beside other fields; anything else is 400', async () => {
+    const known = { id: 'pj_1', num: 70, title: 'Weekly releases', state: 'open', lane: true };
+    const { h, client } = fixture({
+      create: vi.fn(async () => ({ status: 201, data: { project: known } })),
+      update: vi.fn(async () => ({ status: 200, data: { project: known } })),
+    });
+    expect((await h.create({ roomId: '!r:s', title: 'Weekly releases', lane: true })).status).toBe(201);
+    expect(client.create.mock.calls[0][0]).toEqual({ title: 'Weekly releases', lane: true, convo_id: 'c1' });
+    expect((await h.update({ roomId: '!r:s', num: 70, lane: false })).status).toBe(200);
+    expect(client.update.mock.calls[0]).toEqual([70, { lane: false, convo_id: 'c1' }]);
+    for (const lane of ['true', 1, null]) {
+      expect((await h.update({ roomId: '!r:s', num: 70, lane })).body.error).toBe('lane must be true or false');
+      expect((await h.create({ roomId: '!r:s', title: 'x', lane })).body.error).toBe('lane must be true or false');
+    }
+    expect(client.update).toHaveBeenCalledTimes(1);
+    expect(client.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('lane: a journal from before lanes is never reported as having made the mark', async () => {
+    // Beside a title it drops the key; alone it refuses the empty PATCH.
+    const old = fixture();
+    const said = 'project #70 was saved, but this journal does not know lanes yet, so it is not marked as one — deploy the journal update';
+    expect((await old.h.update({ roomId: '!r:s', num: 70, title: 'T', lane: true })).body.error).toBe(said);
+    expect((await old.h.create({ roomId: '!r:s', title: 'T', lane: true })).body.error).toBe(said);
+    // Every project there is a goal already, which is what false asks for.
+    expect((await old.h.update({ roomId: '!r:s', num: 70, title: 'T', lane: false })).status).toBe(200);
+    expect((await old.h.create({ roomId: '!r:s', title: 'T', lane: false })).status).toBe(201);
+    const refuses = fixture({ update: vi.fn(async () => ({ status: 400, data: { error: 'bad_request' } })) });
+    expect((await refuses.h.update({ roomId: '!r:s', num: 70, lane: true })).body.error).toBe('this journal does not know lanes yet, so nothing was changed — deploy the journal update');
+    expect((await refuses.h.update({ roomId: '!r:s', num: 70, title: 'T' })).body.error).toBe('bad_request');
+  });
+
+  it('update: num required, title, body or lane required, carries convo_id; any agent', async () => {
     const { h, client } = fixture();
     expect((await h.update({ roomId: '!r:s', title: 'T' })).status).toBe(400);
     const empty = await h.update({ roomId: '!r:s', num: 70 });
     expect(empty.status).toBe(400);
-    expect(empty.body.error).toBe('title, body, health or due is required');
+    expect(empty.body.error).toBe('title, body, health, due or lane is required');
     expect((await h.update({ roomId: '!r:s', num: 70, title: '' })).status).toBe(400);
     expect((await h.update({ roomId: '!r:s', num: 70, title: 'Promo', body: 'b' })).status).toBe(200);
     expect(client.update.mock.calls[0]).toEqual([70, { title: 'Promo', body: 'b', convo_id: 'c1' }]);

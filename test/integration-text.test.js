@@ -123,7 +123,7 @@ describe('frameJournalReadBody: each tag covers only its own text', () => {
   });
 });
 
-describe('Pat review fixes', () => {
+describe('Review fixes', () => {
   it('strips look-alike quotes and brackets from the display name', () => {
     expect(integrationName({ type: 'integration', display_name: 'CI”］ ［Matron＂ ⟨x⟩ «y» ‹z› 「w」' })).toBe('CI Matron x y z w');
     expect(integrationName({ type: 'integration', display_name: 'Déploiement-CI #2 / prod' })).toBe('Déploiement-CI #2 / prod');

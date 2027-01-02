@@ -76,7 +76,7 @@ describe('publish-side Codex redaction', () => {
     expect(published).toHaveLength(1);
     expect(published[0].payload.body).toBe(text);
   });
-  it.each([...publicationRedactionCases, ...chatStrictLabelCases])('redacts structured final answers before publication: $label', ({ text, secrets = [STRUCTURED_SECRET] }) => {
+  it.each([...publicationRedactionCases, ...chatStrictLabelCases])('redacts structured final answers before publication: $label', ({ text, secrets = [STRUCTURED_SECRET], preserve = [] }) => {
     const publisher = makePublisher();
     const ctx = { publisher, convoId: 'convo-a', runId: RUN_ID, meta: { schemaVersion: SCHEMA_VERSION },
       state: {}, redact: createPublishRedactor({ env: {} }) };
@@ -85,6 +85,7 @@ describe('publish-side Codex redaction', () => {
     const published = publisher.calls.filter(call => call.method === 'publishText');
     expect(published).toHaveLength(1);
     for (const value of secrets) expect(published[0].payload.body).not.toContain(value);
+    for (const value of preserve) expect(published[0].payload.body).toContain(value);
     expect(published[0].payload.body).toContain('[REDACTED:');
     if (text.startsWith('{')) expect(JSON.parse(published[0].payload.body).next).toBe('outer ordinary');
   });
