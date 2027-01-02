@@ -609,10 +609,11 @@ describe('services picked for one chat', () => {
   it.each([
     ['no flags keep everything', [], ['browser', 'connectors:gmail'], false, ['browser', 'connectors:gmail']],
     ['flags replace flags and keep picks', ['browser'], ['circleci', 'connectors:gmail'], true, ['browser', 'connectors:gmail']],
-    ['a shown `connectors` beside another flag picks nothing more', ['browser', 'connectors'], ['connectors:gmail'], true, ['browser', 'connectors:gmail']],
+    ['a shown `connectors` beside --browser picks nothing more', ['browser', 'connectors'], ['connectors:gmail'], true, ['browser', 'connectors:gmail']],
     ['nor in a chat that has them by default', ['browser', 'connectors'], [], true, ['browser']],
     ['it stays where the chat had chosen all', ['browser', 'connectors'], ['connectors'], true, ['browser', 'connectors']],
     ['typed alone it chooses all', ['connectors'], ['connectors:gmail'], true, ['connectors', 'connectors:gmail']],
+    ['and beside any flag but --browser', ['share', 'connectors'], ['connectors:gmail'], true, ['share', 'connectors', 'connectors:gmail']],
     ['and in a chat without them', ['browser', 'connectors'], [], false, ['browser', 'connectors']],
   ])('%s', (_label, flags, carried, connectorsOn, expected) => {
     expect(extrasWithFlags(flags, carried, { connectorsOn })).toEqual(expected);
