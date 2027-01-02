@@ -19045,7 +19045,10 @@ function startIdleReaper() {
         journalEvictConvoInput(session);
       }
     }
-    // Lease the host-side keep-awake marker for the held sessions; a lease
+    // A Codex run can outlive its chat; no session above stands for it then.
+    const liveIds = new Set([...sessions.values()].filter((s) => s.alive && !s._autoStopped).map((s) => s.claudeSessionId));
+    held += codexOpenRuns.all().filter((r) => !liveIds.has(r.sessionId)).length;
+    // Lease the host-side keep-awake marker for the held work; a lease
     // is re-issued every tick and lapses on its own when nothing holds, so a
     // crashed bridge cannot pin the box.
     workHoldUntil = held > 0 ? now + WORK_HOLD_LEASE_MS : 0;

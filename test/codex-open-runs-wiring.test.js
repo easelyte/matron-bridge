@@ -135,6 +135,46 @@ describe('a Codex run and its chat', () => {
   });
 });
 
+describe('the keep-awake lease', () => {
+  // One tick of index.js's own reaper; returns the lease it leaves behind.
+  async function tick(sessions) {
+    let run;
+    const refreshKeepAwakeMarker = vi.fn();
+    const context = {
+      sessions: new Map(sessions.map((s) => [s.roomId, s])),
+      codexOpenRuns: createCodexOpenRuns({ root, isWrapperAlive: () => running, now: () => now }),
+      refreshKeepAwakeMarker,
+      setInterval: (fn) => { run = fn; return { unref() {} }; },
+      Date: { now: () => now }, shuttingDown: false,
+      SESSION_IDLE_TIMEOUT_MS: 3600_000, SESSION_IDLE_CHECK_MS: 1, WORK_HOLD_LEASE_MS: 1000, PRE_REAP_HANDOFF: {},
+      pastIdleTimeout: () => false, handoffIdleSince: (s) => s.lastActivity, handoffDue: () => false, controlOccupied: () => false,
+      refreshTransferHold: () => {}, sweepTransferInbox: () => {},
+    };
+    vm.runInNewContext(`${source('startIdleReaper')}\nstartIdleReaper();`, context);
+    await run();
+    expect(refreshKeepAwakeMarker).toHaveBeenCalledTimes(1);
+    return { until: context.workHoldUntil, work: context.workHoldSessions };
+  }
+
+  it('is renewed for a run whose chat is gone, until the run ends', async () => {
+    addRun('chat');
+    const held = { until: now + 1000, work: 1 };
+    expect(await tick([])).toEqual(held);
+    expect(await tick([chat({ alive: false })])).toEqual(held);
+    expect(await tick([chat({ _autoStopped: true })])).toEqual(held);
+    running = false;
+    expect(await tick([])).toEqual({ until: 0, work: 0 });
+  });
+
+  it('leaves a run of a live chat to that chat, and lapses with the caps', async () => {
+    addRun('chat');
+    expect(await tick([chat()])).toEqual({ until: 0, work: 0 });
+    fs.rmSync(path.join(root, 'chat'), { recursive: true });
+    addRun('chat', 'abcd', now - WORK_HOLD_MAX_MS);
+    expect(await tick([])).toEqual({ until: 0, work: 0 });
+  });
+});
+
 describe('the run records at teardown', () => {
   const sink = () => fs.existsSync(path.join(root, 'chat'));
 
