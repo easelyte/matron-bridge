@@ -1374,6 +1374,24 @@ describe('services picked in New Chat', () => {
     expect(notes).toEqual([['google_drive']]);
   });
 
+  it('goes by the settings at the start, not by those before the model fallback was read', async () => {
+    let on = ['gmail', 'google_drive'];
+    let ready;
+    const { start, starts, notes, responses } = setup({ usable: (ids) => ids.filter((id) => on.includes(id)), startModelFallback: () => new Promise((resolve) => { ready = resolve; }) });
+    start({ connectors: ['gmail', 'google_drive'] });
+    expect(starts).toEqual([]);
+    on = ['google_drive'];
+    ready(null);
+    await vi.waitFor(() => expect(responses).toHaveLength(1));
+    expect(responses[0].result).toMatchObject({ connectors: ['google_drive'], connectors_off: ['gmail'] });
+    expect(starts[0].mcpExtras).toEqual(['connectors:google_drive']);
+    expect(notes).toEqual([['gmail']]);
+  });
+
+  it('takes as many as the limit', () => {
+    expect(setup().start({ connectors: Array.from({ length: 64 }, (_, i) => `s${i}`) }).result.connectors).toHaveLength(64);
+  });
+
   it('says none is on when the session could not use connectors', () => {
     const { start, notes } = setup({ connectorsOn: false });
     expect(start({ connectors: ['gmail'] }).result).toMatchObject({ connectors: [], connectors_off: ['gmail'] });

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeGatePolicy } from '../lib/claudeai-connectors.js';
 import { integrationCatalogue } from '../lib/integration-catalogue.js';
 import { connectorGateEntry } from '../lib/permission-prompt.js';
-import { chatServers, createIntegrationSettings, effectivePolicy, parseRecord, parseSettingsFile } from '../lib/integration-settings.js';
+import { chatServers, createConnectorPicks, createIntegrationSettings, effectivePolicy, parseRecord, parseSettingsFile } from '../lib/integration-settings.js';
 
 const HOOK = fileURLToPath(new URL('../hooks/connector-gate.mjs', import.meta.url));
 const reads = (id) => [...integrationCatalogue.get(id).read].sort();
@@ -225,7 +225,7 @@ describe('the settings in force', () => {
   });
 
   it('lists what a new chat can pick, and which picks it would get', () => {
-    const { settings } = make({ onByDefault: false, servers: { ...LOCAL, claude_ai_Team_Wiki: ['find'], claude_ai_Empty: [] } });
+    const { settings } = make({ onByDefault: false, servers: { ...LOCAL, claude_ai_Team_Wiki: ['find'], claude_ai_Empty: [], [`claude_ai_${'x'.repeat(65)}`]: ['find'] } });
     hello(settings, 1, entry('gmail', 'every_chat'), entry('google_drive', 'per_chat'), entry('google_calendar', 'off'));
     expect(settings.choices()).toEqual([
       { id: 'notes', name: 'Notes', tools: ['find'] },
@@ -233,6 +233,21 @@ describe('the settings in force', () => {
       { id: 'google_drive', name: 'Google Drive', tools: reads('google_drive') },
     ]);
     expect(settings.usable(['google_calendar', 'google_drive', 'gmail', 'empty', 'unknown'])).toEqual(['google_drive', 'gmail']);
+  });
+
+  it('offers New Chat what a start can name, and nothing on a box with approval keys', () => {
+    const { settings } = make({ onByDefault: false, servers: { ...LOCAL, [`claude_ai_${'x'.repeat(64)}`]: ['find'] } });
+    hello(settings, 1, entry('google_drive', 'per_chat'));
+    const said = [];
+    const picks = createConnectorPicks({ gate: { enabled: false }, settings, say: (...args) => said.push(args) });
+    expect(picks.options()).toEqual([
+      // A tool that writes, a service without a reviewed list, and read tools only.
+      { value: 'gmail', label: 'Gmail', access: 'write' }, { value: 'notes', label: 'Notes', access: 'write' },
+      { value: 'x'.repeat(64), label: 'x'.repeat(64), access: 'write' }, { value: 'google_drive', label: 'Google Drive', access: 'read' },
+    ]);
+    picks.noteOff('chat', ['gmail', 'team_wiki']);
+    expect(said).toEqual([['chat', 'Not on in this chat: Gmail, team_wiki. The setting on the Integrations page changed before the chat started.']]);
+    expect(createConnectorPicks({ gate: { enabled: true }, settings, say: () => {} })).toBeNull();
   });
 
   it('offers connectors as soon as some chat could use a tool', () => {
@@ -271,8 +286,8 @@ describe('the gate hook with the settings file', () => {
     write({}, gmail);
     expect(run(GET)).toMatchObject(denied);
     expect(run(GET, { args: ['--settings', file, '--chosen'] })).toBeNull();
-    expect(run(GET, { args: ['--settings', file, '--chosen-services', 'google_drive,gmail'] })).toBeNull();
-    for (const args of [['--chosen-services', 'google_drive'], ['--chosen-services', ''], ['--chosen-services']]) {
+    expect(run(GET, { args: ['--settings', file, '--chosen-services=google_drive,gmail'] })).toBeNull();
+    for (const args of [['--chosen-services=google_drive'], ['--chosen-services='], ['--chosen-services=--chosen']]) {
       expect(run(GET, { args: ['--settings', file, ...args] })).toMatchObject(denied);
     }
   });
@@ -310,7 +325,7 @@ describe('the gate hook with the settings file', () => {
     expect(command({})).toMatch(/ --settings ''$/);
     expect(command({ chosen: [] })).not.toContain('--chosen');
     expect(command({ chosen: true })).toMatch(/--chosen'?$/);
-    expect(command({ chosen: ['gmail', 'google_drive'] })).toMatch(/--chosen-services'? '?gmail,google_drive'?$/);
+    expect(command({ chosen: ['gmail', 'google_drive'] })).toMatch(/--chosen-services=gmail,google_drive'?$/);
   });
 
   it('says that the owner turned a service off, and not that it was never listed', () => {

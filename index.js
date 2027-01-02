@@ -173,8 +173,8 @@ import {
 } from './lib/mcp-config.js';
 import { messageModel, sessionMessageModel, withMessageModel } from './lib/message-model.js';
 import { CONNECTORS_EXTRA, CONNECTOR_DISALLOWED_TOOLS, chosenConnectors, extrasWithFlags, isConnectorPick, connectorsBlockedCode, connectorsBlockedReason, connectorSettingsFragment, discoverLocalMcpServerNames, hasEnabledConnectors, parseConnectorPolicy, withAlwaysLoad } from './lib/claudeai-connectors.js';
-import { createIntegrationSettings, serviceName } from './lib/integration-settings.js';
-import { createIntegrationsReportStore, createIntegrationsReporter, readIntegrationsState, serviceAccess } from './lib/integrations-report.js';
+import { createConnectorPicks, createIntegrationSettings } from './lib/integration-settings.js';
+import { createIntegrationsReportStore, createIntegrationsReporter, readIntegrationsState } from './lib/integrations-report.js';
 import { createCodexIntegrationsRefresher, readCodexApps } from './lib/codex-integrations.js';
 import { aliasLabel, crashRestartModel, extractModelFlag, isValidModelArg, modelFromEvent, modelOptions, normalizeModelArg, VALID_ALIAS_HINT } from './lib/model-aliases.js';
 import { switchModelInSession, modelButtons, planPrintModelSwitch } from './lib/model-command.js';
@@ -791,9 +791,10 @@ const RAW_MCP_CONFIG = mergeMcpConfigs(
 // something, and BRIDGE_CLAUDEAI_CONNECTORS=1 turns it on for every session.
 // `connectors` is the name of the flag, so an mcpExtras group of that name is
 // ignored rather than letting one flag mean two things.
-if (Object.prototype.hasOwnProperty.call(RAW_MCP_CONFIG.mcpExtras || {}, CONNECTORS_EXTRA)) {
-  console.warn(`[connectors] "${CONNECTORS_EXTRA}" is reserved for claude.ai connectors; ignoring the mcpExtras group of that name. Rename it to keep using it.`);
-  delete RAW_MCP_CONFIG.mcpExtras[CONNECTORS_EXTRA];
+// The same goes for `connectors:<service>`, a service picked for one chat.
+for (const name of Object.keys(RAW_MCP_CONFIG.mcpExtras || {}).filter((key) => key === CONNECTORS_EXTRA || isConnectorPick(key))) {
+  console.warn(`[connectors] "${name}" is reserved for claude.ai connectors; ignoring the mcpExtras group of that name. Rename it to keep using it.`);
+  delete RAW_MCP_CONFIG.mcpExtras[name];
 }
 const CONNECTOR_POLICY = parseConnectorPolicy(RAW_MCP_CONFIG.connectors);
 for (const w of CONNECTOR_POLICY.warnings) console.warn(`[connectors] ${w}`);
@@ -1539,6 +1540,10 @@ try {
   console.error(`[approval-gate] ${e.message}`);
   process.exit(1);
 }
+const connectorPicks = createConnectorPicks({
+  gate: approvalGate, settings: integrationSettings,
+  say: (session, text) => { Promise.resolve(sendToRoom(session.roomId, text)).catch(() => {}); },
+});
 console.log(approvalGate.enabled ? `approval gate: on, ${approvalGate.keyCount()} keys` : 'approval gate: off');
 // Locked mode and lockdown (lib/box-lock.js): only on a box with pinned
 // keys. MATRON_LOCKED=1 makes it take outside input only during a signed
@@ -2169,7 +2174,7 @@ const journalPublisher = createJournalPublisher({
   // approval_kinds: said only by a box whose keys file pins at least one
   // browser passkey. The journal then hands this box a passkey's signed tap
   // to check (lib/approval-gate.js); to every other box it never does.
-  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE, ...(approvalGate.enabled ? [] : ['integrations_per_chat_v1']), ...peopleChatHelloFeatures(), ...chatWorkHelloFeatures(), ...chatSessionHelloFeatures()], ...approvalKindsReport(approvalGate) }),
+  helloExtras: () => ({ ...(boxLock ? { locked: boxLock.report() } : {}), ...pluginsReport(), features: [INTEGRATION_FEATURE, ...(connectorPicks ? ['integrations_per_chat_v1'] : []), ...peopleChatHelloFeatures(), ...chatWorkHelloFeatures(), ...chatSessionHelloFeatures()], ...approvalKindsReport(approvalGate) }),
   // The user's settings: hello_ok's (or GET /settings when it carries none)
   // and every pushed change.
   // The display mode in them can pick the silent notice kinds (noticeSilent).
@@ -2797,15 +2802,7 @@ const journalRpcHandler = createRpcRequestHandler({
   // /compact and turn-injection paths. Late-bound like joinMission.
   controlSession: (params, meta) => journalControlSession(params, meta),
   approvals: approvalPaths,
-  // Nothing signs the picks, so a box with approval keys takes none.
-  connectors: approvalGate.enabled ? null : {
-    options: () => integrationSettings.choices().map(({ id, name, tools }) => ({ value: id, label: name, access: serviceAccess(id, tools) === 'read' ? 'read' : 'write' })),
-    usable: integrationSettings.usable,
-    noteOff: (session, ids) => {
-      const text = `Not on in this chat: ${ids.map((id) => serviceName(id)).join(', ')}. The setting on the Integrations page changed before the chat started.`;
-      Promise.resolve(sendToRoom(session.roomId, text)).catch(() => {});
-    },
-  },
+  connectors: connectorPicks,
   boxLock,
   accountLocked: () => accountLock.isLocked(),
   // Spawn onto a mission: join the new conversation before its opening turn

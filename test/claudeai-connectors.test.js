@@ -534,9 +534,9 @@ describe('index.js wiring (source inspection)', () => {
     expect(CONNECTOR_DISALLOWED_TOOLS).toEqual(['ListMcpResourcesTool', 'ReadMcpResourceTool', 'ReadMcpResourceDirTool']);
   });
 
-  it('reserves the name "connectors" against an mcpExtras group', () => {
-    expect(indexSource).toContain('Object.prototype.hasOwnProperty.call(RAW_MCP_CONFIG.mcpExtras || {}, CONNECTORS_EXTRA)');
-    expect(indexSource).toContain('delete RAW_MCP_CONFIG.mcpExtras[CONNECTORS_EXTRA]');
+  it('reserves "connectors" and the names of picks against an mcpExtras group', () => {
+    expect(indexSource).toContain('Object.keys(RAW_MCP_CONFIG.mcpExtras || {}).filter((key) => key === CONNECTORS_EXTRA || isConnectorPick(key))');
+    expect(indexSource).toContain('delete RAW_MCP_CONFIG.mcpExtras[name]');
   });
 
   it('the spawned config marks the bridge servers alwaysLoad for connectors sessions', () => {
