@@ -1183,7 +1183,9 @@ describe('files of the chat, in the running bridge', () => {
   it('say on the way to another server which of them the agent made in this turn, and whether they go there now', async () => {
     chatId = 'fr_sample';
     const f = await chat();
-    journal.post = ({ files }) => ({ status: 200, data: files.every(file => file.made) ? { seq: 9, shown_to: 'both', files_cross: true, docs: [] } : { seq: 9, shown_to: 'only_you', why: 'file', docs: [] } });
+    // The journal takes `made` only until the request is reported done.
+    const before = [];
+    journal.post = ({ files }) => (before.push(journal.reports.at(-1)), { status: 200, data: files.every(file => file.made) ? { seq: 9, shown_to: 'both', files_cross: true, docs: [] } : { seq: 9, shown_to: 'only_you', why: 'file', docs: [] } });
     fs.writeFileSync(path.join(bridge.home, 'tax.txt'), 'x');
     journal.messages = [{ seq: 41, ts: 1, from: 'peer', to: 'chat', text: 'See file', files: [{ blob_ref: 'hers', name: 'hers.txt', remote: true }] }];
     const step = async (name, tool_name, input, text = name) => { expect(await f.guard(tool_name, input)).toBe('goes on'); fs.writeFileSync(path.join(folder(), name), text); };
@@ -1217,6 +1219,7 @@ describe('files of the chat, in the running bridge', () => {
     await step('new.svg', 'Edit', { file_path: path.join(folder(), 'new.svg') }, 'bigger');
     await f.tool('/chat-post', { text: 'Bigger.', files: ['new.svg'] });
     expect(journal.posts[3].files).toMatchObject([{ name: 'new.svg', made: true }]);
+    expect(before).toEqual(['cw_1', 'cw_1', 'cw_2', 'cw_3'].map(id => [id, 'started']));
     expect(journal.fetched).toEqual([]);
     f.release();
   }, 60_000);

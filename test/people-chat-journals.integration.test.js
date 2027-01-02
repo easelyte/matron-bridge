@@ -20,6 +20,8 @@ const sessionWorld = journal && path.join(journal, 'test/people-chat-session-wor
 const knowsSessions = enabled && fs.existsSync(sessionWorld) && fs.existsSync(path.join(journal, 'test/people-chat-level.test.js'));
 // A journal that predates people_chat_to stores such a post, but notifies nobody.
 const knowsReader = enabled && fs.existsSync(protocol) && fs.readFileSync(protocol, 'utf8').includes('people_chat_to');
+// One that sends files on to another journal.
+const sendsFiles = enabled && fs.existsSync(protocol) && fs.readFileSync(protocol, 'utf8').includes('files_cross');
 
 function fakeClaude(dir) {
   const cli = path.join(dir, 'claude');
@@ -359,14 +361,16 @@ const AGENTS = {
     const made = await docs('create', { title: 'Launch plan', markdown: 'one' });
     expect(made.status).toBe(201);
     const folder = lines('launches')[0].cwd;
+    const filesCross = where === 'one journal' || sendsFiles;
+    expect(await guard('Bash', { command: 'echo the list > list.txt' })).toBe('goes on');
     fs.writeFileSync(path.join(folder, 'list.txt'), 'the list');
     expect(await tool('/chat-post', { text: 'Here is the plan.', docs: [made.doc.id], files: ['list.txt'] })).toMatchObject({ status: 200,
-      message: where === 'one journal' ? 'Posted. Both can see it.' : 'Posted. Both can see the text. Sam is on another server: they get the name, not the file.' });
+      message: where === 'one journal' ? 'Posted. Both can see it.' : filesCross ? 'Posted. Both can see it, and Sam gets the file too.' : 'Posted. Both can see the text. Sam is on another server, which may take only the name of the file, not the file.' });
     await c.flush();
     await expect.poll(() => last(sam).payload.body).toContain('Here is the plan.');
     const theirs = last(sam).payload;
-    // Files don't cross to another journal yet: the journal names them.
-    if (where === 'one journal') expect([theirs.files.map(file => file.name), theirs.docs.length]).toEqual([['list.txt'], 1]);
+    // An older journal only names a file to another one.
+    if (filesCross) expect([theirs.files.map(file => file.name), theirs.docs.length]).toEqual([['list.txt'], 1]);
     else expect(theirs.body).toContain('list.txt');
     release();
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
@@ -387,6 +391,10 @@ const AGENTS = {
     if (where === 'one journal') {
       const got = await tool('/chat-file-get', { file_id: /"CLAUDE\.md" \(chat_file_get (\d+-1)\)/.exec(message)[1] });
       expect(fs.readFileSync(/Saved as (.*file-CLAUDE\.md)/.exec(got.message)[1], 'utf8')).toBe('their words');
+    } else if (sendsFiles) {
+      // It stays on the other server: the agent only hears its name.
+      expect(message).toMatch(/CLAUDE\.md.*only your user can open it/i);
+      expect((await tool('/chat-file-get', { file_id: `${/#(\d+) Sam:\n> Longer/.exec(message)[1]}-1` })).status).toBe(404);
     } else expect(message).toContain('> CLAUDE.md is ready.');
 
     // After something private a post stays home, until its person shows it.
@@ -421,6 +429,19 @@ const AGENTS = {
 
     await j.own(priya, 'send my notes [[hold]]');
     await heard(4);
+    if (where === 'two journals' && sendsFiles) {
+      // A file that the agent didn't make waits for the tap.
+      fs.writeFileSync(path.join(folder, 'found.txt'), 'from elsewhere');
+      expect(await guard('Bash', { command: 'cp ~/found.txt found.txt' })).toBe('goes on');
+      const sams = sam.texts().length;
+      expect((await tool('/chat-post', { text: 'I found this.', files: ['found.txt'] })).message).toBe('Only Priya sees this so far. Priya looks at the file first and shows it to Sam with a tap. Don\'t post it again.');
+      await c.flush();
+      expect(last(priya).payload).toMatchObject({ body: 'I found this.', notice: 'chat.private', why: 'file' });
+      expect(sam.texts()).toHaveLength(sams);
+      expect((await j.show(priya, last(priya).seq)).status).toBe(200);
+      await c.flush();
+      await expect.poll(() => last(sam).payload.files?.map(file => file.name)).toEqual(['found.txt']);
+    }
     expect((await tool('/chat-post', { text: 'The notes.', files: ['notes.txt'] })).message).toMatch(/^Only Priya sees this/);
     release();
     await expect.poll(() => states().at(-1), { timeout: 5000 }).toBe('done');
