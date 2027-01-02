@@ -44,6 +44,15 @@ describe.each([false, true])('structured redaction (room mode %s)', (roomText) =
     const text = '{"text":"ordinary prose\\nnext line", "items":[false, null, 123]}';
     expect(redact(text)).toBe(text);
   });
+  it('indexes distant credential lines once across repeated assignments', () => {
+    const body = 'X-Api-Key: Bearer X"a\nb\n'.repeat(4096) + 'FixtureSecret99"';
+    const text = JSON.stringify({ body, next: 'ordinary' });
+    const started = performance.now();
+    const safe = redact(text);
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(safe).not.toContain('FixtureSecret99');
+    expect(JSON.parse(safe).next).toBe('ordinary');
+  });
   it.each(embeddedJsonCases)('checks $label', ({ text }) => {
     let safe = redact(text);
     expect(safe).not.toContain('FixtureSecret99');

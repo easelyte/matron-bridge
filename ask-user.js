@@ -1802,7 +1802,7 @@ server.tool(
 // JSON. project_create carries an idempotency key the model never sees.
 async function callProjects(name, args, render) {
   const payload = { roomId: ROOM_ID, ...args };
-  if (name === 'create') payload.idem_key = missionIdemKey({ op: 'project_create', roomId: ROOM_ID, title: args?.title, body: args?.body });
+  if (name === 'create') payload.idem_key = missionIdemKey({ op: 'project_create', roomId: ROOM_ID, title: args?.title, body: args?.body, lane: args?.lane });
   try {
     const res = await bridgeFetch(`${BRIDGE_API}/projects/${name}`, {
       method: 'POST',
@@ -1818,7 +1818,7 @@ async function callProjects(name, args, render) {
   }
 }
 
-const PROJECT_WHAT = 'A Project is the user\'s tracker object that groups related missions: one goal with an end (e.g. "Promo launch" holds the launch-day mission, the promo branch and SEO phase 2), never a broad category — not a working directory, and nothing to do with ~/.claude/projects. Every mission is in exactly one project: the one named when it started, or one of its own with the same name.';
+const PROJECT_WHAT = 'A Project is the user\'s tracker object that groups related missions: one goal with an end (e.g. "Promo launch" holds the launch-day mission, the promo branch and SEO phase 2), never a broad category — not a working directory, and nothing to do with ~/.claude/projects. Every mission is in exactly one project: the one named when it started, or one of its own with the same name. Standing work with no end (weekly releases, backups) is a lane: marked with lane: true, and listed after every goal.';
 
 server.tool(
   'project_list',
@@ -1846,19 +1846,21 @@ server.tool(
   {
     title: z.string().describe('One line, ≤200 chars — what the missions in it add up to'),
     body: z.string().optional().describe('Markdown ≤32 KiB — the goal, and what belongs in it'),
+    lane: z.boolean().optional().describe('true = a lane: standing work with no end (weekly releases, backups, upgrades). Projects lists lanes after every goal'),
   },
   async (args) => callProjects('create', args, formatProjectCreateAck),
 );
 
 server.tool(
   'project_update',
-  'Rename a project, rewrite its description, or set its health or due date.',
+  'Rename a project, rewrite its description, set its health or due date, or mark it as a lane.',
   {
     num: z.number().int().min(1).describe('The project number'),
     title: z.string().optional().describe('≤200 chars'),
     body: z.string().optional().describe('Markdown ≤32 KiB'),
     health: z.enum(['on', 'risk', 'off', 'none']).optional().describe('on = on track, risk = at risk, off = off track, none = clear'),
     due: z.union([z.iso.date(), z.literal('none')]).optional().describe('A calendar date (YYYY-MM-DD) or none to clear'),
+    lane: z.boolean().optional().describe('true = a lane: standing work with no end (weekly releases, backups, upgrades). Projects lists lanes after every goal; false = back to a goal'),
   },
   async (args) => callProjects('update', args, formatProjectUpdateAck),
 );

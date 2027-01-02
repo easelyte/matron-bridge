@@ -55,6 +55,13 @@ describe('missionIdemKey', () => {
     expect(missionIdemKey({ ...base, mission: 3 })).not.toBe(missionIdemKey({ ...base, mission: 4 }));
     expect(missionIdemKey({ ...base, mission: 3 })).toBe(missionIdemKey({ ...base, mission: 3 }));
   });
+  it('a project made as a lane is another call than the same title as a goal; a goal keeps its key unchanged', () => {
+    const create = { ...base, op: 'project_create', kind: undefined };
+    const key = missionIdemKey(create);
+    expect(missionIdemKey({ ...create, lane: true })).not.toBe(key);
+    expect(missionIdemKey({ ...create, lane: true })).toBe(missionIdemKey({ ...create, lane: true }));
+    expect(missionIdemKey({ ...create, lane: false })).toBe(key);
+  });
   it('a short mission name is part of the key, trimmed; no name keeps the key unchanged', () => {
     const start = { ...base, op: 'start', kind: undefined };
     const key = missionIdemKey(start);

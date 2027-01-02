@@ -52,6 +52,12 @@ describe('further credential names', () => {
     expect(room(`${key}: pending`)).toBe(`${key}: pending`);
   });
 
+  it('judges a name after an escaped line break without the letter of the escape', () => {
+    // A cut-off JSON string, which only the check on the raw text sees.
+    for (const key of ['pwd', 'passphrase', 'clientSecret']) expect(room(`{"body":"first\\n${key}: ${value}`)).not.toContain(value);
+    expect(room('ntoken: fixtureletters')).toBe('ntoken: fixtureletters');
+  });
+
   it('covers the rest of an unbroken token after a comma, semicolon or brace', () => {
     for (const mark of [',', ';', '}']) expect(room(`token: ab${mark}${value}`)).not.toContain(value);
     expect(masked('https://app.example/?pwd=x&view=all')).toBe('https://app.example/?pwd=<mask>&view=all');

@@ -12,7 +12,11 @@ import { afterEach, expect, it } from 'vitest';
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const loopback = 'localhost';
 const roots = [];
-afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
+const reservations = [];
+afterEach(async () => {
+  for (const server of reservations.splice(0)) await new Promise(resolve => server.close(resolve));
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
 
 async function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'preflight-'));
@@ -47,11 +51,17 @@ net.Server.prototype.listen = refuse;
 globalThis.setInterval = refuse;
 syncBuiltinESMExports();
 `);
+  // The API port the child is told to use stays bound here for the fixture's
+  // life. A port that was reserved and then released can be handed to any
+  // other test file running in parallel, so "still free afterwards" says
+  // nothing about the child. Held, the port cannot be bound by the child or by
+  // anything it starts, and the guard above already fails the run if the
+  // child calls listen() at all.
   const portServer = net.createServer();
   portServer.listen(0, loopback);
   await once(portServer, 'listening');
+  reservations.push(portServer);
   const port = portServer.address().port;
-  await new Promise(resolve => portServer.close(resolve));
   return {
     checkout, home,
     async run(mode, { env = {}, file, missing = false } = {}) {
@@ -78,10 +88,6 @@ syncBuiltinESMExports();
         expect(connections).toBe(0);
         expect(fs.readdirSync(childHome)).toEqual([]);
         expect(fs.readdirSync(checkout).some(name => name.startsWith('.mcp-config-generated'))).toBe(false);
-        const probe = net.createServer();
-        probe.listen(port, loopback);
-        await once(probe, 'listening');
-        await new Promise(resolve => probe.close(resolve));
         return result;
       } finally {
         for (const socket of journal.clients) socket.terminate();
