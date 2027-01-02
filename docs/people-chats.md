@@ -39,7 +39,7 @@ With `MATRON_PEOPLE_CHAT_SESSION=1` (and `MATRON_PEOPLE_CHAT_AGENT=1` for Claude
 
 **A request.** What the person writes to their agent arrives as an ordinary message of theirs, with one line after it: the documents in the chat, and how many messages the other person wrote since. `chat_read` shows those, quoted, when the agent needs them. Commands, Stop and answers to questions work as in any chat. Text of the other person loses its hidden characters first.
 
-**The answer.** The agent answers with `chat_post`; the result tells it who sees the message. Secrets are masked first, and nothing is sent if that can't be checked. A turn that posted nothing leaves its last words for its own person alone, once nothing it started still runs, or after about a minute. The answer to a request of the other person is addressed to them unless the agent says otherwise. When a turn holds more than one request, its posts answer them in the order they came, each once the agent has read it. One that Codex took into a running turn and never read gets a turn of its own, also when the session is restarted meanwhile, or no answer when its person stopped the turn. A post whose turn ends before it is sent is refused. The agent's instructions say that an answer is for both, unless its person asked for something for themselves or the answer would tell the other one something private, and that an image, a document or a file somebody asked for goes into the chat with a short line. What used something private stays with its person whatever the agent chooses. When auto mode could not check a command and refused it, the last words say that too, and the bridge's log names the switch. The bridge tells the journal when a request starts and how it ends (`done`, `failed`, `no_answer`), also after a lost connection.
+**The answer.** The agent answers with `chat_post`; the result tells it who sees the message. Secrets are masked first, and nothing is sent if that can't be checked. A turn that posted nothing leaves its last words for its own person alone, once nothing it started still runs, or after about a minute. The answer to a request of the other person is addressed to them unless the agent says otherwise. When a turn holds more than one request, its posts answer them in the order they came, each once the agent has read it. One that Codex took into a running turn and never read gets a turn of its own, also when the session is restarted meanwhile, or no answer when its person stopped the turn. A post whose turn ends before it is sent is refused. Where files can go to another server by themselves (below), the agent's instructions also say that an answer is for both, unless its person asked for something for themselves or the answer would tell the other one something private, and that an image, a document or a file somebody asked for goes into the chat with a short line. What used something private stays with its person whatever the agent chooses. When auto mode could not check a command and refused it, the last words say that too, and the bridge's log names the switch. The bridge tells the journal when a request starts and how it ends (`done`, `failed`, `no_answer`), also after a lost connection.
 
 **After a restart** the session carries on by itself. When it doesn't, such as after several restarts in a short time, the chat gets one card with "Carry on", and the request stays open until its person taps it or asks something else. The chat no longer says "Working" then, as in any other chat with that card. A request that still waited in the queue is lost, and the journal says so.
 
@@ -61,14 +61,20 @@ The marks belong to the turn. A turn that runs while an earlier one still has so
 
 A file counts as made when all of this holds:
 
-- it lies in the chat's folder, or it is a picture Codex drew in this thread (`generated_images` in its folder, which `chat_post` takes as well);
-- it came or changed in this turn, by a file tool, or while a command or script ran;
-- the turn reached for nothing else on this computer: no file outside that folder, none that came with the chat, no other program that fetches something or holds the person's things, no tool the bridge doesn't know. Looking something up on the web is fine, as it is for the words of a post;
-- nothing in the folder is of unknown origin when a command runs: every file there was made in this way, now or in an earlier turn;
-- the turn used nothing private, and is not on a request of the other person;
+- it lies in the chat's folder, or among the pictures Codex drew in this thread (`generated_images` in its folder, which `chat_post` takes as well); it is a plain file with one name, and it came or changed in this turn, which is on a request of its own person;
+- the turn used nothing private, by the same guard that decides for the text of a post;
+- no step of the turn named a file or folder of this computer outside the chat's folder. That goes by the paths a file tool was given, and by the paths written in a command and in the programs and pages in the folder that came or changed in this turn: whole ones, with `~` or `$HOME`, with `..`, after a `cd`, or the home folder by the name a language has for it. Only what exists counts. Programs and fonts of the system don't, nor does what the turn itself put into the temporary folder;
+- it didn't come with the chat, and isn't a file its person sent;
 - it is still the same file after the upload. The bridge reads it once, without following a link, and sends those bytes.
 
-When the bridge can't tell, the file waits. What a command reaches for is read from its text and from the programs in the folder, so a script that draws a chart counts and one with a path into the home folder doesn't. That is no wall either: a program can hide what it reads.
+Everything else waits. Other old files in the folder don't matter. A link that leads outside counts as outside, and so does a file from a turn that used something private or named something outside: the session keeps the times of such turns (`peopleChat.outside`), so a later turn can't pass that file on under a new name. Writing over such a file names it too, so that waits as well; a new file doesn't.
+
+- A program that puts a path together by itself isn't noticed.
+- Nor is a path typed in parts into a program that already runs.
+- A file that somebody else puts into the chat's folder while a turn runs counts as one of that turn.
+- While something still runs that a private or outside turn started, no file counts; the bridge looks again at each post. A process that was cut loose from the agent is found by the folder it works in, on Linux only.
+- A turn that a crash or restart cut off counts for nothing, and neither does the one that goes on with it.
+- There is a limit to the looking: 5000 files in the folder, and 20 programs of 256 KB each that changed in the turn. Over it, the file waits. On Windows every file waits.
 
 A file the other person sent from another server stays there until its person opens it. The agent only learns its name; the bridge never downloads it.
 

@@ -293,6 +293,7 @@ import { codexCall } from './lib/people-chat-call-codex.js';
 import { createItemHere, createTrackerShares } from './lib/people-chat-tracker.js';
 import { createChatFiles } from './lib/people-chat-files.js';
 import { agentName } from './lib/people-chat-guard.js';
+import { leftBehind } from './lib/people-chat-made.js';
 import { createStepWatch } from './lib/people-chat-protected.js';
 import { CHAT_SESSION_ROUTES, createChatTurns } from './lib/people-chat-turns.js';
 import { chatSettings, createStartCheck, inBoxMode, START_ARGS, START_ENV, turnOutcome } from './lib/people-chat-session-claude.js';
@@ -1918,6 +1919,7 @@ const chatTurns = createChatTurns({
   // Its folder, what was downloaded for it, and what the CLI saved of it.
   ownFolders: session => [session.workdir, sessionDownloadDir(session, { mkdir: false }), sessionTranscriptPath(session.claudeSessionId, session.workdir)?.replace(/\.jsonl$/, ''), chatPictures(session)].filter(Boolean),
   placeOf: session => ({ folder: path.join(chatsRoot(), session.peopleChat.chatId), received: sessionDownloadDir(session, { mkdir: false }), pictures: chatPictures(session) }),
+  leftBehind: async session => leftBehind(session.workdir, await readProcessTableAsync()),
   // What is known at once comes first: something may end while the table is read.
   hasBackground: async session => sessionHasBackgroundWork(session, Object.assign([], { unreadable: true }))
     || (!session.leftRunning && sessionHasBackgroundWork(session, await readProcessTableAsync())),
@@ -4131,7 +4133,7 @@ function createSession(roomId, workdir, resumeSessionId, options = {}) {
     showBashOutput: showBashOutputAtSpawn,
     showFileToken,
     claudeaiConnectors: connectorsOn,
-    peopleChat: !!peopleChat,
+    peopleChat,
   });
   if (inChatFolder) Object.assign(spawnEnv, START_ENV);
 
@@ -4582,7 +4584,7 @@ function createCodexSessionForRoom(roomId, workdir, resumeSessionId, options = {
   const Adapter = CODEX_APP_SERVER ? CodexAppServerSession : CodexExecSession;
   const codexMcp = CODEX_APP_SERVER
     ? codexMcpPlan({ baseConfig: RAW_MCP_CONFIG, extras, secrets: MCP_SECRET_STORE,
-      bridgeDir: __dirname, roomId, apiPort: API_PORT, showFileToken, apiHeaderFile: apiHeaderFileFor(roomId), chatWork: PEOPLE_CHAT_WORK, peopleChat: !!peopleChat,
+      bridgeDir: __dirname, roomId, apiPort: API_PORT, showFileToken, apiHeaderFile: apiHeaderFileFor(roomId), chatWork: PEOPLE_CHAT_WORK, peopleChat,
       toolRole: toolRoleFor({ coordinator: options.coordinator === true, roleKnown: options.roleKnown === true }) })
     : { config: {}, skipped: [] };
   const codex = new Adapter({

@@ -1204,22 +1204,28 @@ describe('files of the chat, in the running bridge', () => {
     expect(journal.posts[1].files).toEqual([{ blob_ref: expect.any(String), name: 'plan.txt' }]);
     f.release();
     await reported([['cw_1', 'started'], ['cw_1', 'done']]);
-    // What a turn made is known to the next one, also after a restart.
-    await vi.waitFor(() => expect(Object.keys(records().find(record => record.peopleChat).peopleChat.madeFiles ?? {})).toEqual([]), 8000);
+    // That turn went to a file outside, and the next ones know that, also after a restart.
+    const outside = () => records().find(record => record.peopleChat).peopleChat.outside;
+    await vi.waitFor(() => expect(outside()).toEqual([{ from: expect.any(Number) }]), 8000);
     f.ask('again [[hold]]');
     await heard(2);
     await step('new.svg', 'Write', { file_path: path.join(folder(), 'new.svg') });
     await f.tool('/chat-post', { text: 'New.', files: ['new.svg', 'cat.svg'] });
     expect(journal.posts[2].files.map(file => file.made)).toEqual([true, undefined]);
     f.release();
-    await vi.waitFor(() => expect(Object.keys(records().find(record => record.peopleChat).peopleChat.madeFiles ?? {}).map(file => path.basename(file))).toEqual(['new.svg']), 8000);
+    await reported(['cw_1', 'cw_2'].flatMap(id => [[id, 'started'], [id, 'done']]));
+    await vi.waitFor(() => expect(outside()).toEqual([{ from: expect.any(Number), to: expect.any(Number) }]), 8000);
     await restart();
     f.ask('and bigger [[hold]]');
     await heard(3);
     await step('new.svg', 'Edit', { file_path: path.join(folder(), 'new.svg') }, 'bigger');
     await f.tool('/chat-post', { text: 'Bigger.', files: ['new.svg'] });
     expect(journal.posts[3].files).toMatchObject([{ name: 'new.svg', made: true }]);
-    expect(before).toEqual(['cw_1', 'cw_1', 'cw_2', 'cw_3'].map(id => [id, 'started']));
+    await step('copy.txt', 'Bash', { command: 'cp plan.txt copy.txt' });
+    await f.tool('/chat-post', { text: 'A copy.', files: ['copy.txt'] });
+    expect(journal.posts[4].files).toMatchObject([{ name: 'copy.txt' }]);
+    expect(journal.posts[4].files[0]).not.toHaveProperty('made');
+    expect(before).toEqual(['cw_1', 'cw_1', 'cw_2', 'cw_3', 'cw_3'].map(id => [id, 'started']));
     expect(journal.fetched).toEqual([]);
     f.release();
   }, 60_000);

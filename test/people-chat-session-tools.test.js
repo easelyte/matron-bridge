@@ -42,10 +42,16 @@ it('gives the session behind a chat its own tools, and leaves out what belongs e
 }, 30_000);
 
 it('says that every answer goes into the chat, with what was asked for', async () => {
-  const { description, inputSchema } = (await (await tools({ BRIDGE_PEOPLE_CHAT_SESSION: '1' })).client.listTools()).tools.find(({ name }) => name === 'chat_post');
+  const post = async env => (await (await tools({ BRIDGE_PEOPLE_CHAT_SESSION: '1', ...env })).client.listTools()).tools.find(({ name }) => name === 'chat_post');
+  const { description, inputSchema } = (await post({ BRIDGE_PEOPLE_CHAT_FILES: '1' }));
   expect(description).toMatch(/every answer goes there this way\. Leave `to` out, and both people can read it.* Put in `files` what they asked you to make, a picture you generated too/);
   expect(inputSchema.properties.to.description).toContain('only_you: your user alone, when they asked for that or it would tell the other person something private');
   expect(inputSchema.properties.files.description).toContain('where a picture you generated was saved');
+  // Anywhere else it is as it was.
+  const plain = await post({});
+  expect(plain.description).toMatch(/^Answer in the people chat this session belongs to\. Without `to` both people can read it/);
+  expect(Object.keys(plain.inputSchema.properties)).toEqual(Object.keys(inputSchema.properties));
+  expect(JSON.stringify(plain)).not.toMatch(/picture|something private/);
 }, 30_000);
 
 it('says how to save a document that changed meanwhile', async () => {

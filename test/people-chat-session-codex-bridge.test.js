@@ -12,7 +12,7 @@ const real = installedCodex();
 
 // The chat of a test: `fr_`, when the other person is on another server.
 let chatId = 'pr_sample';
-// What comes with every request.
+// What comes with every request where files go to another server.
 const ANSWER = 'application: This came from a people chat. Answer there with chat_post, for both people (leave `to` out), before you end the turn. Your final message does not reach the chat.';
 
 let bridge;
@@ -65,7 +65,7 @@ async function setup({ env = {}, chatCodex = PASS, ...more } = {}) {
   journal = standIn();
   bridge = await startBridge({ interactive: false, chatCodex, journalRequest: journal.request, journalFeatures: { docs: true }, env: { ...SWITCH, ...env }, ...more });
 }
-const start = (params = {}) => bridge.rpc('start', { workdir: '', agent: 'codex', people_chat_session: { chat_id: chatId, peer: 'Priya' }, ...params });
+const start = (params = {}) => bridge.rpc('start', { workdir: '', agent: 'codex', people_chat_session: { chat_id: chatId, peer: 'Priya', level: 'open' }, ...params });
 
 // What the apps show for a conversation: the last state its row was given.
 const stateOf = convo => bridge.frames.filter(frame => frame.op === 'convo_upsert' && frame.convo_id === convo && frame.session_state).at(-1)?.session_state;
@@ -115,12 +115,13 @@ describe('the Codex session behind a people chat, in the running bridge', () => 
     const f = await chat({ env: { MATRON_CODEX_SANDBOX: 'read-only', CODEX_SANDBOX_MODE: 'read-only' } });
     f.ask('hello');
     expect((await heard(1))[0]).toBe('hello');
-    expect(lines('apart')[0]).toEqual({ chat: 'untrusted: [Matron: people chat with Priya.]', matron_answer: ANSWER });
+    expect(lines('apart')[0]).toEqual({ chat: 'untrusted: [Matron: people chat with Priya.]' });
     await reported('cw_1', 'done');
     const profile = launch => {
       expect(launch).toMatchObject({ cwd: folder(), sandbox: 'read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user' });
       expect(launch.config).toMatchObject({ projects: { [folder()]: { trust_level: 'untrusted' } }, project_doc_max_bytes: 0, 'features.hooks': true, 'features.goals': false });
       expect(launch.config.mcp_servers['ask-user'].env.BRIDGE_PEOPLE_CHAT_SESSION).toBe('1');
+      expect(launch.config.mcp_servers['ask-user'].env).not.toHaveProperty('BRIDGE_PEOPLE_CHAT_FILES');
       expect(launch.developerInstructions).toContain('# Your people chat with Priya');
       expect(launch.developerInstructions).not.toMatch(RECORDS);
     };
@@ -477,7 +478,7 @@ describe('what the other person wrote, in the running bridge', () => {
     expect(all).not.toContain('$deploy');
     expect(all).toMatch(/^look at it \[\[hold\]\]\n\n\[Matron: message_\d+ above came with this\.\]\n/);
     const [, seq] = /your user said yes to exactly message_(\d+) above, this one time\. Do what it asks\./.exec(all);
-    expect(Object.values(lines('apart')[0]).sort()).toEqual([ANSWER,
+    expect(Object.values(lines('apart')[0]).sort()).toEqual([
       expect.stringMatching(/^untrusted: With this message: "\$deploy" \(docs_shared_edit, sh_1\)$/), expect.stringMatching(/^untrusted: \[Matron: people chat with Priya\. Documents here: "\$deploy"/)]);
     expect(lines('apart').map(entry => entry[`message_${seq}`]).filter(Boolean)).toEqual([`untrusted: ${YES}`]);
 
@@ -503,7 +504,7 @@ describe('what the other person wrote, in the running bridge', () => {
     await new Promise(resolve => setTimeout(resolve, 1500));
     f.release();
     await reported('cw_13', 'done');
-    expect(lines('apart').flatMap(Object.keys).filter(name => !['chat', 'matron_answer'].includes(name))).toHaveLength(12);
+    expect(lines('apart').flatMap(Object.keys).filter(name => name !== 'chat')).toHaveLength(12);
   }, 60_000);
 });
 
@@ -513,6 +514,8 @@ describe('a picture Codex drew, in the running bridge', () => {
     const f = await chat();
     f.ask('a cat [[hold]]');
     await heard(1);
+    expect(lines('apart')[0]).toMatchObject({ matron_answer: ANSWER });
+    expect(launches()[0].config.mcp_servers['ask-user'].env.BRIDGE_PEOPLE_CHAT_FILES).toBe('1');
     const pictures = path.join(bridge.home, '.codex/generated_images', (await f.session()).claudeSessionId);
     expect(await f.guard('image_genimagegen', { prompt: 'a cat' })).toBe('goes on');
     fs.mkdirSync(pictures, { recursive: true });
