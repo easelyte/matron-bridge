@@ -166,6 +166,18 @@ describe('open Codex runs', () => {
     expect(runs.all()).toHaveLength(2);
   });
 
+  it('still needs the records of a session whose folder cannot be listed', () => {
+    addRun('chat', { exitCode: 0 });
+    const { runs, fsImpl } = tracker();
+    const failWith = (code) => { fsImpl.readdirSync = () => { throw Object.assign(new Error(code), { code }); }; };
+    failWith('EMFILE');
+    expect(runs.inUse('chat')).toBe(true);
+    failWith('ENOENT');
+    expect(runs.inUse('chat')).toBe(false);
+    fsImpl.readdirSync = fs.readdirSync;
+    expect(runs.inUse('chat')).toBe(false);
+  });
+
   it('counts a record it cannot read as open, within the caps, and reads it again later', () => {
     addRun('chat', { exitCode: 0 });
     const { runs, state, fsImpl } = tracker();
