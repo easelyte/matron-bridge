@@ -669,8 +669,8 @@ bridge's own `ask-user` MCP loads per session; everything else is opt-in.
   still come from the connector allow list and the extras selected for the session.
 
   When the journal supports it, the owner can also set Gmail, Google Calendar and
-  Google Drive per box on the apps' Integrations page: off, per chat (only
-  sessions started with `--connectors`) or every chat. A service set there is
+  Google Drive per box on the apps' Integrations page: off, per chat (picked
+  in New Chat, or every such service with `--connectors`) or every chat. A service set there is
   always read only and no longer follows `connectors` or
   `BRIDGE_CLAUDEAI_CONNECTORS`; every other service still does. Turning a service
   off, or allowing less, works at once, also in sessions already running. More

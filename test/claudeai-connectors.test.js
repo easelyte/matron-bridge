@@ -18,8 +18,7 @@ import {
   hasEnabledConnectors,
   parseConnectorPolicy,
   splitMcpToolName,
-  withAlwaysLoad,
-} from '../lib/claudeai-connectors.js';
+  withAlwaysLoad, chosenConnectors, extrasWithFlags } from '../lib/claudeai-connectors.js';
 import { buildPrintSessionSettings, connectorGateEntry } from '../lib/permission-prompt.js';
 import { buildClaudeSpawnEnv, readClaudeVersion, resolveClaudeOnPath } from '../lib/spawn-env.js';
 import { mergeMcpConfigs } from '../lib/mcp-config.js';
@@ -535,9 +534,9 @@ describe('index.js wiring (source inspection)', () => {
     expect(CONNECTOR_DISALLOWED_TOOLS).toEqual(['ListMcpResourcesTool', 'ReadMcpResourceTool', 'ReadMcpResourceDirTool']);
   });
 
-  it('reserves the name "connectors" against an mcpExtras group', () => {
-    expect(indexSource).toContain('Object.prototype.hasOwnProperty.call(RAW_MCP_CONFIG.mcpExtras || {}, CONNECTORS_EXTRA)');
-    expect(indexSource).toContain('delete RAW_MCP_CONFIG.mcpExtras[CONNECTORS_EXTRA]');
+  it('reserves "connectors" and the names of picks against an mcpExtras group', () => {
+    expect(indexSource).toContain('Object.keys(RAW_MCP_CONFIG.mcpExtras || {}).filter((key) => key === CONNECTORS_EXTRA || isConnectorPick(key))');
+    expect(indexSource).toContain('delete RAW_MCP_CONFIG.mcpExtras[name]');
   });
 
   it('the spawned config marks the bridge servers alwaysLoad for connectors sessions', () => {
@@ -598,5 +597,26 @@ describe('hooks/connector-gate.mjs', () => {
   it('denies when its input is unreadable', () => {
     const r = spawnSync(process.execPath, [HOOK, '--policy', encodeGatePolicy(POLICY)], { input: 'not json', encoding: 'utf-8' });
     expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+  });
+});
+
+describe('services picked for one chat', () => {
+  it.each([
+    [[], []], [['browser'], []], [['connectors:gmail', 'browser', 'connectors:google_drive', 'connectors:gmail'], ['gmail', 'google_drive']],
+    [['connectors', 'connectors:gmail'], true], [['connectors:', 'connectors:Gmail', 'connectors:a,b', null], []],
+  ])('reads %j', (extras, chosen) => expect(chosenConnectors(extras)).toEqual(chosen));
+
+  it.each([
+    ['no flags keep everything', [], ['browser', 'connectors:gmail'], false, ['browser', 'connectors:gmail']],
+    ['flags replace flags and keep picks', ['browser'], ['circleci', 'connectors:gmail'], true, ['browser', 'connectors:gmail']],
+    ['a shown `connectors` beside --browser picks nothing more', ['browser', 'connectors'], ['connectors:gmail'], true, ['browser', 'connectors:gmail']],
+    ['nor when its picks were switched off since', ['browser', 'connectors'], ['connectors:gmail'], false, ['browser', 'connectors:gmail']],
+    ['nor in a chat that has them by default', ['browser', 'connectors'], [], true, ['browser']],
+    ['it stays where the chat had chosen all', ['browser', 'connectors'], ['connectors'], true, ['browser', 'connectors']],
+    ['typed alone it chooses all', ['connectors'], ['connectors:gmail'], true, ['connectors', 'connectors:gmail']],
+    ['and beside any flag but --browser', ['share', 'connectors'], ['connectors:gmail'], true, ['share', 'connectors', 'connectors:gmail']],
+    ['and in a chat without them', ['browser', 'connectors'], [], false, ['browser', 'connectors']],
+  ])('%s', (_label, flags, carried, connectorsOn, expected) => {
+    expect(extrasWithFlags(flags, carried, { connectorsOn })).toEqual(expected);
   });
 });

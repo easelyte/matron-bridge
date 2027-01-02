@@ -127,7 +127,9 @@ describe('integrations report from a running bridge', () => {
       const { claudeSessionId } = await bridge.startSession(command);
       const find = () => bridge.stubLaunches().find(({ args }) => args.includes(claudeSessionId));
       await expect.poll(find).toBeTruthy();
-      const { args } = find();
+      return launchOf(find().args);
+    }
+    function launchOf(args) {
       const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
       const gate = gateOf(settings);
       return {
@@ -185,6 +187,40 @@ describe('integrations report from a running bridge', () => {
         await bridge.close();
       }
     }, 30000);
+
+    it('gives one chat only the services picked for it, also after a restart', async () => {
+      const both = [setting('gmail', 'per_chat'), setting('google_drive', 'per_chat'), setting('google_calendar', 'off')];
+      const bridge = await bootWith(1, both, { connectors: false });
+      const GMAIL = 'mcp__claude_ai_Gmail__get_message';
+      const DRIVE = 'mcp__claude_ai_Google_Drive__search_files';
+      try {
+        await revReported(bridge, 1);
+        const offered = (await bridge.rpc('recent_folders', {}, DEVICE + 1)).result.connector_options;
+        expect(offered).toEqual([{ value: 'gmail', label: 'Gmail', access: 'read' }, { value: 'google_drive', label: 'Google Drive', access: 'read' }]);
+        const { result } = await bridge.rpc('start', { connectors: ['gmail', 'google_calendar'] }, DEVICE + 1);
+        expect(result).toMatchObject({ connectors: ['gmail'], connectors_off: ['google_calendar'] });
+        await expect.poll(() => JSON.stringify(bridge.frames)).toContain('Not on in this chat: Google Calendar.');
+        const launched = () => bridge.stubLaunches().filter(({ args }) => args.includes(result.convo_id));
+        await expect.poll(() => launched().length).toBe(1);
+        const chat = launchOf(launched()[0].args);
+        expect(Object.keys(chat.servers)).toEqual(['claude_ai_Gmail']);
+        expect(chat.call(GMAIL)).toBeNull();
+        expect(chat.call(DRIVE)).not.toBeNull();
+
+        bridge.sendText(result.convo_id,'/restart --browser --connectors');
+        await expect.poll(() => launched().length).toBe(2);
+        const again = launchOf(launched()[1].args);
+        expect(Object.keys(again.servers)).toEqual(['claude_ai_Gmail']);
+        expect(again.call(GMAIL)).toBeNull();
+        expect(again.call(DRIVE)).not.toBeNull();
+
+        change(bridge, 2, [setting('gmail', 'off'), setting('google_drive', 'per_chat')]);
+        await revReported(bridge, 2);
+        expect(again.call(GMAIL)).toContain('The owner turned Gmail off');
+      } finally {
+        await bridge.close();
+      }
+    }, 40000);
 
     it('outranks a box that has connectors on for every chat', async () => {
       const bridge = await bootWith(1, [setting('gmail', 'off')], { connectors: true, localMcpConfig: { connectors: { gmail: { allow: ['get_message', 'send_message'] } } } });
